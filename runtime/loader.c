@@ -5,6 +5,7 @@
 #include "interp.h"
 #include "mods.h"
 #include "rt.h"
+#include "diag.h"
 
 Module g_modules[MAX_MODULES];
 int g_nmodules, g_nexefs;
