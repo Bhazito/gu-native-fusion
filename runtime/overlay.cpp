@@ -840,17 +840,36 @@ static void snap_textureless(ImDrawList *d) {
 struct Retired {
     ImTextureData *tex;
     uint64_t ns;
+    bool user_registered;
 };
 static std::vector<Retired> g_retired;
 void overlay_retire_texture(ImTextureData *tex) {
-    if (tex) g_retired.push_back({tex, SDL_GetTicksNS()});
+    if (tex) g_retired.push_back({tex, SDL_GetTicksNS(), true});
+}
+
+// Forge plugins may destroy their ImTextureData while the last draw-list snapshot still refers to it.
+// Keep the host object alive until the snapshot and the renderer have both moved past it.
+extern "C" void overlay_retire_texture_from_plugin(void *ptr) {
+    ImTextureData *tex = (ImTextureData *)ptr;
+    if (!tex) return;
+    bool registered = false;
+    if (ImGuiContext *ctx = ImGui::GetCurrentContext())
+        for (ImTextureData *user_tex : ctx->UserTextures)
+            if (user_tex == tex) { registered = true; break; }
+    g_retired.push_back({tex, SDL_GetTicksNS(), registered});
 }
 static void retired_step(uint64_t now) {
     for (size_t i = 0; i < g_retired.size();) {
         ImTextureData *t = g_retired[i].tex;
         if (t->Status == ImTextureStatus_Destroyed) {
-            ImGui::UnregisterUserTexture(t);
+            if (g_retired[i].user_registered) ImGui::UnregisterUserTexture(t);
             IM_DELETE(t);
+            g_retired[i] = g_retired.back();
+            g_retired.pop_back();
+            continue;
+        }
+        if (!g_retired[i].user_registered && now - g_retired[i].ns >= 1000000000ull) {
+            IM_DELETE(t);  // (never registered: no renderer descriptor to retire)
             g_retired[i] = g_retired.back();
             g_retired.pop_back();
             continue;
@@ -863,6 +882,7 @@ static void retired_step(uint64_t now) {
         i++;
     }
 }
+
 #ifdef __ANDROID__
 extern "C" bool ldn_net_up(void);
 extern "C" void vi_menu_hold(bool on);
