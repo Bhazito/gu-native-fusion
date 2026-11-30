@@ -844,8 +844,19 @@ struct Retired {
     bool backend_managed;
 };
 static std::vector<Retired> g_retired;
+static std::mutex g_retired_lock;
+static std::atomic<uint32_t> g_retired_pending{0};
+
+static void retired_enqueue(const Retired &entry) {
+    std::lock_guard<std::mutex> lock(g_retired_lock);
+    for (const Retired &old : g_retired)
+        if (old.tex == entry.tex) return;  // (duplicate destroy request: one owner, one eventual free)
+    g_retired.push_back(entry);
+    g_retired_pending.fetch_add(1, std::memory_order_release);
+}
+
 void overlay_retire_texture(ImTextureData *tex) {
-    if (tex) g_retired.push_back({tex, SDL_GetTicksNS(), true, true});
+    if (tex) retired_enqueue({tex, SDL_GetTicksNS(), true, true});
 }
 
 // Forge plugins may destroy their ImTextureData while the last draw-list snapshot still refers to it.
@@ -858,30 +869,32 @@ extern "C" void overlay_retire_texture_from_plugin(void *ptr) {
         for (ImTextureData *user_tex : ctx->UserTextures)
             if (user_tex == tex) { registered = true; break; }
     bool backend_managed = registered || tex->BackendUserData != nullptr;
-    g_retired.push_back({tex, SDL_GetTicksNS(), registered, backend_managed});
+    retired_enqueue({tex, SDL_GetTicksNS(), registered, backend_managed});
 }
 static void retired_step(uint64_t now) {
+    std::lock_guard<std::mutex> lock(g_retired_lock);
     for (size_t i = 0; i < g_retired.size();) {
         ImTextureData *t = g_retired[i].tex;
+        bool remove = false;
         if (t->Status == ImTextureStatus_Destroyed) {
             if (g_retired[i].user_registered) ImGui::UnregisterUserTexture(t);
             IM_DELETE(t);
-            g_retired[i] = g_retired.back();
-            g_retired.pop_back();
-            continue;
-        }
-        if (!g_retired[i].backend_managed && now - g_retired[i].ns >= 1000000000ull) {
+            remove = true;
+        } else if (!g_retired[i].backend_managed && now - g_retired[i].ns >= 1000000000ull) {
             IM_DELETE(t);  // (no renderer resource was ever created)
-            g_retired[i] = g_retired.back();
-            g_retired.pop_back();
-            continue;
-        }
-        if (t->Status != ImTextureStatus_WantDestroy && now - g_retired[i].ns >= 1000000000ull) {
+            remove = true;
+        } else if (t->Status != ImTextureStatus_WantDestroy && now - g_retired[i].ns >= 1000000000ull) {
             t->WantDestroyNextFrame = true;  // (destroyed for good: not made again, as SetStatus would for a lost one)
             t->SetStatus(ImTextureStatus_WantDestroy);
             t->UnusedFrames = 1 << 20;
         }
-        i++;
+        if (remove) {
+            g_retired[i] = g_retired.back();
+            g_retired.pop_back();
+            g_retired_pending.fetch_sub(1, std::memory_order_release);
+        } else {
+            i++;
+        }
     }
 }
 
@@ -1131,7 +1144,7 @@ static void frame_once(void *cpu) {
 
     ImDrawData *dd = ImGui::GetDrawData();
     bool uploaded = false;
-    bool texture_work = !g_retired.empty();
+    bool texture_work = g_retired_pending.load(std::memory_order_acquire) != 0;
     int made = 0;  // (textures with a descriptor of the pool: OVERLAY_TEXTURES at most)
     if (dd->Textures)
         for (ImTextureData *tex : *dd->Textures) {
