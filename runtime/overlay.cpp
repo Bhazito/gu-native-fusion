@@ -1171,7 +1171,7 @@ static void frame_once(void *cpu) {
 
     {
         std::lock_guard<std::mutex> l(g_snap_lock);
-        retired_step(now);  // (release texture objects only while the render thread cannot read the old snapshot)
+        if (texture_work) retired_step(now);  // (only with the Vulkan lock: the render thread cannot use old descriptors)
         if (uploaded || !g_snap_compare || !snap_same(dd)) g_snap_seq++;  // (MHGU_PERF_MENU_PRESENT: a new picture)
         if (same && !snap_same(dd) && g_reuse_bad++ < 20)  // (MHGU_PERF_OVERLAY_REUSE=2: a frame the key took as unchanged differs)
             LOG("[perf] overlay reuse check: a frame the key took as unchanged differs (%d lists, %d vertices; before %d, %d)\n",
