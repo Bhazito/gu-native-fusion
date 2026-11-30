@@ -18,6 +18,7 @@
 // When both are all zero in a save, the donor's are copied in; nothing else in the file is touched. A save that has
 // downloads of its own is left alone (claims, deleted quests and so on stay the game's business).
 // Only with BonusContent = On in mhgurecomp.ini (the default; Off: saves are never touched).
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
