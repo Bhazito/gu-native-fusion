@@ -1298,7 +1298,11 @@ static void *renderer_tick(void *arg) {
     while (!r->quit) {
         if (pause_stream(r->stream)) { next = 0; continue; }  // (back: the clock starts again from now, no burst)
         uint64_t t = plat_now_ns();
+        bool detail_on = diag_detailed_log_enabled();
+        if (detail_on && !detail_window) detail_window = t;
+        if (!detail_on) detail_window = detail_frames = detail_slow = detail_empty = detail_skipped = 0;
         int q = r->stream ? SDL_GetAudioStreamQueued(r->stream) : 0;
+        if (detail_on && r->stream && r->elapsed_frames > r->sample_rate / N && q <= 0) detail_empty++;
         if (!primed) {
             if (q >= prime) primed = true, next = t;
         } else if (!r->stream || q >= low) {
@@ -1311,6 +1315,7 @@ static void *renderer_tick(void *arg) {
             next += period;
             if (r->stream && SDL_GetAudioStreamQueued(r->stream) >= high) {
                 if (r->vt) r->ts.skips++;
+                if (detail_on) detail_skipped++;
                 continue;
             }
         } else if (r->vt) {
@@ -1320,7 +1325,9 @@ static void *renderer_tick(void *arg) {
         pthread_mutex_lock(&r->lock);
         if (r->state == 0) {
             double t0 = r->vt ? now_ms() : 0;
+            uint64_t detail_mix_t0 = detail_on ? plat_now_ns() : 0;
             render_frame(r, out);
+            if (detail_on) { detail_frames++; if (plat_now_ns() - detail_mix_t0 > period) detail_slow++; }
             r->elapsed_frames++;
             if (r->vt) {
                 TraceStats *ts = &r->ts;
@@ -1341,6 +1348,13 @@ static void *renderer_tick(void *arg) {
             for (uint32_t i = 0; i < r->voices; i++) open += r->vt[i].open;
         }
         pthread_mutex_unlock(&r->lock);
+        if (detail_on && detail_window && t >= detail_window && t - detail_window >= 60000000000ull) {
+            diag_log_detail("[audio] last 60s: %llu mixed frames, %llu mixes over one audio period, %llu empty-queue observations, %llu queue-high skips; stream=%s, state=%u\n",
+                            (unsigned long long)detail_frames, (unsigned long long)detail_slow,
+                            (unsigned long long)detail_empty, (unsigned long long)detail_skipped,
+                            r->stream ? "open" : "unavailable", r->state);
+            detail_window = t; detail_frames = detail_slow = detail_empty = detail_skipped = 0;
+        }
         if (report) {
             char aux[96] = "";
             if (snap.aux_lag_max != INT64_MIN) {
@@ -1708,13 +1722,14 @@ static void renderer_open_output(Renderer *r) {
         r->wav = fopen(getenv("MHGU_AUDIO_WAV"), "wb");
         if (r->wav) wav_header(r->wav, 0);
     }
-    if (getenv("MHGU_NO_AUDIO") && strcmp(getenv("MHGU_NO_AUDIO"), "0")) return;
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
+    if (getenv("MHGU_NO_AUDIO") && strcmp(getenv("MHGU_NO_AUDIO"), "0")) { diag_log_detail("[audio] output disabled by MHGU_NO_AUDIO\n"); return; }
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); diag_log_detail("[audio] SDL audio initialization failed: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, (int)r->sample_rate};
     r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-    if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); return; }
+    if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); diag_log_detail("[audio] playback stream open failed: %s\n", SDL_GetError()); return; }
     apply_gain(r->stream);
     SDL_ResumeAudioStreamDevice(r->stream);
+    diag_log_detail("[audio] playback stream ready: %u Hz stereo float; gain %.2f\n", r->sample_rate, config_audio_gain());
 }
 
 static void audio_renderer(Service *s, IpcReq *req, IpcResp *resp) {
@@ -1797,6 +1812,8 @@ SERVICE("audren:u", audren_u) {
         r->event = kernel_create_event_pair(&r->event_w, &r->event_r);
         pthread_create(&r->thread, NULL, renderer_tick, r);
         audio_track(r, NULL);
+        diag_log_detail("[audio] renderer created: %u Hz, %u samples/frame, %u voices, %u mixes, %u splitters, %u effects\n",
+                        r->sample_rate, r->sample_count, r->voices, r->nmix, r->splitters, r->effects);
         LOG("[audren] renderer %u Hz, %u samples/frame, %u voices, %u mixes, %u mix buffers, %u splitters, %u effects, revision %.4s\n",
             r->sample_rate, r->sample_count, r->voices, r->nmix, r->mix_buffers, r->splitters, r->effects, (const char *)&r->revision);
         ipc_return_object(resp, service_new("IAudioRenderer", audio_renderer, r));
