@@ -27,6 +27,11 @@ bool forge_plugins_have(int which);                  // a started plugin has tha
 int forge_plugin_titles(const char **out, int max);  // the started plugins' names (their own, else the file's)
 void forge_test_hook(uint32_t target);  // (debug) a plugin-style hook on target (MHGU_FORGE_TESTHOOK, "testhook")
 
+// runtime/hle/abort.c: context and diagnostics for Forge filesystem calls
+const char *forge_abort_context(void);
+int forge_stack_plugins(uint32_t sp, char *line, size_t size);
+int forge_log_open_files(const char *tag);
+
 // forge_imgui.c, for the overlay (on the game's thread, cpu: its Cpu)
 void forge_imgui_init(void *cpu);  // (after the ImGui context exists: plugins get it)
 void forge_imgui_run(void *cpu, int which);
