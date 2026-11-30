@@ -1565,6 +1565,7 @@ void interp_run(Cpu *c) {
     // not merely plugin image size or callback counts.
     int profile_plugin = diag_detailed_log_enabled() ? forge_profile_index(c->pc) : -1;
     uint64_t profile_t0 = profile_plugin >= 0 ? plat_now_ns() : 0;
+    uint64_t profile_cpu0 = profile_plugin >= 0 ? hitch_thread_cpu_ns() : 0;
     if (stats_on < 0) stats_on = getenv("MHGU_INTERP_STATS") != NULL;
     if (!stats_on) {
         run_inner(c);
@@ -1577,7 +1578,11 @@ void interp_run(Cpu *c) {
         t_depth--;
         stats_add(entry, t_insns - before, t_depth == 0, plat_now_ns() - t0);
     }
-    if (profile_plugin >= 0) forge_profile_record(profile_plugin, plat_now_ns() - profile_t0);
+    if (profile_plugin >= 0) {
+        uint64_t cpu_now = hitch_thread_cpu_ns();
+        forge_profile_record(profile_plugin, plat_now_ns() - profile_t0,
+                             cpu_now >= profile_cpu0 ? cpu_now - profile_cpu0 : 0);
+    }
     g_ip_pc = 0;  // (back in recompiled code or the host: a fault there is not the plugin's)
 }
 
