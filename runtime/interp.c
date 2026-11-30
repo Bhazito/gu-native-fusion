@@ -8,6 +8,8 @@
 #include "interp.h"
 #include "neon_rt.h"
 #include "rt.h"
+#include "diag.h"
+#include "forge.h"
 
 // ---- bad accesses (see interp.h). The checks wrap every load / store of the interpreter: one compare of the address
 // for the null page and the range where small floats live (0x3C000000-0x43FFFFFF either sign: 0.008 .. 500);
@@ -1559,6 +1561,10 @@ static void stats_add(uint32_t entry, uint64_t n, bool top, uint64_t ns) {
 }
 
 void interp_run(Cpu *c) {
+    // This wraps run_inner(), including the Android AArch64 JIT path: attribute actual interpreted plugin code,
+    // not merely plugin image size or callback counts.
+    int profile_plugin = diag_detailed_log_enabled() ? forge_profile_index(c->pc) : -1;
+    uint64_t profile_t0 = profile_plugin >= 0 ? plat_now_ns() : 0;
     if (stats_on < 0) stats_on = getenv("MHGU_INTERP_STATS") != NULL;
     if (!stats_on) {
         run_inner(c);
@@ -1571,6 +1577,7 @@ void interp_run(Cpu *c) {
         t_depth--;
         stats_add(entry, t_insns - before, t_depth == 0, plat_now_ns() - t0);
     }
+    if (profile_plugin >= 0) forge_profile_record(profile_plugin, plat_now_ns() - profile_t0);
     g_ip_pc = 0;  // (back in recompiled code or the host: a fault there is not the plugin's)
 }
 
