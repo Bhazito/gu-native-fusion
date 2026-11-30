@@ -198,19 +198,37 @@ static void table_del(int *t, uint32_t k, int v) {
 static uint32_t mtype_gsize(int type) { return mtypes[type].f ? mtypes[type].gsize : 16; }
 
 static Mirror *mirror_new(void *h, int type, uint32_t g, int flags) {
+    uint32_t guest = g ? g : gmem_alloc(mtype_gsize(type));
+    if (!guest) {
+        static bool told;
+        if (!told) told = true, LOG("[forge] could not allocate guest memory for an ImGui mirror\n");
+        return NULL;
+    }
+
+    uint8_t *shadow = mtypes[type].f ? calloc(1, mtypes[type].gsize) : NULL;
+    if (mtypes[type].f && !shadow) {
+        if (!g) gmem_free(guest, mtype_gsize(type));
+        static bool told;
+        if (!told) told = true, LOG("[forge] could not allocate ImGui mirror metadata\n");
+        return NULL;
+    }
+
     int i;
     if (nmfree) i = mfree_list[--nmfree];
     else if (nmir < MAXM) i = nmir++;
     else {
+        if (!g) gmem_free(guest, mtype_gsize(type));
+        free(shadow);
         static bool told;
         if (!told) told = true, LOG("[forge] too many ImGui objects for plugins\n");
         return NULL;
     }
+
     Mirror *m = &mir[i];
     m->host = h, m->type = (uint16_t)type, m->flags = (uint8_t)flags;
-    m->guest = g ? g : gmem_alloc(mtype_gsize(type));
+    m->guest = guest;
     if (!g) m->flags |= M_OWN_GUEST;
-    m->shadow = mtypes[type].f ? calloc(1, mtypes[type].gsize) : NULL;
+    m->shadow = shadow;
     table_put(hidx, hash_ptr((uintptr_t)h + (uintptr_t)type * 0x10001), i + 1);
     table_put(gidx, hash_ptr(m->guest), i + 1);
     if (mtypes[type].hot && nhot < 64) hot[nhot++] = i;
@@ -320,8 +338,12 @@ static void ig_null_self(Cpu *c, const char *fn, uint32_t size) {
         if (ntold < 64) told[ntold++] = fn;
         LOG("[forge] a plugin called %s on a null object (code at %08x): skipped\n", fn, c->r[14]);
     }
-    if (size) memset(G2H(c->r[0]), 0, size);
-    else c->r[0] = c->r[1] = 0;
+    if (size) {
+        if (c->r[0] && kernel_mapped(c->r[0], size)) memset(G2H(c->r[0]), 0, size);
+        else c->r[0] = 0;
+    } else {
+        c->r[0] = c->r[1] = 0;
+    }
 }
 #define IG_LEAVE(c) hot_pull()
 
