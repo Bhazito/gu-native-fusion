@@ -444,6 +444,7 @@ static bool relocate(Module *m, bool plugin) {
         }
     }
     LOG("relocated %-5s (%d imports bound to host functions)\n", m->name, unresolved);
+    diag_log_detail("[loader] relocation complete: %s, %d unresolved/fallback import(s)\n", m->name, unresolved);
     return true;
 }
 
@@ -513,6 +514,8 @@ void loader_load(const char *exefs) {
     symidx_build();
     for (int i = 0; i < g_nmodules; i++) relocate(&g_modules[i], false);
     if (g_symidx_check) LOG("[loader] symbol index check: %d lookups, %d differ from the walk\n", g_symidx_asked, g_symidx_differ);
+    diag_log_detail("[loader] modules ready: %d NSO modules (%d game/exefs), symbol index discrepancies %d\n",
+                    g_nmodules, g_nexefs, g_symidx_differ);
     free(g_symidx), g_symidx = NULL;
     for (int i = 2; i < g_nexefs; i++) {  // (a subsdk's code runs in the interpreter, as Forge plugins' does)
         Module *m = &g_modules[i];
