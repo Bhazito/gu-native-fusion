@@ -398,6 +398,9 @@ def gen(o):
             tgt = t[1]
             if tgt[0] == 'struct':
                 conv.append('void *h%s = m_in(%s, %d);' % (nm, nm, TID[tgt[1]]))
+                if i == 0 and o.get('stname') and not o.get('constructor') and a['name'] == 'self':
+                    size = layout(rt[1], 'g')[0] if memret else 0
+                    conv.append('if (!h%s) { IG_LEAVE(c); ig_null_self(c, "%s", %d); return; }' % (nm, sym, size))
                 post.append('m_after(%s);' % nm)
                 call.append('h' + nm)
             elif tgt[0] == 'ptr' and tgt[1][0] == 'scalar' and tgt[1][1] == 'char' and 'const char* const' in a['type']:
