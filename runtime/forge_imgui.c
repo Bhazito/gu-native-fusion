@@ -298,7 +298,7 @@ static void ig_null_self(Cpu *c, const char *fn, uint32_t size) {
     for (int i = 0; i < ntold; i++) seen |= told[i] == fn;
     if (!seen) {
         if (ntold < 64) told[ntold++] = fn;
-        LOG("[forge] a plugin called %s on a null object (code at %08x): skipped\\n", fn, c->r[14]);
+        LOG("[forge] a plugin called %s on a null object (code at %08x): skipped\n", fn, c->r[14]);
     }
     if (size) memset(G2H(c->r[0]), 0, size);
     else c->r[0] = c->r[1] = 0;
