@@ -459,7 +459,11 @@ static const char *ig_path(uint32_t g) {
 // ------------------------------------------------------------------ callbacks (trampolines: the guest's function)
 static uint32_t cb_call(uint32_t fn, uint32_t a0, uint32_t a1) {
     Cpu *c = t_cpu;
-    if (!c || !fn) return 0;
+    if (!c || !fn || !kernel_mapped(fn & ~1u, 2)) {
+        static bool told;
+        if (fn && !told) told = true, LOG("[forge] skipped an unmapped ImGui guest callback\n");
+        return 0;
+    }
     hot_pull();
     c->r[0] = a0, c->r[1] = a1;
     guest_call(c, fn);
@@ -469,6 +473,7 @@ static uint32_t cb_call(uint32_t fn, uint32_t a0, uint32_t a1) {
 
 static int tr_input_text(ImGuiInputTextCallbackData *d) {
     uint32_t fn = t_cb, g = m_out(d, T_ImGuiInputTextCallbackData);
+    if (!g) return 0;
     int r = (int)cb_call(fn, g, 0);
     Mirror *m = find_guest(g);
     if (m) push(m), mirror_drop(m);  // (the data lives on ImGui's stack: gone after this)
@@ -477,6 +482,7 @@ static int tr_input_text(ImGuiInputTextCallbackData *d) {
 
 static void tr_size(ImGuiSizeCallbackData *d) {
     uint32_t fn = t_cb, g = m_out(d, T_ImGuiSizeCallbackData);
+    if (!g) return;
     cb_call(fn, g, 0);
     Mirror *m = find_guest(g);
     if (m) push(m), mirror_drop(m);
