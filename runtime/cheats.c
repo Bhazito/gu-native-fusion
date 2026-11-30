@@ -813,10 +813,10 @@ void cheats_init(void) {
             LOG(cheats[i].opt_in ? "[cheats] %s: off until turned on in the settings (a mod's, or one 0.1.9.3 left out)\n"
                                  : "[cheats] %s: off (turned off in the settings)\n",
                 cheats[i].name);
-    int enabled = 0;
-    for (int i = 0; i < ncheats; i++) enabled += cheats[i].on;
-    diag_log_detail("[cheats] initialization complete: %d cheat(s), %d enabled, %d opt-in mod entries\n",
-                    ncheats, enabled, n_optin);
+    int enabled = 0, opt_in = 0;
+    for (int i = 0; i < ncheats; i++) enabled += cheats[i].on, opt_in += cheats[i].opt_in;
+    diag_log_detail("[cheats] initialization complete: %d cheat(s), %d enabled, %d opt-in entries\n",
+                    ncheats, enabled, opt_in);
     if (ncheats) run_all();  // (before the game starts: changes to its code are in place from the start)
 }
 
