@@ -34,6 +34,7 @@
 #include "interp.h"
 #include "mods.h"
 #include "overlay.h"
+#include "rt.h"
 #include "touch.h"
 
 #define FORGE_MAJOR 2
@@ -414,6 +415,50 @@ static const Module *plugin_code(uint32_t a) {
         if (a >= m->base + m->text_off && a < m->base + m->text_off + m->text_size) return m;
     }
     return NULL;
+}
+
+// DetailedLog's plugin profiler. interp_run wraps the AArch64 JIT/interpreter entry, so this includes callbacks and
+// code reached through a plugin's hooks. Times are inclusive wall time: nested plugin calls can overlap.
+static uint64_t plugin_prof_calls[MAX_PLUGINS], plugin_prof_ns[MAX_PLUGINS], plugin_prof_max_ns[MAX_PLUGINS];
+static uint64_t plugin_prof_next_ns;
+
+int forge_profile_index(uint32_t pc) {
+    // dispatch_interpret routes a plugin function through an 8-byte stub in the HLE heap.
+    if (pc >= HLE_HEAP && pc < HLE_HEAP + HLE_HEAP_SIZE && kernel_mapped(pc, 8) && LD32(pc) == 0xE51FF004u)
+        pc = LD32(pc + 4);
+    const Module *m = plugin_code(pc);
+    if (!m) return -1;
+    for (int i = 0; i < nplugins; i++)
+        if (plugins[i].m == m) return i;
+    return -1;
+}
+
+void forge_profile_record(int plugin, uint64_t elapsed_ns) {
+    if (!diag_detailed_log_enabled() || plugin < 0 || plugin >= nplugins) return;
+    __atomic_fetch_add(&plugin_prof_calls[plugin], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&plugin_prof_ns[plugin], elapsed_ns, __ATOMIC_RELAXED);
+    uint64_t old = __atomic_load_n(&plugin_prof_max_ns[plugin], __ATOMIC_RELAXED);
+    while (elapsed_ns > old &&
+           !__atomic_compare_exchange_n(&plugin_prof_max_ns[plugin], &old, elapsed_ns, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+
+    uint64_t now = plat_now_ns(), due = __atomic_load_n(&plugin_prof_next_ns, __ATOMIC_RELAXED);
+    if (!due) {
+        uint64_t first = now + 10000000000ull;
+        __atomic_compare_exchange_n(&plugin_prof_next_ns, &due, first, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        return;
+    }
+    if (now < due || !__atomic_compare_exchange_n(&plugin_prof_next_ns, &due, now + 10000000000ull,
+                                                   false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    diag_log_detail("[plugin-perf] 10 s window; elapsed wall time is inclusive (nested plugin executions can overlap)\n");
+    for (int i = 0; i < nplugins; i++) {
+        uint64_t calls = __atomic_exchange_n(&plugin_prof_calls[i], 0, __ATOMIC_RELAXED);
+        uint64_t total = __atomic_exchange_n(&plugin_prof_ns[i], 0, __ATOMIC_RELAXED);
+        uint64_t max = __atomic_exchange_n(&plugin_prof_max_ns[i], 0, __ATOMIC_RELAXED);
+        if (!calls) continue;
+        diag_log_detail("[plugin-perf] %s: %llu executions, %.2f ms total, %.2f us average, %.2f ms max\n",
+                        plugins[i].name, (unsigned long long)calls, total / 1e6,
+                        total / (double)calls / 1e3, max / 1e6);
+    }
 }
 
 // A hook inside a function (not at its entry; Forge writes its jump wherever it is asked to): the jump goes into guest
