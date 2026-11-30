@@ -374,8 +374,9 @@ static int fmtlist_on(void) {
     static int on = -2;
     if (on == -2) {
         const char *e = getenv("MHGU_PERF_FMTLIST");
-        on = e ? atoi(e) : -1;  // (-1: not set)
-        if (e) LOG("[perf] MHGU_PERF_FMTLIST=%d\n", on);
+        on = e ? atoi(e) : (diag_detailed_log_enabled() ? 0 : -1);  // DetailedLog: probe only; leave image creation unchanged
+        if (on >= 0) LOG("[perf] MHGU_PERF_FMTLIST=%d%s\n", on,
+                         e ? "" : " (probe only, enabled by DetailedLog)");
     }
     return on;
 }
