@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 extern int g_hitch_on;  // set once by hitch_init (main.c), before the game's threads start
-#define HITCH_ON __builtin_expect(g_hitch_on != 0, 0)
+#define HITCH_ON __builtin_expect(__atomic_load_n(&g_hitch_on, __ATOMIC_RELAXED) != 0, 0)
 
 // The threads whose frames are timed: each calls hitch_frame once a frame, always from that same thread.
 enum {
@@ -87,6 +87,7 @@ enum {
 };
 
 void hitch_init(void);
+void hitch_detailed_log_set(bool enabled);  // Application.DetailedLog: start/stop frame and subsystem profiling
 uint64_t hitch_now(void);  // (plat_now_ns, for C++ callers)
 void hitch_add(int counter, uint64_t ns, uint64_t amount);
 // label (copied): what the slowest of them was (a service, a file); num: its command (HC_IPC) or KB (HC_TEX_UPLOAD)
