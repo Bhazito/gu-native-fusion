@@ -33,6 +33,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../diag.h"
+
 #include <enet/enet.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
@@ -530,6 +532,7 @@ static void on_room_info(Rd *r) {
     memcpy(X.members, ms, sizeof ms[0] * (size_t)k);
     X.nmembers = k;
     pthread_mutex_unlock(&X.mu);
+    diag_log_detail("[xroom] room list refreshed: %d member(s), %u slots (names and addresses omitted)\n", k, slots);
     members_changed();
 }
 
@@ -553,6 +556,7 @@ static void on_message(const uint8_t *b, size_t n) {
         pthread_cond_broadcast(&X.cv);
         pthread_mutex_unlock(&X.mu);
         LOG("[xroom] in the room as %s\n", ipstr(ip));
+        diag_log_detail("[xroom] room join accepted; assigned member address omitted\n");
         Pk p = {0};  // what we play, as the emulators say it
         pk_u8(&p, M_GAME_INFO);
         pk_str(&p, XPLAY_GAME_NAME);
@@ -612,6 +616,7 @@ static void on_message(const uint8_t *b, size_t n) {
         default: why = xt("The room's host banned you.", "El anfitrión de la sala te prohibió la entrada."); break;
         }
         LOG("[xroom] the room refused or ended the connection (message %u)\n", b[0]);
+        diag_log_detail("[xroom] connection refused/ended by room: protocol reason code %u\n", b[0]);
         pthread_mutex_lock(&X.mu);
         fail_locked(why);
         X.run = false;
@@ -682,6 +687,7 @@ static void *xr_thread(void *arg) {
     }
     if (!connected) {
         LOG("[xroom] room %s:%u doesn't answer\n", host, port);
+        diag_log_detail("[xroom] ENet connect timed out before room handshake (5 seconds)\n");
         pthread_mutex_lock(&X.mu);
         if (X.run)
             fail_locked(xt("The room doesn't answer: check its address and port, and that it is open.",
@@ -705,6 +711,7 @@ static void *xr_thread(void *arg) {
     pk_str(&p, "");
     send_pk(&p);
     LOG("[xroom] connected to the room %s:%u, joining as %s\n", host, port, nick);
+    diag_log_detail("[xroom] transport connected; waiting for room join acknowledgement (credentials omitted)\n");
     uint64_t asked = plat_now_ns();
     static uint8_t *buf;
     if (!buf) buf = malloc(DATA_MAX + 1024);
@@ -726,6 +733,7 @@ static void *xr_thread(void *arg) {
         pthread_mutex_unlock(&enet_mu);
         if (got && ev.type == ENET_EVENT_TYPE_DISCONNECT) {
             LOG("[xroom] the room dropped the connection\n");
+            diag_log_detail("[xroom] ENet peer disconnected by remote endpoint\n");
             pthread_mutex_lock(&X.mu);
             fail_locked(xt("Lost the connection to the room.", "Se perdió la conexión con la sala."));
             X.run = false;
@@ -770,6 +778,7 @@ static void *xr_thread(void *arg) {
     if (X.state == XS_IN) X.state = XS_OFF;
     pthread_mutex_unlock(&X.mu);
     LOG("[xroom] out of the room\n");
+    diag_log_detail("[xroom] room session stopped; member state cleared\n");
     return NULL;
 }
 
