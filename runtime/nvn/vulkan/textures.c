@@ -868,6 +868,7 @@ static void run_job(const UpJob *j) {
         diag_log_detail("[tex] CPU decode skipped: temporary allocation failed (%ux%u, %llu source bytes)\n",
                         j->w, j->h, (unsigned long long)j->len);
         return;  // (out of memory: the level keeps what it had)
+    }
     if (j->stride) for (uint32_t y = 0; y < j->hb; y++) memcpy(lin + y * row, j->src + (uint64_t)y * j->stride, row);
     else tegra_deswizzle(j->src, lin, j->wb, j->hb, j->d, j->bpb, j->bh, j->bd);
     if (j->conv == CV_RGB8) {
