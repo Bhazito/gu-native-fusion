@@ -841,10 +841,11 @@ struct Retired {
     ImTextureData *tex;
     uint64_t ns;
     bool user_registered;
+    bool backend_managed;
 };
 static std::vector<Retired> g_retired;
 void overlay_retire_texture(ImTextureData *tex) {
-    if (tex) g_retired.push_back({tex, SDL_GetTicksNS(), true});
+    if (tex) g_retired.push_back({tex, SDL_GetTicksNS(), true, true});
 }
 
 // Forge plugins may destroy their ImTextureData while the last draw-list snapshot still refers to it.
@@ -856,7 +857,8 @@ extern "C" void overlay_retire_texture_from_plugin(void *ptr) {
     if (ImGuiContext *ctx = ImGui::GetCurrentContext())
         for (ImTextureData *user_tex : ctx->UserTextures)
             if (user_tex == tex) { registered = true; break; }
-    g_retired.push_back({tex, SDL_GetTicksNS(), registered});
+    bool backend_managed = registered || tex->BackendUserData != nullptr;
+    g_retired.push_back({tex, SDL_GetTicksNS(), registered, backend_managed});
 }
 static void retired_step(uint64_t now) {
     for (size_t i = 0; i < g_retired.size();) {
@@ -868,8 +870,8 @@ static void retired_step(uint64_t now) {
             g_retired.pop_back();
             continue;
         }
-        if (!g_retired[i].user_registered && now - g_retired[i].ns >= 1000000000ull) {
-            IM_DELETE(t);  // (never registered: no renderer descriptor to retire)
+        if (!g_retired[i].backend_managed && now - g_retired[i].ns >= 1000000000ull) {
+            IM_DELETE(t);  // (no renderer resource was ever created)
             g_retired[i] = g_retired.back();
             g_retired.pop_back();
             continue;
