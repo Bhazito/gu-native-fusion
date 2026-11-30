@@ -35,6 +35,7 @@
 #include <SDL3/SDL.h>
 
 #include "config.h"
+#include "diag.h"
 #include "menu_confirm.h"
 #include "forge.h"
 #include "haptics.h"
@@ -751,6 +752,8 @@ static void open_pad(SDL_JoystickID id) {
     const char *name = SDL_GetGamepadName(p);
     if (pads[npads - 1].real) LOG("[input] %s counts as a controller: touch controls hidden\n", name ? name : "?");
     else LOG("[input] %s: not a controller for the touch controls\n", name ? name : "?");
+    diag_log_detail("[input] gamepad opened: real controller=%d, total open=%d, selected=%d\n",
+                    pads[npads - 1].real, npads, pad == p);
 }
 
 // A button pressed on another open controller: that one is read from now on. Not in the first half second after it
@@ -769,6 +772,7 @@ static void close_pad(SDL_JoystickID id) {
     const char *name = SDL_GetGamepadName(pads[i].pad);  // (its id is gone already: log_pad would find nothing)
     LOG("[input] gamepad removed%s: %s\n", was ? " (it was in use)" : "", name ? name : "?");
     bool real = pads[i].real;
+    diag_log_detail("[input] gamepad removed: was selected=%d, real controller=%d, open before removal=%d\n", was, real, npads);
     if (pads[i].pad == gyro_pad) gyro_pad = NULL;  // (its gyro was read: gone with it)
     SDL_CloseGamepad(pads[i].pad);
     pads[i] = pads[--npads];
@@ -1086,10 +1090,12 @@ void host_input_event(const SDL_Event *e) {
         mouse_held = menu_held = 0, mouse_grab = false;
         config_window_focus(false);  // ([Audio] MuteInBackground)
         if (config_editable().mute_in_background) LOG("[input] window in the background: sound muted\n");
+        diag_log_detail("[input] window focus lost; held keyboard/mouse state cleared\n");
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
         config_window_focus(true);
         if (config_editable().mute_in_background) LOG("[input] window focused: sound back\n");
+        diag_log_detail("[input] window focus gained\n");
         break;
 #ifndef __ANDROID__
     // ([Application] PauseInBackground: on a desktop the background is a minimized window; Android: runtime/ui.c's
@@ -1155,6 +1161,7 @@ static void gyro_off(void) {
     if (gyro_dev) SDL_CloseSensor(gyro_dev), gyro_dev = NULL;
     if (gyro_pad) SDL_SetGamepadSensorEnabled(gyro_pad, SDL_SENSOR_GYRO, false), gyro_pad = NULL;
     if (gyro_on) LOG("[gyro] off\n");
+    if (gyro_on) diag_log_detail("[input] gyro aiming stopped\n");
     gyro_on = false, gyro_ns = 0;
 }
 static void gyro_update(void) {
@@ -1176,6 +1183,8 @@ static void gyro_update(void) {
         gyro_turns = (display_quarter(SDL_GetCurrentDisplayOrientation(d)) - display_quarter(SDL_GetNaturalDisplayOrientation(d)) + 4) % 4;
         LOG("[gyro] on: %s (the display %d quarter turns from the device's own orientation)\n",
             gyro_pad ? SDL_GetGamepadName(gyro_pad) : gyro_dev ? SDL_GetSensorName(gyro_dev) : "no gyroscope", gyro_turns);
+        diag_log_detail("[input] gyro aiming started: source %s, display orientation quarter-turns %d\n",
+                        gyro_pad ? "gamepad" : gyro_dev ? "system sensor" : "unavailable", gyro_turns);
     }
     float g[3] = {0, 0, 0}, right = 0, up = 0;  // (radians a second: the aim's turn right, up)
     if (gyro_pad && SDL_GetGamepadSensorData(gyro_pad, SDL_SENSOR_GYRO, g, 3)) {
