@@ -39,6 +39,8 @@ int g_hitch_on;
 static double g_factor = 2.5;
 static uint64_t g_extra_ns = 6000000;
 static uint64_t g_t0;
+static _Atomic uint32_t g_epoch;
+static bool g_env_on;
 
 // ---- counters
 enum { A_NONE, A_BYTES, A_COUNT };  // what the amount is
@@ -347,6 +349,7 @@ static bool rate_ok(uint64_t now) {
 #define RING 128
 #define NBINS 1901  // frame times: 0.1 ms steps to 100 ms, 1 ms steps to 1 s, then one bin
 typedef struct {
+    uint32_t epoch;
     bool started;
     uint64_t last;
     uint32_t ring[RING];  // the last frames (us), for the running median
@@ -501,6 +504,11 @@ static void totals(uint64_t now) {
 void hitch_frame(int th, float step) {
     if ((unsigned)th >= HT_COUNT) return;
     HThread *t = &g_th[th];
+    uint32_t epoch = atomic_load_explicit(&g_epoch, memory_order_relaxed);
+    if (t->epoch != epoch) {
+        memset(t, 0, sizeof *t);
+        t->epoch = epoch;
+    }
     uint64_t now = plat_now_ns();
     bool full = th != HT_INPUT;  // (the process's CPU and page faults: not for the event loop's ~1000 passes a second)
     Clocks k = {0};
@@ -544,20 +552,34 @@ void hitch_frame(int th, float step) {
     totals(now);
 }
 
-void hitch_init(void) {
-    const char *e = getenv("MHGU_HITCHLOG");
-    if (!e || !*e || *e == '0') return;
+void hitch_detailed_log_set(bool enabled) {
+    if (!enabled) {
+        if (!g_env_on && __atomic_exchange_n(&g_hitch_on, 0, __ATOMIC_ACQ_REL))
+            atomic_fetch_add_explicit(&g_epoch, 1, memory_order_relaxed);
+        return;
+    }
+    if (__atomic_exchange_n(&g_hitch_on, 1, __ATOMIC_ACQ_REL)) return;
+    atomic_fetch_add_explicit(&g_epoch, 1, memory_order_relaxed);
     g_t0 = plat_now_ns();
 #ifdef _WIN32
     g_tsc0 = __rdtsc();
-    HMODULE dwm = LoadLibraryA("dwmapi.dll");
-    if (dwm) g_dwm_timing = (DwmTimingFn)(void *)GetProcAddress(dwm, "DwmGetCompositionTimingInfo");
+    atomic_store_explicit(&g_tsc_khz, 0, memory_order_relaxed);
+    if (!g_dwm_timing) {
+        HMODULE dwm = LoadLibraryA("dwmapi.dll");
+        if (dwm) g_dwm_timing = (DwmTimingFn)(void *)GetProcAddress(dwm, "DwmGetCompositionTimingInfo");
+    }
 #endif
-    if ((e = getenv("MHGU_HITCHLOG_FACTOR")) && atof(e) > 1) g_factor = atof(e);
-    if ((e = getenv("MHGU_HITCHLOG_EXTRA_MS")) && atof(e) >= 0) g_extra_ns = (uint64_t)(atof(e) * 1e6);
     atomic_store(&g_next_totals, g_t0 + 10000000000ull);
     rt_logf("[hitch] on: a line for each frame slower than max(%.1f x median, median + %.1f ms) of the threads update "
             "(the game's frame), render (presents) and input (window events), with that thread's own time and what ran "
-            "in the process meanwhile; every 10 s a summary per thread and the counters' totals\n", g_factor, g_extra_ns / 1e6);
-    g_hitch_on = 1;
+            "in the process meanwhile; every 10 s a summary per thread and the counters' totals (%s)\n",
+            g_factor, g_extra_ns / 1e6, g_env_on ? "MHGU_HITCHLOG" : "Application.DetailedLog");
+}
+
+void hitch_init(void) {
+    const char *e = getenv("MHGU_HITCHLOG");
+    g_env_on = e && *e && *e != '0';
+    if ((e = getenv("MHGU_HITCHLOG_FACTOR")) && atof(e) > 1) g_factor = atof(e);
+    if ((e = getenv("MHGU_HITCHLOG_EXTRA_MS")) && atof(e) >= 0) g_extra_ns = (uint64_t)(atof(e) * 1e6);
+    if (g_env_on) hitch_detailed_log_set(true);
 }
