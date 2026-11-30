@@ -1371,9 +1371,14 @@ static void *renderer_tick(void *arg) {
                 open, snap.playing_max, snap.started, snap.skipped, snap.silent, snap.cut);
         }
         if (r->stream) {
+            static unsigned int detail_output_failures;
             apply_gain(r->stream);
-            if (!SDL_PutAudioStreamData(r->stream, out, frame_bytes))
-                diag_log_detail("[audio] SDL rejected an audio output buffer: %s\n", SDL_GetError());
+            if (!SDL_PutAudioStreamData(r->stream, out, frame_bytes)) {
+                if (detail_output_failures++ < 5)
+                    diag_log_detail("[audio] SDL rejected an audio output buffer (first five failures only): %s\n", SDL_GetError());
+            } else {
+                detail_output_failures = 0;
+            }
         }
         if (r->wav && r->state == 0) {
             fwrite(out, 1, frame_bytes, r->wav);
