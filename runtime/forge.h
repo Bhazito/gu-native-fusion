@@ -29,6 +29,11 @@ void forge_test_hook(uint32_t target);  // (debug) a plugin-style hook on target
 int forge_profile_index(uint32_t pc);  // plugin owning an interpreted/JIT entry, or -1
 void forge_profile_record(int plugin, uint64_t elapsed_ns, uint64_t cpu_ns);  // inclusive wall and thread CPU time
 
+// runtime/hle/abort.c: context and diagnostics for Forge filesystem calls
+const char *forge_abort_context(void);
+int forge_stack_plugins(uint32_t sp, char *line, size_t size);
+int forge_log_open_files(const char *tag);
+
 // forge_imgui.c, for the overlay (on the game's thread, cpu: its Cpu)
 void forge_imgui_init(void *cpu);  // (after the ImGui context exists: plugins get it)
 void forge_imgui_run(void *cpu, int which);
