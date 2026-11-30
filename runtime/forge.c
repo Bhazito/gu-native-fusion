@@ -1252,7 +1252,7 @@ static void app_run(Cpu *c) {
     }
     int active_plugins = 0;
     for (int i = 0; i < nplugins; i++) active_plugins += plugins[i].active;
-    diag_log_detail("[forge] plugin initialization complete: %d/%d active, %d disabled by version or initialization checks\n",
+    diag_log_detail("[forge] plugin initialization complete: %d/%d active, %d rejected by Forge API version check\n",
                     active_plugins, nplugins, nplugins - active_plugins);
     __atomic_store_n(&plugins_started, true, __ATOMIC_RELEASE);
     memcpy(c->r, args, sizeof args);
