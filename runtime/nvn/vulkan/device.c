@@ -379,6 +379,10 @@ static void pick_device(void) {
 #endif
     g_vk.api12 = g_vk.props.apiVersion >= VK_API_VERSION_1_2 && instance_api >= VK_API_VERSION_1_2;
     LOG("[vk] using %s, driver %#x\n", g_vk.props.deviceName, g_vk.props.driverVersion);
+    diag_log_detail("[vk] physical device selected: %s, vendor %#x, device %#x, type %d, API %u.%u.%u, driver %#x, graphics/present queue family %u\n",
+                    g_vk.props.deviceName, g_vk.props.vendorID, g_vk.props.deviceID, g_vk.props.deviceType,
+                    VK_API_VERSION_MAJOR(g_vk.props.apiVersion), VK_API_VERSION_MINOR(g_vk.props.apiVersion),
+                    VK_API_VERSION_PATCH(g_vk.props.apiVersion), g_vk.props.driverVersion, g_vk.qfam);
 }
 
 // ((debug) MHGU_HITCHLOG) VMA's device memory allocations, timed: its blocks and dedicated allocations
@@ -1432,6 +1436,7 @@ static void create_swapchain(void) {
 #endif
         if (hr != VK_SUCCESS) {
             LOG("[vk] the HDR10 swapchain (format %d) could not be made (%d): SDR\n", sf.format, hr);
+            diag_log_detail("[vk] HDR10 swapchain creation failed: format %d, VkResult %d; retrying with SDR\n", sf.format, hr);
             hdr_failed = true, want_hdr = false, hdr_why = "The HDR picture could not be made on this phone.";
             sf = sdr;
             ci.imageFormat = sf.format, ci.imageColorSpace = sf.colorSpace;
@@ -1443,6 +1448,8 @@ static void create_swapchain(void) {
     VkResult cr = g_vk.swapchain && want_hdr ? VK_SUCCESS : vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain);
     if (cr != VK_SUCCESS) {
         LOG("[vk] vkCreateSwapchainKHR: %d (app in the background?)\n", cr);
+        diag_log_detail("[vk] swapchain creation failed: VkResult %d, requested extent %ux%u, HDR=%d\n",
+                        cr, ext.width, ext.height, want_hdr);
         if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
         g_vk.swapchain = VK_NULL_HANDLE;
         return;
@@ -1493,6 +1500,9 @@ static void create_swapchain(void) {
     LOG("[vk] swapchain %ux%u, %u images (asked for %u, least %u), format %d%s%s%s\n", ext.width, ext.height, g_vk.sc_count, count,
         caps.minImageCount, sf.format, sc_hdr ? ", HDR10" : "", swapchain_paced ? ", FIFO with presents timed to the display" : "",
         sc_turn == 1 ? ", drawn turned 90 degrees for the panel" : sc_turn == 3 ? ", drawn turned 270 degrees for the panel" : "");
+    diag_log_detail("[vk] swapchain ready: logical %ux%u, physical %ux%u, %u images, format %d, HDR=%d, paced=%d, turn=%d, vsync=%d\n",
+                    ext.width, ext.height, phys.width, phys.height, g_vk.sc_count, sf.format,
+                    sc_hdr, swapchain_paced, sc_turn, swapchain_vsync);
 #ifdef __ANDROID__
     vk_pacing_swapchain();  // (the display's period, the cadence anew)
 #endif
@@ -1543,6 +1553,7 @@ static void android_window_check(void) {
     if (!make_surface()) {
         static int nlog;
         if (nlog++ < 5) LOG("[vk] SDL_Vulkan_CreateSurface after resume: %s\n", SDL_GetError());
+        diag_log_detail("[vk] Android window resume: surface recreation failed: %s\n", SDL_GetError());
         return;  // (tried again next frame)
     }
     create_swapchain();
@@ -1550,6 +1561,7 @@ static void android_window_check(void) {
         int was = 2;  // (unless it went to the background again meanwhile: that stays for frame_begin)
         __atomic_compare_exchange_n(&g_android_window_state, &was, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         LOG("[vk] window back after %.0f s: surface and swapchain made again\n", g_android_bg_ns ? (plat_now_ns() - g_android_bg_ns) / 1e9 : 0.0);
+        diag_log_detail("[vk] Android surface and swapchain recovered after background/resume transition\n");
     }
 }
 
@@ -1611,7 +1623,12 @@ static bool frame_begin(void) {
         recreate_swapchain();
         r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
     }
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+        LOG("[vk] acquire failed: %d\n", r);
+        diag_log_detail("[vk] vkAcquireNextImageKHR failed: VkResult %d, swapchain %ux%u\n",
+                        r, g_vk.sc_extent.width, g_vk.sc_extent.height);
+        return false;
+    }
     cur_frame.acquired = acquire_sem[slot];
     slot_seq[slot] = vk_pending_seq();
     VkCommandBuffer cb = vk_cmd();
