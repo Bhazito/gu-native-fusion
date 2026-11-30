@@ -198,6 +198,7 @@ static bool fs_commit(HostFs *fs) {
             deleted++;
             if (unlink(q->path)) {
                 LOG("[fs] commit: deleting %s: %s\n", q->path, strerror(errno));
+                ok = false;
                 failed++;
             }
         }
