@@ -272,6 +272,8 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         ssize_t n = pread_full(f->fd, BUFP(b), (size_t)size, off);
         if (n < 0) {
             LOG("[fs] reading %s: %s\n", f->path, strerror(errno));
+            diag_log_detail("[fs] guest file read failed: offset=%lld, requested=%lld, errno=%d\n",
+                            (long long)off, (long long)size, errno);
             resp->result = errno_result();
         }
         OUT(int64_t, 0) = n < 0 ? 0 : n;
@@ -286,6 +288,8 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *a = in_buf(req, 0);
         if (!pwrite_full(f->fd, BUFP(a), (size_t)size, off)) {
             LOG("[fs] writing %s: %s\n", f->path, strerror(errno));
+            diag_log_detail("[fs] guest file write failed: offset=%lld, requested=%lld, errno=%d\n",
+                            (long long)off, (long long)size, errno);
             resp->result = errno_result();
         }
         if (ENV("MHGU_LOG_FILES"))
@@ -293,8 +297,18 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
                 (uint32_t)a->addr);
         break;
     }
-    case 2: fsync(f->fd); break;
-    case 3: if (ftruncate(f->fd, IN(int64_t, 0))) resp->result = errno_result(); break;
+    case 2:
+        if (fsync(f->fd)) {
+            diag_log_detail("[fs] guest file flush failed: errno=%d\n", errno);
+            resp->result = errno_result();
+        }
+        break;
+    case 3:
+        if (ftruncate(f->fd, IN(int64_t, 0))) {
+            diag_log_detail("[fs] guest file truncate failed: errno=%d\n", errno);
+            resp->result = errno_result();
+        }
+        break;
     case 4: {
         struct stat sb;
         fstat(f->fd, &sb);
@@ -389,11 +403,13 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         int fd = open(at, O_CREAT | (fs->journal ? O_TRUNC : O_EXCL) | O_RDWR | O_BINARY, 0644);
         if (fd < 0) {
             if (fs->journal) LOG("[fs] creating %s: %s\n", at, strerror(errno));
+            diag_log_detail("[fs] create-file open failed: journaling=%d, errno=%d\n", fs->journal, errno);
             resp->result = errno_result();
             break;
         }
         if (ftruncate(fd, IN(int64_t, 8))) {
             LOG("[fs] creating %s: %s\n", at, strerror(errno));
+            diag_log_detail("[fs] create-file sizing failed: errno=%d\n", errno);
             resp->result = errno_result();
         }
         close(fd);
@@ -410,14 +426,26 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
             q->deleted = real;  // (the file itself goes at the commit)
             break;
         }
-        if (unlink(p)) resp->result = errno_result();
+        if (unlink(p)) {
+            diag_log_detail("[fs] delete-file failed: errno=%d\n", errno);
+            resp->result = errno_result();
+        }
         break;
-    case 2: if (mkdir(p, 0755)) resp->result = errno_result(); break;
-    case 3: if (rmdir(p)) resp->result = errno_result(); break;
-    case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
+    case 2:
+        if (mkdir(p, 0755)) { diag_log_detail("[fs] create-directory failed: errno=%d\n", errno); resp->result = errno_result(); }
+        break;
+    case 3:
+        if (rmdir(p)) { diag_log_detail("[fs] remove-directory failed: errno=%d\n", errno); resp->result = errno_result(); }
+        break;
+    case 4:
+        if (rm_rf(p, false)) { diag_log_detail("[fs] recursive delete failed: errno=%d\n", errno); resp->result = errno_result(); }
+        break;
     case 5: case 6:
         host_path(fs, in_path(req, 1), p2, sizeof p2);
-        if (rename(p, p2)) resp->result = errno_result();
+        if (rename(p, p2)) {
+            diag_log_detail("[fs] rename failed: errno=%d\n", errno);
+            resp->result = errno_result();
+        }
         break;
     case 7: {  // GetEntryType
         if (q && (q->created || q->deleted)) {
@@ -437,7 +465,11 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         bool fresh = q && q->created;  // (opens the uncommitted new content)
         if (!fresh && strstr(fs->root, "/save_")) { void bonus_fill(const char *); bonus_fill(p); }  // (bonus.c)
         int fd = open(fresh ? tmp : p, ((mode & 2) ? O_RDWR : O_RDONLY) | O_BINARY);
-        if (fd < 0) { resp->result = errno_result(); break; }
+        if (fd < 0) {
+            diag_log_detail("[fs] open-file failed: mode=%u, errno=%d\n", mode, errno);
+            resp->result = errno_result();
+            break;
+        }
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         strlcpy(f->path, p, sizeof f->path);
@@ -448,7 +480,11 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 9: {  // OpenDirectory(mode)
         DIR *d = opendir(p);
-        if (!d) { resp->result = errno_result(); break; }
+        if (!d) {
+            diag_log_detail("[fs] open-directory failed: errno=%d\n", errno);
+            resp->result = errno_result();
+            break;
+        }
         HostDir *hd = calloc(1, sizeof *hd);
         hd->d = d;
         hd->mode = (int)IN(uint32_t, 0);
