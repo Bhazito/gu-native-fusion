@@ -1,4 +1,5 @@
-// (debug) MHGU_HITCHLOG=1: slow frames and what ran during them (runtime/hitchlog.c). Off (the default), each
+// (debug) MHGU_HITCHLOG=1 or Application.DetailedLog: slow frames and what ran during them (runtime/hitchlog.c).
+// Off (the default), each
 // measurement point costs a load and a branch that is never taken.
 #pragma once
 #include <pthread.h>
@@ -9,7 +10,7 @@
 extern "C" {
 #endif
 
-extern int g_hitch_on;  // set once by hitch_init (main.c), before the game's threads start
+extern int g_hitch_on;  // atomically set by hitch_init or Application.DetailedLog
 #define HITCH_ON __builtin_expect(__atomic_load_n(&g_hitch_on, __ATOMIC_RELAXED) != 0, 0)
 
 // The threads whose frames are timed: each calls hitch_frame once a frame, always from that same thread.
