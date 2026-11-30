@@ -1,4 +1,4 @@
-// (debug) MHGU_HITCHLOG=1, read once at start-up: the frame times of three threads, each against its own running
+// (debug) MHGU_HITCHLOG=1 or Application.DetailedLog: the frame times of three threads, each against its own running
 // median (the last 128 frames): the game's update thread (its whole frame, frame limiter included), the thread that
 // presents, and the window's event loop (one pass). A frame slower than max(2.5 x median, median + 6 ms) gets a line:
 //   [hitch] render at 123.46 s, frame 81234: 31.4 ms (median 6.25, limit 15.6) | self: cpu 9.1, waits 20.3, other 2.0
