@@ -849,8 +849,12 @@ static std::atomic<uint32_t> g_retired_pending{0};
 
 static void retired_enqueue(const Retired &entry) {
     std::lock_guard<std::mutex> lock(g_retired_lock);
-    for (const Retired &old : g_retired)
-        if (old.tex == entry.tex) return;  // (duplicate destroy request: one owner, one eventual free)
+    for (Retired &old : g_retired)
+        if (old.tex == entry.tex) {
+            old.user_registered |= entry.user_registered;
+            old.backend_managed |= entry.backend_managed;
+            return;  // (duplicate destroy request: one owner, one eventual free)
+        }
     g_retired.push_back(entry);
     g_retired_pending.fetch_add(1, std::memory_order_release);
 }
@@ -887,6 +891,7 @@ static void retired_step(uint64_t now) {
             t->WantDestroyNextFrame = true;  // (destroyed for good: not made again, as SetStatus would for a lost one)
             t->SetStatus(ImTextureStatus_WantDestroy);
             t->UnusedFrames = 1 << 20;
+            ImGui_ImplVulkan_UpdateTexture(t);  // (a plugin may have unregistered it, so it may no longer be in dd->Textures)
         }
         if (remove) {
             g_retired[i] = g_retired.back();
