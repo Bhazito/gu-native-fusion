@@ -408,6 +408,7 @@ def gen(o):
                 if not cnt:
                     raise Unsupported('string array without a count')
                 conv.append('const char **h%s = ig_strarr(%s, a%d);' % (nm, nm, [x['name'] for x in args].index(cnt)))
+                conv.append('if (!h%s) { IG_LEAVE(c); c->r[0] = 0; return; }' % nm)
                 call.append('h' + nm)
             elif tgt[0] in ('ptr', 'fn', 'unknown', 'size_t', 'vector'):
                 raise Unsupported('argument %s' % a['type'])
