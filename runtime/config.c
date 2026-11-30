@@ -793,7 +793,7 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "ThanksShown = Off\n"
     "\n"
-    "; Extra shader, Vulkan, HUD-mask and file-import diagnostics in log.txt. Turn on before reproducing a problem.\n"
+    "; Extra diagnostics for Forge/ImGui, mods/plugins/imports, textures, Vulkan/FSR/frame generation, audio, input/touch, multiplayer and save/filesystem operations.\n"
     "; Default: Off\n"
     "DetailedLog = Off\n"
     "\n"
