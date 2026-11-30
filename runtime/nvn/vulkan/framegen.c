@@ -42,6 +42,7 @@
 #include <sys/stat.h>
 
 #include "framegen.h"
+#include "../../diag.h"
 #include "shaders.h"
 
 int touch_hud_frame_boxes(float (*out)[4], int max);  // (runtime/touch.cpp: this frame's HUD parts, on the 1280x720 canvas)
@@ -417,6 +418,7 @@ static bool setup(void) {
         !make_pass(CLEAN_GLSL, "framegen_clean", clean_t, 2, 16, &p_clean) ||
         !make_pass(compose, fg.fmt == VK_FORMAT_R8G8B8A8_UNORM ? "framegen_compose8" : "framegen_compose16", compose_t, 6, 48, &p_compose)) {
         LOG("[framegen] its shaders could not be made: frame generation stays off this session\n");
+        diag_log_detail("[framegen] initialization failed while creating compute passes; feature disabled for this session\n");
         return false;
     }
     uint32_t qf = 0;
@@ -431,6 +433,8 @@ static bool setup(void) {
     }
     fg.tried = 1;
     LOG("[framegen] ready (GPU time %s)\n", fg.ts ? "measured" : "not measurable on this queue");
+    diag_log_detail("[framegen] initialized: format %s, timestamp queries %s\n",
+                    fg.fmt == VK_FORMAT_R8G8B8A8_UNORM ? "RGBA8" : "RGBA16F", fg.ts ? "available" : "unavailable");
     return true;
 }
 
@@ -489,12 +493,14 @@ static bool images_for(uint32_t w, uint32_t h, VkFormat f) {
     ok = ok && img_make(&fg.vm, VK_FORMAT_R16G16B16A16_SFLOAT, fg.fw[1], fg.fh[1]) && img_make(&fg.gen, f, w, h);
     if (!ok) {
         LOG("[framegen] its images (%ux%u) could not be made: none made until the picture's size changes\n", w, h);
+        diag_log_detail("[framegen] image allocation failed at %ux%u (format %d); retries wait for a size change\n", w, h, f);
         free_images();
         fg.w = w, fg.h = h;  // (not tried again for this size)
         return false;
     }
     LOG("[framegen] pictures %ux%u (%s), vectors %ux%u (searched at %ux%u)\n", w, h,
         f == VK_FORMAT_R8G8B8A8_UNORM ? "RGBA8" : "RGBA16F", fg.fw[1], fg.fh[1], fg.fw[4], fg.fh[4]);
+    diag_log_detail("[framegen] working images ready: output %ux%u, vector field %ux%u\n", w, h, fg.fw[1], fg.fh[1]);
     return true;
 }
 
@@ -635,14 +641,21 @@ static void minute_line(uint64_t now) {
     if (!fg.log_t0) fg.log_t0 = now;
     if (now - fg.log_t0 < 60000000000ull) return;
     double s = (now - fg.log_t0) / 1e9;
-    if (fg.n_game)
+    if (fg.n_game) {
+        double shown_fps = (fg.n_game + fg.n_shown) / s, game_fps = fg.n_game / s;
+        double gpu_avg = fg.gpu_n ? fg.gpu_sum / fg.gpu_n : 0.0;
         LOG("[framegen] last %.0f s: %u pictures made between %u of the game's (shown %.1f FPS, the game %.1f); not made: %u "
             "warming up, %u the game's menus, %u the settings menu, %u not at half the refresh rate or less, %u other "
             "picture format, %u paused (the game fell behind its limit); GPU %.2f ms a made picture (max %.2f, %u measured), "
             "%ux%u, %d vsyncs a game frame\n",
-            s, fg.n_made, fg.n_game, (fg.n_game + fg.n_shown) / s, fg.n_game / s, fg.n_warm, fg.n_menu, fg.n_settings,
-            fg.n_cadence, fg.n_format, fg.n_slow, fg.gpu_n ? fg.gpu_sum / fg.gpu_n : 0.0, fg.gpu_max, fg.gpu_n, fg.w, fg.h,
+            s, fg.n_made, fg.n_game, shown_fps, game_fps, fg.n_warm, fg.n_menu, fg.n_settings,
+            fg.n_cadence, fg.n_format, fg.n_slow, gpu_avg, fg.gpu_max, fg.gpu_n, fg.w, fg.h,
             fg.last_n);
+        diag_log_detail("[framegen] %.0fs: made %u/%u, %.1f game FPS / %.1f shown FPS; skipped warmup %u, menus %u, settings %u, "
+                        "cadence %u, format %u, slow %u; GPU avg %.2f ms max %.2f (%u samples)\n",
+                        s, fg.n_made, fg.n_game, game_fps, shown_fps, fg.n_warm, fg.n_menu, fg.n_settings,
+                        fg.n_cadence, fg.n_format, fg.n_slow, gpu_avg, fg.gpu_max, fg.gpu_n);
+    }
     fg.log_t0 = now;
     fg.n_game = fg.n_made = fg.n_shown = fg.n_warm = fg.n_menu = fg.n_settings = fg.n_cadence = fg.n_format = 0;
     fg.n_slow = 0;
@@ -658,6 +671,7 @@ static void fg_tell(int making, const char *why, uint64_t now) {
     if (same || fg.told_lines >= 60 || (fg.told_at && now - fg.told_at < 5000000000ull)) return;
     fg.told_state = making, fg.told_why = making ? NULL : why, fg.told_at = now, fg.told_lines++;
     LOG("[framegen] %s%s\n", making ? "making pictures" : "not making pictures: ", making ? "" : why);
+    diag_log_detail("[framegen] state: %s%s\n", making ? "generating frames" : "not generating frames: ", making ? "" : why);
 }
 
 volatile uint64_t g_framegen_presents;  // (runtime/perfstats.cpp: the FPS counter's "(60 shown)")
