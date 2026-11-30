@@ -8835,7 +8835,7 @@ void backend_execute(uint64_t handle) {
         m_vcp = stat_vc_pages_bytes, m_vcfull = stat_vc_full, m_copy = stat_copy_bytes, m_tex = stat_img_bytes;
         m_compiles = compiles, m_skipped = stat_skip_prog + stat_skip_pipe, m_skipframes = stat_skip_frames;
     }
-    if (stats && now - last > 2000000000ull) {
+    if ((stats || diag_detailed_log_enabled()) && now - last > 2000000000ull) {
         last = now;
         LOG("[vk] 2s: vcache %llu hits %llu copies | %llu draws, %llu skipped, %llu alpha to coverage, %llu passes (%llu cleared as they began), %llu sets (%llu reused), %llu dispatches, %llu snapshots, %d compiles | exec %.0f ms (uploads %.0f) gpu wait %.0f ms, copied %.1f MB\n",
             (unsigned long long)stat_vc_hits, (unsigned long long)stat_vc_refresh,
