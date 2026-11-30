@@ -18,6 +18,7 @@
 // When both are all zero in a save, the donor's are copied in; nothing else in the file is touched. A save that has
 // downloads of its own is left alone (claims, deleted quests and so on stay the game's business).
 // Only with BonusContent = On in mhgurecomp.ini (the default; Off: saves are never touched).
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,7 @@
 
 #include "../config.h"
 #include "../rt.h"
+#include "../diag.h"
 
 #define HDR_SIZE    0x24u
 #define FLAGS_START 0xb2a5u
@@ -73,8 +75,9 @@ static bool load_donor(void) {
     tried = true;
     const char *path = bonus_path();
     FILE *f = fopen(path, "rb");
-    if (!f) return false;
+    if (!f) { diag_log_detail("[bonus] donor save unavailable; downloaded quests/items were not imported\n"); return false; }
     uint8_t *s = malloc(SAVE_SIZE + 1);
+    if (!s) { fclose(f); diag_log_detail("[bonus] not enough memory to inspect donor save\n"); return false; }
     size_t n = fread(s, 1, SAVE_SIZE + 1, f);
     fclose(f);
     uint32_t end = area_end(s, n);
@@ -82,12 +85,15 @@ static bool load_donor(void) {
     for (uint32_t i = AREA_START; end && i < end && !any; i++) any = s[i] != 0;
     if (!end || !any) {
         LOG("[bonus] %s: %s, not used\n", path, !end ? "not an MHGU v1.4 save file" : "has no downloaded content");
+        diag_log_detail("[bonus] donor rejected: invalid MHGU save format or no downloadable bonus content\n");
         free(s);
         return false;
     }
     g_donor = s, g_end = end;
     LOG("[bonus] bonus content from %s: %d event quests, %d challenge quests\n", path,
         count_slots(s, EVENT_SLOTS, 160), count_slots(s, CHAL_SLOTS, 40));
+    diag_log_detail("[bonus] donor parsed: %d event quests, %d challenge quests\n",
+                    count_slots(s, EVENT_SLOTS, 160), count_slots(s, CHAL_SLOTS, 40));
     return true;
 }
 
@@ -104,9 +110,15 @@ void bonus_fill(const char *host_path) {
     }
     if (!load_donor()) return;
     int fd = open(host_path, O_RDWR | O_BINARY);
-    if (fd < 0) return;
+    if (fd < 0) { diag_log_detail("[bonus] target save could not be opened for bonus-content import\n"); return; }
     uint8_t *s = malloc(SAVE_SIZE + 1);
+    if (!s) {
+        close(fd);
+        diag_log_detail("[bonus] not enough memory to inspect target save; donor content was not copied\n");
+        return;
+    }
     ssize_t n = pread(fd, s, SAVE_SIZE + 1, 0);
+    if (n < 0) diag_log_detail("[bonus] reading target save failed: errno=%d\n", errno);
     uint32_t end = n > 0 ? area_end(s, (size_t)n) : 0;
     bool empty = end == g_end && memcmp(s + 0x34, g_donor + 0x34, 12) == 0;
     for (uint32_t i = FLAGS_START; empty && i < FLAGS_END; i++) empty = s[i] == 0;
@@ -114,9 +126,14 @@ void bonus_fill(const char *host_path) {
     if (empty) {  // (a file the game has just created is all zero: no header yet, so area_end() said no)
         if (pwrite(fd, g_donor + FLAGS_START, FLAGS_END - FLAGS_START, FLAGS_START) == (ssize_t)(FLAGS_END - FLAGS_START) &&
             pwrite(fd, g_donor + AREA_START, end - AREA_START, AREA_START) == (ssize_t)(end - AREA_START))
-            LOG("[bonus] %s: added the bonus content\n", host_path);
-        else
+            {
+                LOG("[bonus] %s: added the bonus content\n", host_path);
+                diag_log_detail("[bonus] bonus content imported into a new system save\n");
+            }
+        else {
             LOG("[bonus] %s: could not write the bonus content\n", host_path);
+            diag_log_detail("[bonus] bonus-content import failed during save write\n");
+        }
     }
     free(s);
     close(fd);

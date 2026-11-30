@@ -16,6 +16,7 @@
 
 #include "arcmerge.h"
 #include "rt.h"
+#include "diag.h"
 #include "verify.h"
 
 #define EMPTY 0xFFFFFFFFu
@@ -473,7 +474,11 @@ static bool build(RomfsImage *im, const char *base_dir, const char *const *overl
     const bool pre = game && g_pre.root && !strcmp(g_pre.dir, base_dir);  // (scanned at the start: romfs_prescan)
     if (pre) root = g_pre.root, scan_ms = g_pre.ms, unread0 -= g_pre.unread, g_pre.root = NULL;
     else root = scan(base_dir, "", 0), scan_ms = (plat_now_ns() - t0) / 1e6;
-    if (!root) { LOG("[romfs] cannot read %s\n", base_dir); return false; }
+    if (!root) {
+        LOG("[romfs] cannot read %s\n", base_dir);
+        diag_log_detail("[romfs] image build failed: root directory could not be scanned\n");
+        return false;
+    }
     uint64_t own = 0, movies = 0;
 #ifndef _WIN32
     if (game && getenv("MHGU_ROMFS_CHECK")) romfs_check(root, base_dir);  // (a test: the threads' tree against one thread's)
@@ -563,6 +568,8 @@ static bool build(RomfsImage *im, const char *base_dir, const char *const *overl
     LOG("[romfs] %d files, %d folders, image %.1f GB (its folder listed in %.0f ms by %d thread%s%s)\n", l.nf, l.nd,
         im->size / 1e9, scan_ms, scan_threads(), scan_threads() > 1 ? "s" : "", pre ? ", as the game started" : "");
 #endif
+    diag_log_detail("[romfs] image built: %d files, %d directories, %.1f MB, scan %.1f ms, unread entries %d%s\n",
+                    l.nf, l.nd, im->size / 1048576.0, scan_ms, g_unread - unread0, pre ? ", reused startup prescan" : "");
     if (!game) return true;
     // (version 1.4.0's is 12.3 GB, 1.4 of them its movies, and none of its files is empty. A copy cut short, with every
     // file there but some of them empty or short, starts and then fails in ways that look like the port's: a black
@@ -582,6 +589,8 @@ static bool build(RomfsImage *im, const char *base_dir, const char *const *overl
     if (short_own) LOG("[romfs] WARNING: smaller than the game's 12.3 GB: some files are probably incomplete\n");
     if (empty) LOG("[romfs] WARNING: %d empty file(s): the copy is incomplete\n", empty);
     if (unread_own) LOG("[romfs] WARNING: %d file(s) or folder(s) of the game's could not be read\n", unread_own);
+    diag_log_detail("[romfs] game image integrity: %.2f GB own, %.2f GB movies, %d empty, %d unread, short=%d\n",
+                    own / 1e9, movies / 1e9, empty, unread_own, short_own);
     if (short_own || empty) g_short_gb = own / 1e9, g_short_empty = empty, g_short_size = short_own;
     {  // (each of them against version 1.4.0's size, on a thread of its own: verify.c verify_quick_start)
         const char **rel = malloc(sizeof *rel * (l.nf ? l.nf : 1)), **host = malloc(sizeof *host * (l.nf ? l.nf : 1));

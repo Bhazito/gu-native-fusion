@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "shaders.h"
+#include "../../diag.h"
 
 extern bool maxwell_no_int64;  // (nvn/maxwell/translate.c)
 
@@ -144,10 +145,19 @@ static uint32_t *glsl_compile(const char *src, size_t srclen, int stage, const c
     if (!g_vk.api12) h ^= 0x5D1F0B2C7A914E63ull;  // (SPIR-V 1.3, not 1.5: other entries in the disk cache)
     static int nocache = -1;
     if (nocache < 0) nocache = getenv("MHGU_VK_NO_SPIRV_CACHE") != NULL;
+    bool detail = diag_detailed_log_enabled();
+    uint64_t detail_t0 = detail ? plat_now_ns() : 0;
     uint64_t t0 = HITCH_ON ? plat_now_ns() : 0;
     uint32_t *out = nocache ? NULL : cache_load(h, nwords);
     if (out && HITCH_ON) hitch_add(HC_SPIRV_DISK, plat_now_ns() - t0, *nwords * 4);
-    if (out) return out;
+    if (out) {
+        if (detail) {
+            uint64_t ns = plat_now_ns() - detail_t0;
+            if (ns >= 2000000ull)
+                diag_log_detail("[shader] SPIR-V cache read %s: %.2f ms, %zu bytes\n", name, ns / 1e6, *nwords * 4);
+        }
+        return out;
+    }
     static __thread shaderc_compiler_t comp;
     if (!comp) comp = shaderc_compiler_initialize();
     shaderc_compile_options_t o = shaderc_compile_options_initialize();
@@ -182,6 +192,13 @@ static uint32_t *glsl_compile(const char *src, size_t srclen, int stage, const c
     }
     shaderc_result_release(r);
     if (HITCH_ON) hitch_add(HC_SPIRV_COMPILE, plat_now_ns() - t0, srclen);
+    if (detail) {
+        uint64_t ns = plat_now_ns() - detail_t0;
+        if (!out || ns >= 5000000ull)
+            diag_log_detail("[shader] GLSL %s: %s, stage %d, source %zu bytes, %.2f ms%s\n",
+                            name, out ? "compiled" : "FAILED", stage, srclen, ns / 1e6,
+                            nocache ? ", disk cache disabled" : "");
+    }
     return out;
 }
 

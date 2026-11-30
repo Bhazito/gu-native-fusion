@@ -19,9 +19,12 @@
 #include "cimgui.h"
 
 #include "forge.h"
+#include "diag.h"
 #include "hle.h"
 #include "kernel.h"
 #include "romfs.h"
+
+extern void overlay_retire_texture_from_plugin(void *texture);
 
 // ------------------------------------------------------------------ argument helpers (used by the thunks)
 #define GP(a) ((a) ? G2H(a) : NULL)  // guest pointer -> host pointer (NULL stays NULL)
@@ -65,16 +68,37 @@ static const char *ig_vfmt(Cpu *c, uint32_t fmt, uint32_t ap) {  // (AAPCS va_li
 }
 
 // const char *const items[]: the guest's array of 32-bit pointers as a host one
+#define MAX_IGUI_STRARR (1u << 16)
 static const char **ig_strarr(uint32_t a, uint32_t n) {
     static __thread const char **buf;
     static __thread uint32_t cap;
-    if (!a) return NULL;
-    if ((int32_t)n < 0) n = 0;
-    if (n > cap) {
-        cap = n + 16;
-        buf = realloc(buf, cap * sizeof *buf);
+    if (!a || !n) return NULL;
+    if ((int32_t)n < 0 || n > MAX_IGUI_STRARR || !kernel_mapped(a, n * 4u)) {
+        static bool told;
+        if (!told) told = true, LOG("[forge] plugin passed an invalid ImGui string array; call skipped\n");
+        return NULL;
     }
-    for (uint32_t i = 0; i < n; i++) buf[i] = GP(LD32(a + 4 * i));
+    if (n > cap) {
+        uint32_t next_cap = n + 16u;
+        const char **next = realloc(buf, (size_t)next_cap * sizeof *next);
+        if (!next) {
+            static bool told;
+            if (!told) told = true, LOG("[forge] could not allocate host memory for an ImGui string array\n");
+            return NULL;
+        }
+        buf = next;
+        cap = next_cap;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t p = LD32(a + 4u * i);
+        if (p && !kernel_mapped(p, 1)) {
+            static bool told;
+            if (!told) told = true, LOG("[forge] plugin passed an unmapped string in an ImGui string array; empty item used\n");
+            buf[i] = "";
+        } else {
+            buf[i] = p ? GP(p) : "";
+        }
+    }
     return buf;
 }
 
@@ -83,7 +107,8 @@ static struct { uint32_t addr, size; } g_free[256];
 static int g_nfree;
 
 static uint32_t gmem_alloc(uint32_t size) {
-    size = (size + 15) & ~15u;
+    if (!size || size > UINT32_MAX - 15u) return 0;
+    size = (size + 15u) & ~15u;
     for (int i = 0; i < g_nfree; i++)
         if (g_free[i].size == size) {
             uint32_t a = g_free[i].addr;
@@ -95,7 +120,8 @@ static uint32_t gmem_alloc(uint32_t size) {
 }
 
 static void gmem_free(uint32_t addr, uint32_t size) {
-    if (g_nfree < 256) g_free[g_nfree].addr = addr, g_free[g_nfree++].size = (size + 15) & ~15u;
+    if (!addr || !size || size > UINT32_MAX - 15u) return;
+    if (g_nfree < 256) g_free[g_nfree].addr = addr, g_free[g_nfree++].size = (size + 15u) & ~15u;
 }
 
 // Host strings the plugin reads, copied into guest memory (by their host address; again if the text changed)
@@ -107,19 +133,37 @@ static uint32_t ig_str_out(const char *s) {
     if (!s) return 0;
     if (in_guest(s)) return h2g_quiet(s);
     size_t n = strlen(s) + 1;
+    if (n > (size_t)UINT32_MAX - 15u) return 0;
+
     int i = 0;
     while (i < nstrs && strs[i].host != s) i++;
-    if (i < nstrs && !strcmp(gstr(strs[i].guest), s)) return strs[i].guest;
+    if (i < nstrs && strs[i].guest && strs[i].cap &&
+        !strcmp((const char *)G2H(strs[i].guest), s))
+        return strs[i].guest;
+
     if (i == nstrs) {
-        if (nstrs == NSTR) i = (int)((uintptr_t)s >> 4) % NSTR;  // (full: reuse a slot)
-        else nstrs++;
+        if (nstrs == NSTR) {
+            i = (int)((uintptr_t)s >> 4) % NSTR;  // (full: reuse a slot)
+            if (strs[i].guest) gmem_free(strs[i].guest, strs[i].cap);
+        } else {
+            nstrs++;
+        }
         strs[i].host = s, strs[i].guest = 0, strs[i].cap = 0;
     }
-    if (n > strs[i].cap) {
+
+    uint32_t need = (uint32_t)((n + 15u) & ~(size_t)15u);
+    if (need > strs[i].cap) {
+        uint32_t guest = gmem_alloc(need);
+        if (!guest) {
+            static bool told;
+            if (!told) told = true, LOG("[forge] could not allocate guest memory for an ImGui string; text omitted\n");
+            return 0;
+        }
         if (strs[i].guest) gmem_free(strs[i].guest, strs[i].cap);
-        strs[i].cap = (uint32_t)((n + 15) & ~15u);
-        strs[i].guest = gmem_alloc(strs[i].cap);
+        strs[i].guest = guest;
+        strs[i].cap = need;
     }
+    if (!strs[i].guest) return 0;
     memcpy(G2H(strs[i].guest), s, n);
     return strs[i].guest;
 }
@@ -178,19 +222,40 @@ static void table_del(int *t, uint32_t k, int v) {
 static uint32_t mtype_gsize(int type) { return mtypes[type].f ? mtypes[type].gsize : 16; }
 
 static Mirror *mirror_new(void *h, int type, uint32_t g, int flags) {
+    uint32_t guest = g ? g : gmem_alloc(mtype_gsize(type));
+    if (!guest) {
+        static bool told;
+        if (!told) told = true, LOG("[forge] could not allocate guest memory for an ImGui mirror\n");
+        diag_log_detail("[forge/imgui] mirror allocation failed: guest arena exhausted (type %s)\n", mtypes[type].name);
+        return NULL;
+    }
+
+    uint8_t *shadow = mtypes[type].f ? calloc(1, mtypes[type].gsize) : NULL;
+    if (mtypes[type].f && !shadow) {
+        if (!g) gmem_free(guest, mtype_gsize(type));
+        static bool told;
+        if (!told) told = true, LOG("[forge] could not allocate ImGui mirror metadata\n");
+        diag_log_detail("[forge/imgui] mirror allocation failed: host shadow allocation (type %s)\n", mtypes[type].name);
+        return NULL;
+    }
+
     int i;
     if (nmfree) i = mfree_list[--nmfree];
     else if (nmir < MAXM) i = nmir++;
     else {
+        if (!g) gmem_free(guest, mtype_gsize(type));
+        free(shadow);
         static bool told;
         if (!told) told = true, LOG("[forge] too many ImGui objects for plugins\n");
+        diag_log_detail("[forge/imgui] mirror table full: limit %d, requested type %s\n", MAXM, mtypes[type].name);
         return NULL;
     }
+
     Mirror *m = &mir[i];
     m->host = h, m->type = (uint16_t)type, m->flags = (uint8_t)flags;
-    m->guest = g ? g : gmem_alloc(mtype_gsize(type));
+    m->guest = guest;
     if (!g) m->flags |= M_OWN_GUEST;
-    m->shadow = mtypes[type].f ? calloc(1, mtypes[type].gsize) : NULL;
+    m->shadow = shadow;
     table_put(hidx, hash_ptr((uintptr_t)h + (uintptr_t)type * 0x10001), i + 1);
     table_put(gidx, hash_ptr(m->guest), i + 1);
     if (mtypes[type].hot && nhot < 64) hot[nhot++] = i;
@@ -287,6 +352,27 @@ static void hot_pull(void) {
 }
 
 #define IG_ENTER(c) (t_cpu = (c), hot_push())
+// A method called on a null object (the thunks, tools/imgui_thunks.py): ImGui would read through the null pointer and
+// the game would close (c0000005 / SIGSEGV, as with a plugin's draw list that was never set). Skipped instead, its
+// result zero (size: a struct returned through r0's pointer, zeroed there); logged once per function, with the
+// plugin's code that called it (lr), so the plugin's author can find it.
+static void ig_null_self(Cpu *c, const char *fn, uint32_t size) {
+    static const char *told[64];
+    static int ntold;
+    bool seen = false;
+    for (int i = 0; i < ntold; i++) seen |= told[i] == fn;
+    if (!seen) {
+        if (ntold < 64) told[ntold++] = fn;
+        LOG("[forge] a plugin called %s on a null object (code at %08x): skipped\n", fn, c->r[14]);
+        diag_log_detail("[forge/imgui] null self rejected: %s, guest caller %#x\n", fn, c->r[14]);
+    }
+    if (size) {
+        if (c->r[0] && kernel_mapped(c->r[0], size)) memset(G2H(c->r[0]), 0, size);
+        else c->r[0] = 0;
+    } else {
+        c->r[0] = c->r[1] = 0;
+    }
+}
 #define IG_LEAVE(c) hot_pull()
 
 // an object handed to the plugin / a new one it asked for (constructors)
@@ -295,21 +381,67 @@ static uint32_t m_out_new(const void *h, int type) { return mirror_of(h, type, t
 
 // an object from the plugin: its host object, brought up to date
 static void *m_in(uint32_t g, int type) {
-    if (!g) return NULL;
+    if (!g || type < 0 || type >= MTYPES) return NULL;
     Mirror *m = find_guest(g);
     if (m) {
-        if (m->shadow) push(m);
+        if (m->type != type) {
+            static bool told_type[MTYPES];
+            if (!told_type[type]) {
+                told_type[type] = true;
+                LOG("[forge] plugin passed an ImGui object with the wrong type (%s); call skipped\n", mtypes[type].name);
+                diag_log_detail("[forge/imgui] rejected object: expected %s, mirror has type %u\n", mtypes[type].name, m->type);
+            }
+            return NULL;
+        }
+        if (m->shadow) {
+            if (!kernel_mapped(g, mtypes[type].gsize)) {
+                static bool told_unmapped[MTYPES];
+                if (!told_unmapped[type]) {
+                    told_unmapped[type] = true;
+                    LOG("[forge] plugin passed an unmapped %s object; call skipped\n", mtypes[type].name);
+                    diag_log_detail("[forge/imgui] rejected object: %s guest range is no longer mapped\n", mtypes[type].name);
+                }
+                return NULL;
+            }
+            push(m);
+        }
         return m->host;
     }
     if (!mtypes[type].f) {  // (an internal struct the plugin made itself: nothing to go by)
         static bool told[MTYPES];
-        if (!told[type]) told[type] = true, LOG("[forge] plugin passed its own %s: not supported\n", mtypes[type].name);
+        if (!told[type]) {
+            told[type] = true;
+            LOG("[forge] plugin passed its own %s: not supported\n", mtypes[type].name);
+            diag_log_detail("[forge/imgui] rejected plugin-owned opaque object: %s\n", mtypes[type].name);
+        }
         return NULL;
     }
-    // the plugin's own object (in its memory, its layout): a host object for it, all fields copied over
+    if (!kernel_mapped(g, mtypes[type].gsize)) {
+        static bool told_unmapped[MTYPES];
+        if (!told_unmapped[type]) {
+            told_unmapped[type] = true;
+            LOG("[forge] plugin passed an unmapped %s object; call skipped\n", mtypes[type].name);
+            diag_log_detail("[forge/imgui] rejected new object: %s guest range is not mapped\n", mtypes[type].name);
+        }
+        return NULL;
+    }
+
+    // The plugin's own object (in its memory, its layout): a host object for it, all fields copied over.
     void *h = igMemAlloc(mtypes[type].hsize);
+    if (!h) {
+        static bool told_alloc[MTYPES];
+        if (!told_alloc[type]) {
+            told_alloc[type] = true;
+            LOG("[forge] could not allocate host memory for ImGui %s; call skipped\n", mtypes[type].name);
+            diag_log_detail("[forge/imgui] host allocation failed for %s (%u bytes)\n", mtypes[type].name, mtypes[type].hsize);
+        }
+        return NULL;
+    }
     memset(h, 0, mtypes[type].hsize);
-    if (!(m = mirror_new(h, type, g, M_OWN_HOST))) return NULL;
+    if (!(m = mirror_new(h, type, g, M_OWN_HOST))) {
+        igMemFree(h);
+        return NULL;
+    }
     for (uint32_t i = 0; i < mtypes[type].gsize; i++) m->shadow[i] = (uint8_t)~LD8(g + i);  // (all differ)
     push(m);
     return h;
@@ -340,6 +472,12 @@ static const char *ig_path(uint32_t g) {
 // ------------------------------------------------------------------ callbacks (trampolines: the guest's function)
 static uint32_t cb_call(uint32_t fn, uint32_t a0, uint32_t a1) {
     Cpu *c = t_cpu;
+    if (!c || !fn || !kernel_mapped(fn & ~1u, 2)) {
+        static bool told;
+        if (fn && !told) told = true, LOG("[forge] skipped an unmapped ImGui guest callback\n");
+        if (fn) diag_log_detail("[forge/imgui] skipped invalid guest callback (mapped=%d)\n", kernel_mapped(fn & ~1u, 2));
+        return 0;
+    }
     hot_pull();
     c->r[0] = a0, c->r[1] = a1;
     guest_call(c, fn);
@@ -349,6 +487,7 @@ static uint32_t cb_call(uint32_t fn, uint32_t a0, uint32_t a1) {
 
 static int tr_input_text(ImGuiInputTextCallbackData *d) {
     uint32_t fn = t_cb, g = m_out(d, T_ImGuiInputTextCallbackData);
+    if (!g) return 0;
     int r = (int)cb_call(fn, g, 0);
     Mirror *m = find_guest(g);
     if (m) push(m), mirror_drop(m);  // (the data lives on ImGui's stack: gone after this)
@@ -357,6 +496,7 @@ static int tr_input_text(ImGuiInputTextCallbackData *d) {
 
 static void tr_size(ImGuiSizeCallbackData *d) {
     uint32_t fn = t_cb, g = m_out(d, T_ImGuiSizeCallbackData);
+    if (!g) return;
     cb_call(fn, g, 0);
     Mirror *m = find_guest(g);
     if (m) push(m), mirror_drop(m);
@@ -641,7 +781,7 @@ HLE_FUNC("ImTextureData_destroy", ig_ImTextureData_destroy) {
     ImTextureData *t = m_in(a0, T_ImTextureData);
     TexPixels *e = t ? tex_find(t) : NULL;
     if (e) guest_free(c, e->g), *e = (TexPixels){0};
-    ImTextureData_destroy(t);
+    overlay_retire_texture_from_plugin(t);  // (the render snapshot may still refer to it)
     m_destroy(a0);
     IG_LEAVE(c);
 }
@@ -650,26 +790,33 @@ HLE_FUNC("ImTextureData_destroy", ig_ImTextureData_destroy) {
 // kept in a copy of ours in guest memory (the plugin's may be on its stack). ImGui gets a hook whose callback runs the
 // plugin's on the thread building the frame (overlay_frame: the game's), with that copy, as ImGui would pass its own.
 static void tr_context_hook(ImGuiContext *ctx, ImGuiContextHook *h) {
-    uint32_t g = (uint32_t)(uintptr_t)h->UserData;
-    if (!t_cpu) return;  // (not a plugin's thread: ImGui shutting down at exit)
+    uint32_t g = h ? (uint32_t)(uintptr_t)h->UserData : 0;
+    if (!t_cpu || !g || !kernel_mapped(g, 20)) return;  // (not a plugin's thread: ImGui shutting down at exit)
+    uint32_t fn = LD32(g + 12);
+    if (!fn) return;
     ST32(g, h->HookId);
-    cb_call(LD32(g + 12), m_out(ctx, T_ImGuiContext), g);
+    cb_call(fn, m_out(ctx, T_ImGuiContext), g);
 }
 HLE_FUNC("igAddContextHook", ig_igAddContextHook) {
     uint32_t a0 = c->r[0], a1 = c->r[1];
     IG_ENTER(c);
     ImGuiContext *ctx = m_in(a0, T_ImGuiContext);
     ImGuiID id = 0;
-    if (ctx && a1 && LD32(a1 + 12)) {
+    if (ctx && a1 && kernel_mapped(a1, 20) && LD32(a1 + 12)) {
         uint32_t g = hle_alloc(20);
-        memcpy(G2H(g), G2H(a1), 20);
-        ImGuiContextHook h = {0};
-        h.Type = (ImGuiContextHookType)LD32(a1 + 4);
-        h.Owner = LD32(a1 + 8);
-        h.Callback = tr_context_hook;
-        h.UserData = (void *)(uintptr_t)g;
-        id = igAddContextHook(ctx, &h);
-        ST32(g, id);
+        if (g) {
+            memcpy(G2H(g), G2H(a1), 20);
+            ImGuiContextHook h = {0};
+            h.Type = (ImGuiContextHookType)LD32(a1 + 4);
+            h.Owner = LD32(a1 + 8);
+            h.Callback = tr_context_hook;
+            h.UserData = (void *)(uintptr_t)g;
+            id = igAddContextHook(ctx, &h);
+            ST32(g, id);
+        } else {
+            static bool told;
+            if (!told) told = true, LOG("[forge] could not allocate guest memory for an ImGui context hook\n");
+        }
     }
     m_after(a0);
     IG_LEAVE(c);

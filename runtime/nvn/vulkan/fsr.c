@@ -48,6 +48,7 @@
 #include <ffx_vk_portable.h>
 
 #include "../../camera_jitter.h"
+#include "../../diag.h"
 #include "../../kernel.h"
 #include "fsr.h"
 #include "vk.h"
@@ -89,8 +90,11 @@ static TexBackend *stand_image(NvnTexture *of, uint32_t w, uint32_t h, bool stor
                             .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = vk_usage_supported(src->format, usage), .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     TexBackend *b = calloc(1, sizeof *b);
-    if (vk_create_image(&ci, &b->image, &b->mem) != VK_SUCCESS) {
+    VkResult image_result = vk_create_image(&ci, &b->image, &b->mem);
+    if (image_result != VK_SUCCESS) {
         LOG("[fsr] could not create a %ux%u image (format %d)\n", w, h, src->format);
+        diag_log_detail("[fsr] intermediate image allocation failed: %ux%u, format %d, VkResult %d\n",
+                        w, h, src->format, image_result);
         free(b);
         return NULL;
     }
@@ -144,6 +148,9 @@ static NvnTexture *stand(Stand *s, NvnTexture *of, uint32_t w, uint32_t h, bool 
     s->fmt = of->format, s->w = of->width, s->h = of->height;
     LOG("[fsr] %ux%u stand-in for the %ux%u %s (format %d)\n", w, h, of->width, of->height,
         s == &st_h ? "full-screen image" : s == &st_p ? "window texture" : "depth target", b->format);
+    diag_log_detail("[fsr] recreated %s stand-in: %ux%u -> %ux%u, format %d, storage=%d\n",
+                    s == &st_h ? "full-screen" : s == &st_p ? "window" : "depth",
+                    of->width, of->height, w, h, b->format, storage);
     return &s->fake;
 }
 
@@ -590,16 +597,21 @@ static bool prep_init(void) {
         !own_image(&img_depth, VK_FORMAT_R32_SFLOAT, rw, rh, u) || !own_image(&img_mv, VK_FORMAT_R32G32_SFLOAT, rw, rh, u) ||
         !own_image(&img_mvf, VK_FORMAT_R32G32_SFLOAT, rw, rh, u) || !own_image(&img_react, VK_FORMAT_R32_SFLOAT, rw, rh, u) ||
         !own_image(&img_sil[0], VK_FORMAT_R32_SFLOAT, rw, rh, u) || !own_image(&img_sil[1], VK_FORMAT_R32_SFLOAT, rw, rh, u) ||
-        !own_image(&img_vel, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+        !own_image(&img_vel, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+        diag_log_detail("[fsr] preparation failed at %ux%u: required compute shader, descriptor layout, or intermediate image allocation failed\n",
+                        rw, rh);
         return false;
+    }
     static const VkDescriptorType shot_types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
     if (!make_compute(SHOT_GLSL, "fsr_screenshot", shot_types, 4, 0, &shot_set_layout, &shot_layout, &shot_pipe)) {
         LOG("[fsr] the quest rewards' pass could not be set up: their picture stays as the game makes it\n");
+        diag_log_detail("[fsr] optional screenshot enhancement pass unavailable\n");
         shot_pipe = VK_NULL_HANDLE;
     }
     if (g_fsr_objvel && !objvel_init()) {
         LOG("[fsr] object motion could not be set up: camera motion only\n");
+        diag_log_detail("[fsr] optional object-motion vector pipeline unavailable; camera vectors retained\n");
         g_fsr_objvel = false;
     }
     VmaAllocationCreateInfo host = {.usage = VMA_MEMORY_USAGE_AUTO,
@@ -1923,6 +1935,8 @@ NvnTexture *vk_fsr_present(NvnTexture *t) {
         uint32_t phases = (uint32_t)(8.0f * ((float)ow / rw) * ((float)ow / rw));
         camjit_set(want, rw, rh, phases < 1 ? 1 : phases);
         if (logging) LOG("[fsr] camera jitter %s\n", want ? "on" : "off");
+        diag_log_detail("[fsr] camera jitter state changed: %s, scene-frame=%d, render=%ux%u, phases=%u\n",
+                        want ? "on" : "off", frame_fsr, rw, rh, phases < 1 ? 1 : phases);
     }
     if (frame_fsr) n_fsr++;
     else if (redirect) n_scaled++;
@@ -2025,12 +2039,15 @@ static void plain_fallback(const char *why) {
     g_fsr_lod_bias = 0;
     if (rw >= ow && rh >= oh) {
         LOG("[fsr] not available on this GPU (%s): the 3D picture at %ux%u as it is\n", why, rw, rh);
+        diag_log_detail("[fsr] upscaler disabled: %s; no fallback upscale required at %ux%u -> %ux%u\n", why, rw, rh, ow, oh);
         return;
     }
     plain_only = true;
     g_fsr_on = true;
     LOG("[fsr] not available on this GPU (%s): the FSR quality's size, %ux%u, is scaled up plainly to %ux%u, the HUD at "
         "full size\n", why, rw, rh, ow, oh);
+    diag_log_detail("[fsr] FSR unavailable: %s; plain scaling %ux%u -> %ux%u, HUD remains at output resolution\n",
+                    why, rw, rh, ow, oh);
 }
 
 void vk_fsr_init(void) {
@@ -2040,7 +2057,10 @@ void vk_fsr_init(void) {
     if (!g_fsr_output[0]) return;
 #endif
     rw = g_render_size[0], rh = g_render_size[1], ow = g_fsr_output[0], oh = g_fsr_output[1];
-    logging = getenv("MHGU_FSR_LOG") != NULL;  // (plain scaling too: where the HUD starts)
+    logging = getenv("MHGU_FSR_LOG") != NULL;
+    diag_log_detail("[fsr] initialization requested: %s, render %ux%u -> output %ux%u, quality %d, object motion %d, animated surfaces %d\n",
+                    g_config.fsr ? "FSR" : "plain scaling", rw, rh, ow, oh, g_config.fsr_quality,
+                    g_config.fsr_objmotion, g_config.fsr_animsurf);  // (plain scaling too: where the HUD starts)
     // (unset: 3; a Vulkan 1.1 driver by its GPU, device.c vk_v11_switches)
     hud_fuse = getenv("MHGU_PERF_HUDSTART_FUSE") ? atoi(getenv("MHGU_PERF_HUDSTART_FUSE")) : vk_v11_switches() == V11_ALL ? 3 : 0;
     if (hud_fuse) LOG("[perf] MHGU_PERF_HUDSTART_FUSE=%d\n", hud_fuse);
@@ -2073,6 +2093,7 @@ void vk_fsr_init(void) {
     }
     if (!prep_init()) {
         LOG("[fsr] the prep shader could not be built: FSR off\n");
+        diag_log_detail("[fsr] initialization aborted: required prep resources or compute pipelines unavailable\n");
         g_fsr_objvel = false;
         plain_fallback("its prep shader could not be built");
         return;
@@ -2090,4 +2111,7 @@ void vk_fsr_init(void) {
     LOG("[fsr] on (%s): %ux%u -> %ux%u, sharpness %.2f, fp16 %d, object motion %s, reactive %.2f\n",
         use_fsr4 ? vk_fsr4_name() : use_xess ? vk_xess_name() : "FSR 3.1", rw, rh, ow, oh, g_config.fsr_sharpness, g_vk.fsr_fp16, g_fsr_objvel ? "on" : "off",
         g_config.fsr_reactive);
+    diag_log_detail("[fsr] active: %s, %ux%u -> %ux%u, sharpness %.2f, fp16=%d, object motion=%d, reactive %.2f, prep ready\n",
+                    use_fsr4 ? vk_fsr4_name() : use_xess ? vk_xess_name() : "FSR 3.1",
+                    rw, rh, ow, oh, g_config.fsr_sharpness, g_vk.fsr_fp16, g_fsr_objvel, g_config.fsr_reactive);
 }

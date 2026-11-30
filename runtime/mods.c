@@ -11,6 +11,7 @@
 
 #include "interp.h"
 #include "rt.h"
+#include "diag.h"
 
 static bool is_dir(const char *p) {
     struct stat st;
@@ -36,6 +37,8 @@ static void list_mods(void) {
     snprintf(path, sizeof path, "%s/load_order.txt", mods_dir());
     struct stat st;
     if (!stat(path, &st)) LOG("[mods] %d mod(s) loading, in the order of %s\n", g_nmods, path);
+    diag_log_detail("[mods] load order resolved: %d enabled mod(s), load-order file %s\n",
+                    g_nmods, !stat(path, &st) ? "present" : "missing (default order)");
 }
 
 bool mods_loaded(const char *name) {  // (the list made at the start, fixed from then on)
@@ -196,6 +199,8 @@ void mods_patch_code(void) {
             words, fns);
         if (moved || failed) LOG(", %d jump(s) / offset(s) into a moved subsdk retargeted%s", moved, failed ? " (some failed)" : "");
         LOG("\n");
+        diag_log_detail("[mods] code patch %s/%s: %d words, %d functions interpreted, %d jumps retargeted, %d failed retargets\n",
+                        p->mod, p->file, words, fns, moved, failed);
         words = fns = moved = failed = 0;
     }
     free(pending);
@@ -359,6 +364,8 @@ void mods_patch_module(Module *m, const uint8_t build_id[32]) {
             if (a.code) LOG(", %d code patch(es) (applied once the game's code is set up)", a.code);
             if (a.bad) LOG(", %d outside the module (ignored)", a.bad);
             LOG("\n");
+            diag_log_detail("[mods] exefs patch %s for %s: data %d, code %d, out-of-range %d\n",
+                            a.mod, m->name, a.data, a.code, a.bad);
         }
         closedir(d);
     }

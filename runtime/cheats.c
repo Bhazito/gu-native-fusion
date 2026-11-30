@@ -41,6 +41,7 @@
 #include "interp.h"
 #include "mods.h"
 #include "rt.h"
+#include "diag.h"
 
 #define NIB(w, i) (((w) >> (28 - 4 * (i))) & 15u)
 #define MAX_OPS   1024
@@ -271,6 +272,8 @@ static void load_file(const char *path, const char *file, bool from_mod) {
     for (int i = before; i < ncheats; i++) LOG("%s%s%s%s", i == before ? ": " : ", ", cheats[i].master ? "{" : "",
                                              cheats[i].name, cheats[i].master ? "}" : "");
     LOG("\n");
+    diag_log_detail("[cheats] file parsed: %s, %d cheat(s) added, %s source, %ld bytes\n",
+                    file, ncheats - before, from_mod ? "mod" : "base", len);
     free(s);
 }
 
@@ -734,7 +737,10 @@ int cheats_left_out(int i, const char **file, const char **id) {
 // "<mod>/" for a mod's cheats/ (the files' names in the list and in _off.txt), else "".
 static void load_dir(const char *dir, const char *prefix) {
     DIR *d = opendir(dir);
-    if (!d) return;
+    if (!d) {
+        diag_log_detail("[cheats] folder unavailable; no files loaded from this source\n");
+        return;
+    }
     char *names[256];
     int n = 0;
     struct dirent *e;
@@ -745,6 +751,7 @@ static void load_dir(const char *dir, const char *prefix) {
     }
     closedir(d);
     qsort(names, n, sizeof *names, cmp_name);
+    int before = ncheats, skipped = 0;
     for (int i = 0; i < n; i++) {
         char file[192], path[1300], id[17];
         snprintf(file, sizeof file, "%s%s", prefix, names[i]);
@@ -753,8 +760,10 @@ static void load_dir(const char *dir, const char *prefix) {
         for (int k = 0; k < nleft && !seen; k++) seen = !strcmp(left[k].file, file);
         snprintf(path, sizeof path, "%s/%s", dir, names[i]);
         if (seen) {
+            skipped++;
             LOG("[cheats] %s: one of that name was read already, from the other cheats folder: left out\n", path);
         } else if (other_version(names[i], id)) {
+            skipped++;
             LOG("[cheats] %s: for the game of build id %s, not this one's 1.4.0 (FB08F1D20FD1204F): another version, "
                 "whose addresses are not these; left out\n", file, id);
             if (nleft < MAX_LEFT) {
@@ -767,6 +776,8 @@ static void load_dir(const char *dir, const char *prefix) {
         }
         free(names[i]);
     }
+    diag_log_detail("[cheats] folder scan complete: %d candidate .txt files, %d new cheats, %d duplicate/wrong-build files skipped\n",
+                    n, ncheats - before, skipped);
 }
 
 // The cheats/ folder of each mod that is on (found up to three levels down, as its romfs: yuzu's
@@ -802,6 +813,10 @@ void cheats_init(void) {
             LOG(cheats[i].opt_in ? "[cheats] %s: off until turned on in the settings (a mod's, or one 0.1.9.3 left out)\n"
                                  : "[cheats] %s: off (turned off in the settings)\n",
                 cheats[i].name);
+    int enabled = 0, opt_in = 0;
+    for (int i = 0; i < ncheats; i++) enabled += cheats[i].on, opt_in += cheats[i].opt_in;
+    diag_log_detail("[cheats] initialization complete: %d cheat(s), %d enabled, %d opt-in entries\n",
+                    ncheats, enabled, opt_in);
     if (ncheats) run_all();  // (before the game starts: changes to its code are in place from the start)
 }
 

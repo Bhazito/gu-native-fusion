@@ -34,6 +34,7 @@
 
 #include "../../updater/updater.h"  // (sha256)
 #include "../config.h"
+#include "../diag.h"
 #include "../hle.h"
 #include "../kernel.h"
 #include "../overlay.h"
@@ -1652,6 +1653,7 @@ static uint32_t create_network(const uint8_t *cfg, const uint8_t *sec, const uin
         if (r) {
             pthread_mutex_unlock(&L.mu);
             LOG("[ldn] crossplay (%s): the network could not be made (%#x)\n", xb->name, r);
+            diag_log_detail("[ldn] crossplay host creation failed: backend %s, result %#x\n", xb->name, r);
             L.own_ip = L.subnet = 0;
             return r;
         }
@@ -1661,6 +1663,8 @@ static uint32_t create_network(const uint8_t *cfg, const uint8_t *sec, const uin
         L.state = ST_AP_CREATED;
         LOG("[ldn] network created through %s: %s, up to %d players, version %u\n", xb->name, ipstr(L.own_ip),
             L.info[NI_NODE_MAX], L.lcv);
+        diag_log_detail("[ldn] host network created through crossplay backend %s: capacity %u, local version %u\n",
+                        xb->name, L.info[NI_NODE_MAX], L.lcv);
         signal_change();
         return 0;
     }
@@ -1668,6 +1672,7 @@ static uint32_t create_network(const uint8_t *cfg, const uint8_t *sec, const uin
     host_start();
     L.state = ST_AP_CREATED;
     LOG("[ldn] network created: %s, up to %d players, version %u\n", ipstr(L.own_ip), L.info[NI_NODE_MAX], L.lcv);
+    diag_log_detail("[ldn] LAN host network created: capacity %u, local version %u\n", L.info[NI_NODE_MAX], L.lcv);
     signal_change();
     return 0;
 }
@@ -1690,6 +1695,7 @@ HLE_FUNC("_ZN2nn3ldn14DestroyNetworkEv", ldn_destroy) { NTRACE();
     L.state = ST_ACCESS_POINT;
     L.own_ip = L.subnet = 0;
     LOG("[ldn] network destroyed\n");
+    diag_log_detail("[ldn] host network destroyed; network state reset\n");
     signal_change();
     RET(0);
 }
@@ -1783,6 +1789,7 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
         }
         if (pcount) ST32(pcount, k);
         LOG("[ldn] scan through %s: %d network(s), %d given to the game\n", xb->name, nfound, k);
+        diag_log_detail("[ldn] crossplay scan complete: backend %s, %d valid networks, %d returned\n", xb->name, nfound, k);
         RET(0);
         return;
     }
@@ -1844,6 +1851,7 @@ static uint32_t connect_crossplay(const XBackend *xb, int i, const uint8_t *user
     L.state = ST_STATION_CONNECTED, L.reason = DR_NONE;
     pthread_mutex_unlock(&L.mu);
     LOG("[ldn] joined a network through %s as %s\n", xb->name, ipstr(ip));
+    diag_log_detail("[ldn] station connected through backend %s; assigned node/address withheld\n", xb->name);
     signal_change();
     return 0;
 }
@@ -1911,6 +1919,8 @@ static uint32_t connect_network(const uint8_t *info, const uint8_t *user, uint16
     }
     if (pair) LOG("[ldn] joined a hub through the hub server as %s (node %d)\n", ipstr(L.own_ip), node);
     else LOG("[ldn] joined %s's network as %s (node %d)\n", inet_ntoa(found[i].addr.sin_addr), ipstr(L.own_ip), node);
+    diag_log_detail("[ldn] LAN station connected: node %d, relay thread %s; private addresses omitted\n",
+                    node, L.up.has_thread ? "started" : "not started");
     signal_change();
     return 0;
 }
@@ -1945,6 +1955,7 @@ HLE_FUNC("_ZN2nn3ldn10DisconnectEv", ldn_disconnect) { NTRACE();
     if (X_be) X_be->disconnect(), X_be = NULL, vsock_network_down();
     else station_leave();
     L.state = ST_STATION, L.reason = DR_BY_USER;
+    diag_log_detail("[ldn] station disconnected by user\n");
     L.own_ip = L.subnet = 0;
     signal_change();
     RET(0);

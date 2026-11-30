@@ -36,7 +36,6 @@
 
 #include "../../diag.h"
 #include "../../colour_filter.h"
-#include "../../diag.h"
 #include "../../kernel.h"
 #include "../../user_shader_params.h"
 #include <ctype.h>

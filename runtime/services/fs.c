@@ -12,6 +12,7 @@
 #include "../mods.h"
 #include "../romfs.h"
 #include "../savefolder.h"
+#include "../diag.h"
 #include "dlc.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
@@ -176,30 +177,42 @@ static void tmp_path(const char *p, const char *ext, char *out, size_t n) { snpr
 // Commit: the pending changes become the files' content.
 static bool fs_commit(HostFs *fs) {
     bool ok = true;
+    int total = fs->npending, created = 0, deleted = 0, failed = 0;
     for (int i = 0; i < fs->npending; i++) {
         Pending *q = &fs->pending[i];
         char tmp[1200], com[1200];
         tmp_path(q->path, TMP_EXT, tmp, sizeof tmp);
         tmp_path(q->path, COMMIT_EXT, com, sizeof com);
         if (q->created) {
+            created++;
             unlink(com);
-            if (rename(tmp, com)) { LOG("[fs] commit %s: %s\n", q->path, strerror(errno)); ok = false; continue; }
+            if (rename(tmp, com)) { LOG("[fs] commit %s: %s\n", q->path, strerror(errno)); ok = false; failed++; continue; }
             if (!copy_over(com, q->path)) {  // (the complete data stays in .mhgu-commit: applied at the next start)
                 LOG("[fs] commit %s: writing failed (%s); kept in %s\n", q->path, strerror(errno), com);
                 ok = false;
+                failed++;
                 continue;
             }
             unlink(com);
-        } else if (q->deleted && unlink(q->path)) {
-            LOG("[fs] commit: deleting %s: %s\n", q->path, strerror(errno));
+        } else if (q->deleted) {
+            deleted++;
+            if (unlink(q->path)) {
+                LOG("[fs] commit: deleting %s: %s\n", q->path, strerror(errno));
+                ok = false;
+                failed++;
+            }
         }
     }
+    diag_log_detail("[fs] save journal commit: %d change(s), %d created, %d deleted, %d failed, result %s\n",
+                    total, created, deleted, failed, ok ? "success" : "partial/failure");
     fs->npending = 0;
     return ok;
 }
 
 // Unmounted without a commit (or a commit that stopped): what was never committed goes away.
 static void fs_discard(HostFs *fs) {
+    if (fs->npending)
+        diag_log_detail("[fs] discarded %d uncommitted filesystem change(s) during unmount\n", fs->npending);
     for (int i = 0; i < fs->npending; i++) {
         char tmp[1200];
         tmp_path(fs->pending[i].path, TMP_EXT, tmp, sizeof tmp);
@@ -215,7 +228,11 @@ static void fs_recover(const char *root) {
     for (int i = 0; i < ndone; i++) if (!strcmp(done[i], root)) return;
     if (ndone < 8) snprintf(done[ndone++], sizeof done[0], "%s", root);
     DIR *d = opendir(root);
-    if (!d) return;
+    if (!d) {
+        diag_log_detail("[fs] recovery scan could not open the selected save directory\n");
+        return;
+    }
+    int recovered = 0, incomplete = 0, removed_tmp = 0, failed = 0;
     struct dirent *e;
     while ((e = readdir(d))) {
         char p[2048], real[2048];
@@ -228,17 +245,22 @@ static void fs_recover(const char *root) {
             bool save_file = (blen == 6 && !strncmp(base, "system", 6)) || (blen == 13 && !strncmp(base, "system_backup", 13));
             if (save_file && (stat(p, &st) != 0 || st.st_size != 5159100)) {  // (cut short: not a save to put in place)
                 LOG("[fs] %s: an incomplete %s left as it is\n", real, COMMIT_EXT);
+                incomplete++;
                 continue;
             }
             bool ok = copy_over(p, real);
-            if (ok) unlink(p);
+            if (ok) { unlink(p); recovered++; } else failed++;
             LOG("[fs] %s: finished an interrupted save%s\n", real, ok ? "" : " - FAILED, the data stays in .mhgu-commit");
         } else if (has_ext(e->d_name, TMP_EXT)) {
             unlink(p);
+            removed_tmp++;
             LOG("[fs] %s: removed an uncommitted save file\n", p);
         }
     }
     closedir(d);
+    if (recovered || incomplete || removed_tmp || failed)
+        diag_log_detail("[fs] save recovery: %d commits restored, %d incomplete kept, %d temporary files removed, %d failures\n",
+                        recovered, incomplete, removed_tmp, failed);
 }
 
 static void file(Service *s, IpcReq *req, IpcResp *resp) {
@@ -251,6 +273,8 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         ssize_t n = pread_full(f->fd, BUFP(b), (size_t)size, off);
         if (n < 0) {
             LOG("[fs] reading %s: %s\n", f->path, strerror(errno));
+            diag_log_detail("[fs] guest file read failed: offset=%lld, requested=%lld, errno=%d\n",
+                            (long long)off, (long long)size, errno);
             resp->result = errno_result();
         }
         OUT(int64_t, 0) = n < 0 ? 0 : n;
@@ -265,6 +289,8 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *a = in_buf(req, 0);
         if (!pwrite_full(f->fd, BUFP(a), (size_t)size, off)) {
             LOG("[fs] writing %s: %s\n", f->path, strerror(errno));
+            diag_log_detail("[fs] guest file write failed: offset=%lld, requested=%lld, errno=%d\n",
+                            (long long)off, (long long)size, errno);
             resp->result = errno_result();
         }
         if (ENV("MHGU_LOG_FILES"))
@@ -272,8 +298,18 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
                 (uint32_t)a->addr);
         break;
     }
-    case 2: fsync(f->fd); break;
-    case 3: if (ftruncate(f->fd, IN(int64_t, 0))) resp->result = errno_result(); break;
+    case 2:
+        if (fsync(f->fd)) {
+            diag_log_detail("[fs] guest file flush failed: errno=%d\n", errno);
+            resp->result = errno_result();
+        }
+        break;
+    case 3:
+        if (ftruncate(f->fd, IN(int64_t, 0))) {
+            diag_log_detail("[fs] guest file truncate failed: errno=%d\n", errno);
+            resp->result = errno_result();
+        }
+        break;
     case 4: {
         struct stat sb;
         fstat(f->fd, &sb);
@@ -368,11 +404,13 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         int fd = open(at, O_CREAT | (fs->journal ? O_TRUNC : O_EXCL) | O_RDWR | O_BINARY, 0644);
         if (fd < 0) {
             if (fs->journal) LOG("[fs] creating %s: %s\n", at, strerror(errno));
+            diag_log_detail("[fs] create-file open failed: journaling=%d, errno=%d\n", fs->journal, errno);
             resp->result = errno_result();
             break;
         }
         if (ftruncate(fd, IN(int64_t, 8))) {
             LOG("[fs] creating %s: %s\n", at, strerror(errno));
+            diag_log_detail("[fs] create-file sizing failed: errno=%d\n", errno);
             resp->result = errno_result();
         }
         close(fd);
@@ -389,14 +427,26 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
             q->deleted = real;  // (the file itself goes at the commit)
             break;
         }
-        if (unlink(p)) resp->result = errno_result();
+        if (unlink(p)) {
+            diag_log_detail("[fs] delete-file failed: errno=%d\n", errno);
+            resp->result = errno_result();
+        }
         break;
-    case 2: if (mkdir(p, 0755)) resp->result = errno_result(); break;
-    case 3: if (rmdir(p)) resp->result = errno_result(); break;
-    case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
+    case 2:
+        if (mkdir(p, 0755)) { diag_log_detail("[fs] create-directory failed: errno=%d\n", errno); resp->result = errno_result(); }
+        break;
+    case 3:
+        if (rmdir(p)) { diag_log_detail("[fs] remove-directory failed: errno=%d\n", errno); resp->result = errno_result(); }
+        break;
+    case 4:
+        if (rm_rf(p, false)) { diag_log_detail("[fs] recursive delete failed: errno=%d\n", errno); resp->result = errno_result(); }
+        break;
     case 5: case 6:
         host_path(fs, in_path(req, 1), p2, sizeof p2);
-        if (rename(p, p2)) resp->result = errno_result();
+        if (rename(p, p2)) {
+            diag_log_detail("[fs] rename failed: errno=%d\n", errno);
+            resp->result = errno_result();
+        }
         break;
     case 7: {  // GetEntryType
         if (q && (q->created || q->deleted)) {
@@ -416,7 +466,11 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         bool fresh = q && q->created;  // (opens the uncommitted new content)
         if (!fresh && strstr(fs->root, "/save_")) { void bonus_fill(const char *); bonus_fill(p); }  // (bonus.c)
         int fd = open(fresh ? tmp : p, ((mode & 2) ? O_RDWR : O_RDONLY) | O_BINARY);
-        if (fd < 0) { resp->result = errno_result(); break; }
+        if (fd < 0) {
+            diag_log_detail("[fs] open-file failed: mode=%u, errno=%d\n", mode, errno);
+            resp->result = errno_result();
+            break;
+        }
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         strlcpy(f->path, p, sizeof f->path);
@@ -427,7 +481,11 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 9: {  // OpenDirectory(mode)
         DIR *d = opendir(p);
-        if (!d) { resp->result = errno_result(); break; }
+        if (!d) {
+            diag_log_detail("[fs] open-directory failed: errno=%d\n", errno);
+            resp->result = errno_result();
+            break;
+        }
         HostDir *hd = calloc(1, sizeof *hd);
         hd->d = d;
         hd->mode = (int)IN(uint32_t, 0);
@@ -460,6 +518,7 @@ static void mkdirs(const char *path) {
 static void filesystem_close(Service *s) {
     HostFs *fs = s->state;
     if (fs->npending) LOG("[fs] %s unmounted without a commit: %d change(s) dropped\n", fs->root, fs->npending);
+    if (fs->npending) diag_log_detail("[fs] filesystem unmounted with %d pending save changes; changes discarded\n", fs->npending);
     fs_discard(fs);
     free(fs);
 }
@@ -473,6 +532,8 @@ static Service *open_host_fs(const char *sub, bool journal) {
     fs->journal = journal;
     if (journal) fs_recover(fs->root);
     LOG("[fs] mounted host directory %s\n", fs->root);
+    diag_log_detail("[fs] mounted %s filesystem: journaling %s, save location path omitted\n",
+                    sub, journal ? "enabled" : "disabled");
     Service *svc = service_new("IFileSystem", filesystem, fs);
     svc->on_close = filesystem_close;
     return svc;

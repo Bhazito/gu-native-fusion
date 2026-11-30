@@ -32,6 +32,7 @@ static void ImGui_ImplVulkan_UpdateTexture(ImTextureData *) {}
 
 #include "chat_port.h"
 #include "config.h"
+#include "diag.h"
 #include "touch.h"
 #include "forge.h"
 #include "hitchlog.h"
@@ -774,6 +775,8 @@ static uint64_t g_snap_seq;
 static bool g_snap_compare;  // (set by the hold: frame_once compares each new frame with the one before)
 // Every ImDrawList the render thread would draw, byte for byte (the commands, their textures and clip rectangles, the
 // indices and the vertices) and the display's place and size: the same picture
+static ImTextureID cmd_texture(const ImDrawCmd &c) { return c.TexRef._TexData ? c.TexRef._TexData->TexID : c.TexRef._TexID; }
+
 static bool snap_same(const ImDrawData *dd) {
     if (!g_snap.Valid || g_snap.CmdListsCount != dd->CmdListsCount || g_snap.TotalVtxCount != dd->TotalVtxCount ||
         g_snap.TotalIdxCount != dd->TotalIdxCount || g_snap.CmdLists.Size != dd->CmdLists.Size)
@@ -787,10 +790,17 @@ static bool snap_same(const ImDrawData *dd) {
         if (a->CmdBuffer.Size != b->CmdBuffer.Size || a->IdxBuffer.Size != b->IdxBuffer.Size ||
             a->VtxBuffer.Size != b->VtxBuffer.Size || a->Flags != b->Flags)
             return false;
-        for (const ImDrawCmd &c : a->CmdBuffer)
-            if (c.UserCallback) return false;  // (a callback's data is not copied with the list: never taken as the same)
-        if (memcmp(a->CmdBuffer.Data, b->CmdBuffer.Data, (size_t)a->CmdBuffer.Size * sizeof(ImDrawCmd)) ||
-            memcmp(a->IdxBuffer.Data, b->IdxBuffer.Data, (size_t)a->IdxBuffer.Size * sizeof(ImDrawIdx)) ||
+        for (int j = 0; j < a->CmdBuffer.Size; j++) {
+            const ImDrawCmd &ac = a->CmdBuffer[j], &bc = b->CmdBuffer[j];
+            if (ac.UserCallback || bc.UserCallback) return false;  // (a callback's data is not copied with the list)
+            ImDrawCmd acopy = ac, bcopy = bc;
+            acopy.TexRef._TexData = nullptr;
+            acopy.TexRef._TexID = cmd_texture(ac);
+            bcopy.TexRef._TexData = nullptr;
+            bcopy.TexRef._TexID = cmd_texture(bc);
+            if (memcmp(&acopy, &bcopy, sizeof(ImDrawCmd))) return false;
+        }
+        if (memcmp(a->IdxBuffer.Data, b->IdxBuffer.Data, (size_t)a->IdxBuffer.Size * sizeof(ImDrawIdx)) ||
             memcmp(a->VtxBuffer.Data, b->VtxBuffer.Data, (size_t)a->VtxBuffer.Size * sizeof(ImDrawVert)))
             return false;
     }
@@ -804,7 +814,16 @@ static bool snap_same(const ImDrawData *dd) {
 static const int OVERLAY_TEXTURES = 256;
 static bool g_tex_full_said, g_tex_none_said;
 // A texture of a draw command: its descriptor (VK_NULL_HANDLE: none, not made or failed)
-static ImTextureID cmd_texture(const ImDrawCmd &c) { return c.TexRef._TexData ? c.TexRef._TexData->TexID : c.TexRef._TexID; }
+// Detach the snapshot from ImTextureData's lifetime. The render thread may keep this copy for another present,
+// while a plugin or the font atlas retires the source object on the game thread.
+static void snap_detach_texture_refs(ImDrawList *d) {
+    for (ImDrawCmd &cmd : d->CmdBuffer)
+        if (cmd.TexRef._TexData) {
+            cmd.TexRef._TexID = cmd.TexRef._TexData->TexID;
+            cmd.TexRef._TexData = nullptr;
+        }
+}
+
 // The draws of a texture without a descriptor taken out of the copy (binding none faults the driver)
 static void snap_textureless(ImDrawList *d) {
     for (int i = 0; i < d->CmdBuffer.Size;)
@@ -815,35 +834,84 @@ static void snap_textureless(ImDrawList *d) {
             i++;
         }
 }
+
 // The port's own textures handed back (overlay_retire_texture): kept a second more (a frame being drawn may still use
 // it), then destroyed by the backend in the frame's uploads below (WantDestroy, its unused frames past the frames in
 // flight), and once destroyed taken out of ImGui's list and deleted
 struct Retired {
     ImTextureData *tex;
     uint64_t ns;
+    bool user_registered;
+    bool backend_managed;
 };
 static std::vector<Retired> g_retired;
+static std::mutex g_retired_lock;
+static std::atomic<uint32_t> g_retired_pending{0};
+
+static void retired_enqueue(const Retired &entry) {
+    std::lock_guard<std::mutex> lock(g_retired_lock);
+    for (Retired &old : g_retired)
+        if (old.tex == entry.tex) {
+            old.user_registered |= entry.user_registered;
+            old.backend_managed |= entry.backend_managed;
+            diag_log_detail("[overlay/texture] duplicate retirement request merged; pending=%u\n",
+                            g_retired_pending.load(std::memory_order_relaxed));
+            return;  // (duplicate destroy request: one owner, one eventual free)
+        }
+    g_retired.push_back(entry);
+    uint32_t pending = g_retired_pending.fetch_add(1, std::memory_order_release) + 1;
+    diag_log_detail("[overlay/texture] retirement queued: registered=%d, backend-managed=%d, pending=%u\n",
+                    entry.user_registered, entry.backend_managed, pending);
+}
+
 void overlay_retire_texture(ImTextureData *tex) {
-    if (tex) g_retired.push_back({tex, SDL_GetTicksNS()});
+    if (tex) retired_enqueue({tex, SDL_GetTicksNS(), true, true});
+}
+
+// Forge plugins may destroy their ImTextureData while the last draw-list snapshot still refers to it.
+// Keep the host object alive until the snapshot and the renderer have both moved past it.
+extern "C" void overlay_retire_texture_from_plugin(void *ptr) {
+    ImTextureData *tex = (ImTextureData *)ptr;
+    if (!tex) return;
+    bool registered = false;
+    if (ImGuiContext *ctx = ImGui::GetCurrentContext())
+        for (ImTextureData *user_tex : ctx->UserTextures)
+            if (user_tex == tex) { registered = true; break; }
+    bool backend_managed = registered || tex->BackendUserData != nullptr;
+    retired_enqueue({tex, SDL_GetTicksNS(), registered, backend_managed});
 }
 static void retired_step(uint64_t now) {
+    std::lock_guard<std::mutex> lock(g_retired_lock);
     for (size_t i = 0; i < g_retired.size();) {
         ImTextureData *t = g_retired[i].tex;
+        bool remove = false;
         if (t->Status == ImTextureStatus_Destroyed) {
-            ImGui::UnregisterUserTexture(t);
+            if (g_retired[i].user_registered) ImGui::UnregisterUserTexture(t);
+            diag_log_detail("[overlay/texture] backend confirmed destruction; registered=%d, pending-before=%u\n",
+                            g_retired[i].user_registered, g_retired_pending.load(std::memory_order_relaxed));
             IM_DELETE(t);
-            g_retired[i] = g_retired.back();
-            g_retired.pop_back();
-            continue;
-        }
-        if (t->Status != ImTextureStatus_WantDestroy && now - g_retired[i].ns >= 1000000000ull) {
+            remove = true;
+        } else if (!g_retired[i].backend_managed && now - g_retired[i].ns >= 1000000000ull) {
+            diag_log_detail("[overlay/texture] host texture object released after grace period; no backend resource existed\n");
+            IM_DELETE(t);  // (no renderer resource was ever created)
+            remove = true;
+        } else if (t->Status != ImTextureStatus_WantDestroy && now - g_retired[i].ns >= 1000000000ull) {
+            diag_log_detail("[overlay/texture] requesting backend destruction after one-second snapshot grace period\n");
             t->WantDestroyNextFrame = true;  // (destroyed for good: not made again, as SetStatus would for a lost one)
             t->SetStatus(ImTextureStatus_WantDestroy);
             t->UnusedFrames = 1 << 20;
+            ImGui_ImplVulkan_UpdateTexture(t);  // (a plugin may have unregistered it, so it may no longer be in dd->Textures)
         }
-        i++;
+        if (remove) {
+            g_retired[i] = g_retired.back();
+            g_retired.pop_back();
+            g_retired_pending.fetch_sub(1, std::memory_order_release);
+        } else {
+            i++;
+        }
     }
 }
+
 #ifdef __ANDROID__
 extern "C" bool ldn_net_up(void);
 extern "C" void vi_menu_hold(bool on);
@@ -1090,11 +1158,18 @@ static void frame_once(void *cpu) {
 
     ImDrawData *dd = ImGui::GetDrawData();
     bool uploaded = false;
-    retired_step(now);
+    bool texture_work = g_retired_pending.load(std::memory_order_acquire) != 0;
     int made = 0;  // (textures with a descriptor of the pool: OVERLAY_TEXTURES at most)
     if (dd->Textures)
-        for (ImTextureData *tex : *dd->Textures) made += tex->BackendUserData != nullptr;
-    if (dd->Textures)  // (texture uploads: on this thread, between the render thread's submissions)
+        for (ImTextureData *tex : *dd->Textures) {
+            made += tex->BackendUserData != nullptr;
+            texture_work |= tex->Status != ImTextureStatus_OK;
+        }
+
+    // Keep texture updates and the snapshot swap in one Vulkan -> snapshot lock sequence. Otherwise the render thread
+    // can submit the previous snapshot in the gap after a descriptor was destroyed but before that snapshot is replaced.
+    if (texture_work) vk_lock();
+    if (dd->Textures)
         for (ImTextureData *tex : *dd->Textures)
             if (tex->Status != ImTextureStatus_OK) {
                 if (tex->Status == ImTextureStatus_WantCreate && made >= OVERLAY_TEXTURES) {  // (its draws left out)
@@ -1102,33 +1177,37 @@ static void frame_once(void *cpu) {
                     continue;
                 }
                 made += tex->Status == ImTextureStatus_WantCreate;
-                vk_lock();
                 uint64_t t0 = HITCH_ON ? hitch_now() : 0;
                 ImGui_ImplVulkan_UpdateTexture(tex);
                 if (HITCH_ON) hitch_add(HC_OVERLAY_TEX, hitch_now() - t0, (uint64_t)tex->Width * tex->Height * 4);
-                vk_unlock();
                 uploaded = true;
             }
-    std::lock_guard<std::mutex> l(g_snap_lock);
-    if (uploaded || !g_snap_compare || !snap_same(dd)) g_snap_seq++;  // (MHGU_PERF_MENU_PRESENT: a new picture)
-    if (same && !snap_same(dd) && g_reuse_bad++ < 20)  // (MHGU_PERF_OVERLAY_REUSE=2: the frame drawn again would differ)
-        LOG("[perf] overlay reuse check: a frame the key took as unchanged differs (%d lists, %d vertices; before %d, %d)\n",
-            dd->CmdListsCount, dd->TotalVtxCount, g_snap.CmdListsCount, g_snap.TotalVtxCount);
-    g_reuse_last = alone && !uploaded, g_reuse_w = w, g_reuse_h = h, g_reuse_built_ns = now;
-    snap_clear();
-    for (ImDrawList *list : dd->CmdLists) {
-        g_snap.CmdLists.push_back(list->CloneOutput());
-        snap_textureless(g_snap.CmdLists.back());
+
+    {
+        std::lock_guard<std::mutex> l(g_snap_lock);
+        if (texture_work) retired_step(now);  // (only with the Vulkan lock: the render thread cannot use old descriptors)
+        if (uploaded || !g_snap_compare || !snap_same(dd)) g_snap_seq++;  // (MHGU_PERF_MENU_PRESENT: a new picture)
+        if (same && !snap_same(dd) && g_reuse_bad++ < 20)  // (MHGU_PERF_OVERLAY_REUSE=2: a frame the key took as unchanged differs)
+            LOG("[perf] overlay reuse check: a frame the key took as unchanged differs (%d lists, %d vertices; before %d, %d)\n",
+                dd->CmdListsCount, dd->TotalVtxCount, g_snap.CmdListsCount, g_snap.TotalVtxCount);
+        g_reuse_last = alone && !uploaded, g_reuse_w = w, g_reuse_h = h, g_reuse_built_ns = now;
+        snap_clear();
+        for (ImDrawList *list : dd->CmdLists) {
+            g_snap.CmdLists.push_back(list->CloneOutput());
+            snap_detach_texture_refs(g_snap.CmdLists.back());
+            snap_textureless(g_snap.CmdLists.back());
+        }
+        g_snap.CmdListsCount = dd->CmdListsCount;
+        g_snap.TotalIdxCount = dd->TotalIdxCount;
+        g_snap.TotalVtxCount = dd->TotalVtxCount;
+        g_snap.DisplayPos = dd->DisplayPos;
+        g_snap.DisplaySize = dd->DisplaySize;
+        g_snap.FramebufferScale = dd->FramebufferScale;
+        g_snap.Textures = nullptr;  // (done above)
+        g_snap.Valid = true;
+        g_snap_gen++;
     }
-    g_snap.CmdListsCount = dd->CmdListsCount;
-    g_snap.TotalIdxCount = dd->TotalIdxCount;
-    g_snap.TotalVtxCount = dd->TotalVtxCount;
-    g_snap.DisplayPos = dd->DisplayPos;
-    g_snap.DisplaySize = dd->DisplaySize;
-    g_snap.FramebufferScale = dd->FramebufferScale;
-    g_snap.Textures = nullptr;  // (done above)
-    g_snap.Valid = true;
-    g_snap_gen++;
+    if (texture_work) vk_unlock();
 }
 
 // ------------------------------------------------------------------ drawing (render thread)
