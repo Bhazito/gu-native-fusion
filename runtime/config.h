@@ -225,6 +225,7 @@ typedef struct {
     int text_outline;          // [Graphics] TextOutline: dark outline around quest dialogue/help text
     int hud_shrink;            // [Display] HUDSize: 0..40, 100 minus this value
     int detailed_log;          // [Application] DetailedLog: opt-in subsystem diagnostics for Forge, graphics, input, audio, network, imports and saves
+    int jit;                  // [Performance] JIT: use the Android ARM64 interpreter JIT for Forge/mod code
 } Config;
 // The crossplay settings as the network threads read them (config_live_crossplay)
 typedef struct {

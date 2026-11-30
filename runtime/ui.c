@@ -277,6 +277,10 @@ void ui_init(void) {
         SDL_GetCurrentVideoDriver());
 #endif
     config_load();
+#ifdef __ANDROID__
+    extern int g_interp_jit;
+    g_interp_jit = g_config.jit != 0;  // (read once by the interpreter before guest code starts)
+#endif
     diag_log_settings();  // (the log: every setting that is not the default, diag.c)
     // Initial background input policy. SDL documents this hint as changeable at runtime.
     // Subsequent saved changes are consumed by the host thread in ui_run().

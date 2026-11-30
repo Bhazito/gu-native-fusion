@@ -307,11 +307,12 @@ static void jit_run(Cpu *c, JitTls *t) {
 static int jit_enabled(void) {
     if (jit_mode < 0) {
         const char *s = getenv("MHGU_JIT");
-        jit_mode = !(s && (!strcmp(s, "0") || !strcmp(s, "off")));
+        int env_off = s && (!strcmp(s, "0") || !strcmp(s, "off"));
+        jit_mode = !env_off && g_interp_jit;
         const char *d = getenv("MHGU_JIT_DUMP");
         if (jit_mode && d && *d) jit_dump = fopen(d, "wb");
-        LOG("[interp] JIT %s\n", jit_mode ? "on (" JIT_ARCH "): interpreted code runs as host code (MHGU_JIT=0: off)"
-                                          : "off (MHGU_JIT=0)");
+        LOG("[interp] JIT %s\n", jit_mode ? "on (" JIT_ARCH "): interpreted code runs as host code"
+                                           : env_off ? "off (MHGU_JIT override)" : "off ([Performance] JIT setting)");
     }
     return jit_mode;
 }

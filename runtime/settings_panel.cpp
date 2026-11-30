@@ -948,6 +948,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(fsr_animsurf);
     SAME(vsync);
     SAME(shader_prewarm);
+    SAME(jit);
     SAME(draw_distance);
     SAME(smooth_gradients);
     SAME(frame_gen);
@@ -3822,6 +3823,12 @@ void rows_graphics_advanced_20(std::vector<Row> &r) {  // (an Adreno on a Vulkan
 void reset_graphics_advanced_20() { s.draft.adreno_fix = config_defaults().adreno_fix; }
 bool shown_graphics_advanced_20() { return vk_gpu_adreno_fix_applies(); }
 MENU_ENTRY("graphics/advanced", 20, rows_graphics_advanced_20, reset_graphics_advanced_20, shown_graphics_advanced_20);
+void rows_graphics_advanced_40(std::vector<Row> &r) {
+    add_bool(r, "jit", "Interpreter JIT", &s.draft.jit, ini("JIT"));
+    r.back().help = tr("Android ARM64 only. Runs Forge plugins and code patched by mods as native CPU instructions instead of interpreting them. Turn it off to investigate a compatibility or crash issue. Restart required.");
+}
+void reset_graphics_advanced_40() { s.draft.jit = config_defaults().jit; }
+MENU_ENTRY("graphics/advanced", 40, rows_graphics_advanced_40, reset_graphics_advanced_40);
 void rows_graphics_advanced_60(std::vector<Row> &r) {
     action(r, "gpu.driver", tr("GPU driver"), []() { ui_request_gpu_driver(); });
     r.back().value = *gpu_driver_name() ? gpu_driver_name() : tr("System");

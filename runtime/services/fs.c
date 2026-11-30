@@ -209,6 +209,36 @@ static bool fs_commit(HostFs *fs) {
     return ok;
 }
 
+// RenameFile on a save mount: carry uncommitted file content to the destination and journal both sides.
+// A newly created source has no real file until Commit; its bytes are in <path>.mhgu-tmp.
+static uint32_t journal_rename(HostFs *fs, const char *from, const char *to) {
+    struct stat sb;
+    Pending *qf = pending(fs, from), *qt = pending(fs, to);
+    bool from_real = !stat(from, &sb) && !S_ISDIR(sb.st_mode), to_real = !stat(to, &sb);
+    bool from_exists = qf ? qf->created || (from_real && !qf->deleted) : from_real;
+    if (!from_exists) return FS_PATH_NOT_FOUND;
+    if (!strcmp(from, to)) return 0;
+    if (qt ? qt->created || (to_real && !qt->deleted) : to_real) return FS_PATH_EXISTS;
+    qf = pending_add(fs, from);
+    qt = pending_add(fs, to);
+    if (!qf || !qt) {
+        LOG("[fs] %s: too many changes before a commit\n", to);
+        return MAKE_RESULT(2, 4000);
+    }
+    char tf[1200], tt[1200];
+    tmp_path(from, TMP_EXT, tf, sizeof tf);
+    tmp_path(to, TMP_EXT, tt, sizeof tt);
+    if (qf->created ? rename(tf, tt) != 0 : !copy_over(from, tt)) {
+        LOG("[fs] renaming %s to %s: %s\n", from, to, strerror(errno));
+        return errno_result();
+    }
+    qf->created = false;
+    qf->deleted = from_real;
+    qt->created = true;
+    diag_log_detail("[fs] save RenameFile journaled; source and destination will change at Commit\n");
+    return 0;
+}
+
 // Unmounted without a commit (or a commit that stopped): what was never committed goes away.
 static void fs_discard(HostFs *fs) {
     if (fs->npending)
@@ -441,8 +471,12 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 4:
         if (rm_rf(p, false)) { diag_log_detail("[fs] recursive delete failed: errno=%d\n", errno); resp->result = errno_result(); }
         break;
-    case 5: case 6:
+    case 5: case 6:  // RenameFile, RenameDirectory
         host_path(fs, in_path(req, 1), p2, sizeof p2);
+        if (fs->journal && req->cmd == 5) {
+            resp->result = journal_rename(fs, p, p2);
+            break;
+        }
         if (rename(p, p2)) {
             diag_log_detail("[fs] rename failed: errno=%d\n", errno);
             resp->result = errno_result();

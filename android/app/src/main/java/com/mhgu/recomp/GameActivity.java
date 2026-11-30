@@ -16,6 +16,7 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.View;
@@ -68,12 +69,41 @@ public class GameActivity extends SDLActivity {
         Diag.install(this);  // (1.0.1: the versions seen, a Java crash's stack for Share log)
         prepareFiles();
         super.onCreate(savedInstanceState);
+        hideGameFromAccessibility();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         pickRefreshRate();
         Diag.logToGame(this);  // (the phone and the app into log.txt, off this thread)
         Diag.watch(this);      // (and what changes while the game runs: the network, the heat, power saving)
         watching = true;
         watchRefreshRate();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            hideGameFromAccessibility();
+            unbufferedControllerDispatch();
+        }
+    }
+
+    // The rendered game surface has no Android accessibility controls to expose. Prevent a full-screen focus outline
+    // from being drawn over the game; key-observing accessibility services still receive hardware input.
+    private void hideGameFromAccessibility() {
+        Window window = getWindow();
+        if (window != null) {
+            window.getDecorView().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+    }
+
+    // Android batches joystick-class motion until the next display frame. Ask for immediate dispatch on API 30+.
+    private void unbufferedControllerDispatch() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        Window window = getWindow();
+        if (window == null) return;
+        View view = window.getDecorView();
+        view.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_NONE);
+        view.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
     }
 
     private boolean watching;

@@ -1722,13 +1722,23 @@ static void renderer_perf_init(Renderer *r) {
             r->perf_sleep ? "coarse" : "precise", r->perf_check ? ", checked against the old way" : "");
 }
 
+// SDL's default Android AAudio period is 20 ms. A 480-frame hint at 48 kHz asks for 10 ms.
+// Preserve SDL_AUDIO_DEVICE_SAMPLE_FRAMES as an override for device-specific testing.
+static bool audio_start(void) {
+#ifdef __ANDROID__
+    const char *frames = getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames && atoi(frames) > 0 ? frames : "480");
+#endif
+    return SDL_InitSubSystem(SDL_INIT_AUDIO);
+}
+
 static void renderer_open_output(Renderer *r) {
     if (getenv("MHGU_AUDIO_WAV")) {
         r->wav = fopen(getenv("MHGU_AUDIO_WAV"), "wb");
         if (r->wav) wav_header(r->wav, 0);
     }
     if (getenv("MHGU_NO_AUDIO") && strcmp(getenv("MHGU_NO_AUDIO"), "0")) { diag_log_detail("[audio] output disabled by MHGU_NO_AUDIO\n"); return; }
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); diag_log_detail("[audio] SDL audio initialization failed: %s\n", SDL_GetError()); return; }
+    if (!audio_start()) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); diag_log_detail("[audio] SDL audio initialization failed: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, (int)r->sample_rate};
     r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); diag_log_detail("[audio] playback stream open failed: %s\n", SDL_GetError()); return; }
@@ -2036,7 +2046,7 @@ SERVICE("audout:u", audout_u) {
         pthread_mutex_init(&a->lock, NULL);
         a->event = kernel_create_event_pair(&a->ev_w, &a->ev_r);
         if (getenv("MHGU_AUDOUT_WAV")) a->wav = fopen(getenv("MHGU_AUDOUT_WAV"), "wb");
-        if (!(getenv("MHGU_NO_AUDIO") && strcmp(getenv("MHGU_NO_AUDIO"), "0")) && SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        if (!(getenv("MHGU_NO_AUDIO") && strcmp(getenv("MHGU_NO_AUDIO"), "0")) && audio_start()) {
             SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)a->channels, (int)a->rate};
             a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
             if (a->stream) {

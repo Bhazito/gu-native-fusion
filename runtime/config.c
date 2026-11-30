@@ -70,8 +70,8 @@ _Static_assert(BIND_COMBO15 - BIND_COMBO1 + 1 == TOUCH_COMBOS, "a keybind for ea
 // no hub server or matchmaking key remembered yet; the gyro's aim off, at its usual sensitivity; the effects drawn. The fields
 // after it are zero by default, with no value here: crossplay off, the rewards sent one at a time, as the game does, no
 // smoothing of a drag's turn and no camera shake)
-Config g_config = {CONFIG_DEFAULT_VALUES};
-Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES}; return c; }
+Config g_config = {CONFIG_DEFAULT_VALUES, .jit = 1};
+Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES, .jit = 1}; return c; }
 uint32_t g_render_size[2] = {1920, 1080};
 float g_render_aspect = 16.0f / 9.0f;
 float g_fov_scale = 1.0f;
@@ -273,6 +273,11 @@ static const char DEFAULT_INI[] =
     "; they appear. The first start does this in about 20 seconds while the logos play; it needs about 340 MB in the cache folder.\n"
     "; Default: On\n"
     "ShaderPrewarm = On\n"
+#ifdef __ANDROID__
+    "; Run interpreted Forge and mod-patched code as native ARM64 code. Off uses the interpreter; restart required.\n"
+    "; Default: On\n"
+    "JIT = On\n"
+#endif
     "\n"
 #ifdef __ANDROID__
     "; Off, On, Toaster or Brick. On, for a weak phone: no bloom or depth of field, cheaper and smaller textures, and the HUD\n"
@@ -975,6 +980,9 @@ const ConfigSetting g_settings[] = {
     {"Performance", "FPS|FrameRate", SET_INT, F(fps), 0, FPS_MIN, FPS_MAX, NULL, NULL, false, ERR_MISC},
     ON_OFF("Performance", "VSync", vsync, false),
     ON_OFF("Performance", "ShaderPrewarm", shader_prewarm, true),
+#ifdef __ANDROID__
+    ON_OFF("Performance", "JIT", jit, true),
+#endif
     {"Performance", "LowEnd", SET_CHOICE, F(low_end), 0, 0, 0, "Off|false|no|0,On|true|yes|1,Toaster|tostadora|2,Brick|ladrillo|3", NULL, true,
      ERR_MISC},
     ON_OFF("Performance", "Shadows", shadows, false),

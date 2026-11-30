@@ -2012,6 +2012,7 @@ static void interp_run_inner(Cpu *c) {
 }
 
 // Android AArch64 JIT for interpreted Forge/plugin code. Other targets retain the block-cached interpreter.
+int g_interp_jit = 1;  // set by ui_init from [Performance] JIT before the guest starts
 #if defined(__ANDROID__) && defined(__aarch64__) && !defined(MHGU_NO_JIT)
 #include "interp_jit.h"
 #endif

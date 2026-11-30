@@ -24,6 +24,7 @@
 #ifdef __ANDROID__
 static void game_lib_failed(const char *why);
 #endif
+void atkstep_init(void);
 
 #ifndef MHGU_VERSION
 #define MHGU_VERSION "unknown"  // (the Makefile gives the build's release: VERSION)
@@ -82,6 +83,7 @@ static void boot(const char *root) {
     flexcancel_init();  // ([Comforts] FlexCancel: moving or another action ends the flex: runtime/hle/flexcancel.c)
     rewards_init();  // ([Quest Rewards] SendAllRewards: every reward to the item box at once: runtime/hle/rewards.c)
     mashrate_init();  // (mashing out of a stun at high frame rates: runtime/hle/mashrate.c)
+    atkstep_init();  // (align attack hit windows to the 30 FPS game at higher frame rates: runtime/hle/atkstep.c)
     grass_init();  // ([Performance] Grass: the game's grass unit left out while Off: runtime/hle/grass.c)
     effects_init();  // ([Performance] Effects: the game's particle effects left out while Off: runtime/hle/effects.c)
     guimark_init();  // (the HUD's markers over the world shown below 1280x720 too: runtime/hle/guimark.c)
