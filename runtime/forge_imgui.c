@@ -67,16 +67,37 @@ static const char *ig_vfmt(Cpu *c, uint32_t fmt, uint32_t ap) {  // (AAPCS va_li
 }
 
 // const char *const items[]: the guest's array of 32-bit pointers as a host one
+#define MAX_IGUI_STRARR (1u << 16)
 static const char **ig_strarr(uint32_t a, uint32_t n) {
     static __thread const char **buf;
     static __thread uint32_t cap;
-    if (!a) return NULL;
-    if ((int32_t)n < 0) n = 0;
-    if (n > cap) {
-        cap = n + 16;
-        buf = realloc(buf, cap * sizeof *buf);
+    if (!a || !n) return NULL;
+    if ((int32_t)n < 0 || n > MAX_IGUI_STRARR || !kernel_mapped(a, n * 4u)) {
+        static bool told;
+        if (!told) told = true, LOG("[forge] plugin passed an invalid ImGui string array; call skipped\n");
+        return NULL;
     }
-    for (uint32_t i = 0; i < n; i++) buf[i] = GP(LD32(a + 4 * i));
+    if (n > cap) {
+        uint32_t next_cap = n + 16u;
+        const char **next = realloc(buf, (size_t)next_cap * sizeof *next);
+        if (!next) {
+            static bool told;
+            if (!told) told = true, LOG("[forge] could not allocate host memory for an ImGui string array\n");
+            return NULL;
+        }
+        buf = next;
+        cap = next_cap;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t p = LD32(a + 4u * i);
+        if (p && !kernel_mapped(p, 1)) {
+            static bool told;
+            if (!told) told = true, LOG("[forge] plugin passed an unmapped string in an ImGui string array; item omitted\n");
+            buf[i] = NULL;
+        } else {
+            buf[i] = GP(p);
+        }
+    }
     return buf;
 }
 
@@ -438,6 +459,7 @@ static const char *ig_path(uint32_t g) {
 // ------------------------------------------------------------------ callbacks (trampolines: the guest's function)
 static uint32_t cb_call(uint32_t fn, uint32_t a0, uint32_t a1) {
     Cpu *c = t_cpu;
+    if (!c || !fn) return 0;
     hot_pull();
     c->r[0] = a0, c->r[1] = a1;
     guest_call(c, fn);
@@ -748,26 +770,33 @@ HLE_FUNC("ImTextureData_destroy", ig_ImTextureData_destroy) {
 // kept in a copy of ours in guest memory (the plugin's may be on its stack). ImGui gets a hook whose callback runs the
 // plugin's on the thread building the frame (overlay_frame: the game's), with that copy, as ImGui would pass its own.
 static void tr_context_hook(ImGuiContext *ctx, ImGuiContextHook *h) {
-    uint32_t g = (uint32_t)(uintptr_t)h->UserData;
-    if (!t_cpu) return;  // (not a plugin's thread: ImGui shutting down at exit)
+    uint32_t g = h ? (uint32_t)(uintptr_t)h->UserData : 0;
+    if (!t_cpu || !g || !kernel_mapped(g, 20)) return;  // (not a plugin's thread: ImGui shutting down at exit)
+    uint32_t fn = LD32(g + 12);
+    if (!fn) return;
     ST32(g, h->HookId);
-    cb_call(LD32(g + 12), m_out(ctx, T_ImGuiContext), g);
+    cb_call(fn, m_out(ctx, T_ImGuiContext), g);
 }
 HLE_FUNC("igAddContextHook", ig_igAddContextHook) {
     uint32_t a0 = c->r[0], a1 = c->r[1];
     IG_ENTER(c);
     ImGuiContext *ctx = m_in(a0, T_ImGuiContext);
     ImGuiID id = 0;
-    if (ctx && a1 && LD32(a1 + 12)) {
+    if (ctx && a1 && kernel_mapped(a1, 20) && LD32(a1 + 12)) {
         uint32_t g = hle_alloc(20);
-        memcpy(G2H(g), G2H(a1), 20);
-        ImGuiContextHook h = {0};
-        h.Type = (ImGuiContextHookType)LD32(a1 + 4);
-        h.Owner = LD32(a1 + 8);
-        h.Callback = tr_context_hook;
-        h.UserData = (void *)(uintptr_t)g;
-        id = igAddContextHook(ctx, &h);
-        ST32(g, id);
+        if (g) {
+            memcpy(G2H(g), G2H(a1), 20);
+            ImGuiContextHook h = {0};
+            h.Type = (ImGuiContextHookType)LD32(a1 + 4);
+            h.Owner = LD32(a1 + 8);
+            h.Callback = tr_context_hook;
+            h.UserData = (void *)(uintptr_t)g;
+            id = igAddContextHook(ctx, &h);
+            ST32(g, id);
+        } else {
+            static bool told;
+            if (!told) told = true, LOG("[forge] could not allocate guest memory for an ImGui context hook\n");
+        }
     }
     m_after(a0);
     IG_LEAVE(c);
