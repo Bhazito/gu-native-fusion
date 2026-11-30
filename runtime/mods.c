@@ -199,6 +199,8 @@ void mods_patch_code(void) {
             words, fns);
         if (moved || failed) LOG(", %d jump(s) / offset(s) into a moved subsdk retargeted%s", moved, failed ? " (some failed)" : "");
         LOG("\n");
+        diag_log_detail("[mods] code patch %s/%s: %d words, %d functions interpreted, %d jumps retargeted, %d failed retargets\n",
+                        p->mod, p->file, words, fns, moved, failed);
         words = fns = moved = failed = 0;
     }
     free(pending);
