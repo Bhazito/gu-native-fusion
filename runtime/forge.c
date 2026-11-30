@@ -850,6 +850,8 @@ HLE_FUNC("forge_graphics_isMenuOpen", f_gfx_menu) { RET(overlay_menu_open()); }
 
 // ------------------------------------------------------------------ save data
 static uint32_t str_savedata;
+static __thread char fs_call[512];  // the Forge filesystem call active on this guest thread
+static const char *caller_plugin(Cpu *c, char *buf, size_t n);
 
 // The sSavedata singleton, found by its name the same way for both calls
 static uint32_t save_singleton(Cpu *c) { return singleton(c, mt_id("sSavedata")); }
@@ -908,6 +910,160 @@ HLE_FUNC("forge_fs_fileExists", f_file_exists) {
     if (!r) gcall(c, gsym("_ZN2nn2fs9CloseFileENS0_10FileHandleE"), LD32(handle), 0, 0, 0);
     c->r[13] = sp;
     RET(r == 0);
+}
+
+// Forge 2.0.0's file calls (fs32.cpp): nn::fs's own, through the game's SDK, so every mount the game has works ("app:/"
+// the RomFS with the mods' files over it, "savedata:/" while forge_fs_mountSaveData holds it). A failed Result is false.
+// The handle is nn::fs's FileHandle (one word). ForgeOpenMode's bits are nn::fs::OpenMode's (1 read, 2 write, 4 append).
+#define SYM_FS_OPEN  "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci"
+#define SYM_FS_CLOSE "_ZN2nn2fs9CloseFileENS0_10FileHandleE"
+#define SYM_FS_SIZE  "_ZN2nn2fs11GetFileSizeEPxNS0_10FileHandleE"
+#define SYM_FS_READ  "_ZN2nn2fs8ReadFileENS0_10FileHandleExPvj"
+
+// A Result nn::fs leaves to no one aborts the game (as on the console): the abort's own log line names no file and no
+// plugin, so these say which. The paths of the files plugins opened, by handle, and the call running on each thread
+// (forge_abort_context, printed by runtime/hle/abort.c when the game aborts inside it).
+#define MAX_OPEN_FILES 64
+static struct { uint32_t handle, mode; char path[200], who[200]; } open_files[MAX_OPEN_FILES];
+
+static const char *open_file_path(uint32_t handle, char *buf, size_t n) {
+    snprintf(buf, n, "a file not opened with forge_fs_openFile (handle %08x)", handle);
+    pthread_mutex_lock(&forge_lock);
+    for (int i = 0; i < MAX_OPEN_FILES; i++)
+        if (open_files[i].path[0] && open_files[i].handle == handle) { snprintf(buf, n, "%s", open_files[i].path); break; }
+    pthread_mutex_unlock(&forge_lock);
+    return buf;
+}
+
+// The plugin whose code called (lr): "file.nro (its name)"
+static const char *caller_plugin(Cpu *c, char *buf, size_t n) {
+    uint32_t lr = c->r[14] & ~1u;
+    for (int i = 0; i < nplugins; i++) {
+        const Module *m = plugins[i].m;
+        if (lr < m->base || lr >= m->base + m->size) continue;
+        const char *own = plugins[i].param ? gstr(plugins[i].param + 6) : "";
+        if (*own) snprintf(buf, n, "%s (%s)", plugins[i].name, own);
+        else snprintf(buf, n, "%s", plugins[i].name);
+        return buf;
+    }
+    snprintf(buf, n, "a plugin (called from %08x)", lr);
+    return buf;
+}
+
+const char *forge_abort_context(void) { return fs_call[0] ? fs_call : NULL; }
+
+// Plugins' code on a guest stack: " file.nro+offset ..." for the words from sp up that point just past a BL / BLX in a
+// plugin (the stack lines of kernel.c leave out everything outside the game and its SDK, so a plugin that called the
+// SDK is invisible there). The count; 0 and an empty line for none.
+int forge_stack_plugins(uint32_t sp, char *line, size_t size) {
+    int n = 0, k = 0;
+    line[0] = 0;
+    if (!nplugins) return 0;
+    for (uint32_t a = sp; a < sp + 0x2000 && k < 6 && n < (int)size - 80; a += 4) {
+        if (!kernel_mapped(a, 4)) break;
+        uint32_t v = LD32(a);
+        for (int i = 0; i < nplugins; i++) {
+            const Module *m = plugins[i].m;
+            if (v < m->base + 4 || v >= m->base + m->size || (v & 3)) continue;
+            uint32_t ins = LD32(v - 4);
+            if ((ins & 0x0F000000u) != 0x0B000000u && (ins & 0xFE000000u) != 0xFA000000u &&
+                (ins & 0x0FFFFFF0u) != 0x012FFF30u)
+                continue;
+            n += snprintf(line + n, size - n, " %s+%x", plugins[i].name, v - m->base);
+            k++;
+            break;
+        }
+    }
+    return k;
+}
+
+int forge_log_open_files(const char *tag) {
+    int n = 0;
+    pthread_mutex_lock(&forge_lock);
+    for (int i = 0; i < MAX_OPEN_FILES; i++)
+        if (open_files[i].path[0])
+            LOG("%s: %s (mode %u%s) from plugin %s\n", tag, open_files[i].path, open_files[i].mode,
+                open_files[i].mode & 6 ? ", writing" : "", open_files[i].who), n++;
+    pthread_mutex_unlock(&forge_lock);
+    return n;
+}
+
+HLE_FUNC("forge_fs_openFile", f_open_file) {  // (const char *path, ForgeOpenMode mode, u32 *outHandle)
+    uint32_t path = ARG(0), mode = ARG(1), out = ARG(2), sp = c->r[13], fn = gsym(SYM_FS_OPEN);
+    if (!fn || !kernel_mapped(out, 4)) {
+        if (fn) flog(2, "forge_fs_openFile: the handle pointer %08x is not writable", out);
+        RET(0);
+        return;
+    }
+    char name[200], who[200];
+    gstr_copy(path, name, sizeof name);
+    snprintf(fs_call, sizeof fs_call, "forge_fs_openFile(\"%s\", mode %u) from plugin %s", name, mode,
+             caller_plugin(c, who, sizeof who));
+    c->r[13] = (sp - 16) & ~7u;
+    uint32_t handle = c->r[13];
+    uint32_t r = gcall(c, fn, handle, path, mode, 0);
+    c->r[13] = sp;
+    fs_call[0] = 0;
+    if (!r) {
+        uint32_t h = LD32(handle);
+        ST32(out, h);
+        pthread_mutex_lock(&forge_lock);
+        int free_at = -1;
+        for (int i = 0; i < MAX_OPEN_FILES; i++)
+            if (!open_files[i].path[0] || open_files[i].handle == h) { free_at = i; if (open_files[i].handle == h) break; }
+        if (free_at >= 0) {
+            open_files[free_at].handle = h, open_files[free_at].mode = mode;
+            snprintf(open_files[free_at].path, sizeof open_files[free_at].path, "%s", name);
+            snprintf(open_files[free_at].who, sizeof open_files[free_at].who, "%s", who);
+        }
+        pthread_mutex_unlock(&forge_lock);
+    }
+    RET(r == 0);
+}
+HLE_FUNC("forge_fs_getFileSize", f_file_size) {  // (u32 handle, s64 *outSize): nn::fs::GetFileSize(outSize, handle)
+    RET(gsym(SYM_FS_SIZE) && gcall(c, gsym(SYM_FS_SIZE), ARG(1), ARG(0), 0, 0) == 0);
+}
+HLE_FUNC("forge_fs_readFile", f_read_file) {  // (u32 handle, s64 offset, void *buffer, size_t size)
+    // nn::fs::ReadFile(FileHandle, s64, void *, size_t) takes its arguments where these are: r0, r2:r3, the stack
+    uint32_t fn = gsym(SYM_FS_READ);
+    if (!fn) { RET(0); return; }
+    uint32_t handle = ARG(0), size = STK(1), sp = c->r[13], args[4];
+    int64_t off = (int64_t)ARG64(2);
+    char path[200], who[200];
+    open_file_path(handle, path, sizeof path);
+    caller_plugin(c, who, sizeof who);
+    // A read past the end aborts the game in nn::fs: said first, plainly (the file's size from nn::fs too)
+    memcpy(args, c->r, sizeof args);
+    c->r[13] = (sp - 16) & ~7u;
+    uint32_t at = c->r[13];
+    uint32_t sr = gsym(SYM_FS_SIZE) ? gcall(c, gsym(SYM_FS_SIZE), at, handle, 0, 0) : 1;
+    int64_t fsize = sr ? -1 : (int64_t)LD64(at);
+    c->r[13] = sp;
+    memcpy(c->r, args, sizeof args);
+    if (fsize >= 0 && (off < 0 || off + (int64_t)size > fsize)) {
+        LOG("FATAL: Tried to read past the end of a file! Plugin %s read %u bytes at offset %lld of %s, which is %lld "
+            "bytes long (forge_fs_readFile). nn::fs ends the game here, as it does on the console: the plugin must "
+            "read only what forge_fs_getFileSize says is there.\n", who, size, (long long)off, path, (long long)fsize);
+        flog(3, "Plugin %s read past the end of %s (%u bytes at offset %lld, the file is %lld bytes)", who, path, size,
+             (long long)off, (long long)fsize);
+    }
+    snprintf(fs_call, sizeof fs_call, "forge_fs_readFile(%s, offset %lld, %u bytes) from plugin %s", path, (long long)off,
+             size, who);
+    guest_call(c, fn);
+    fs_call[0] = 0;
+    RET(c->r[0] == 0);
+}
+HLE_FUNC("forge_fs_closeFile", f_close_file) {  // (u32 handle)
+    uint32_t h = ARG(0);
+    char path[200], who[200];
+    snprintf(fs_call, sizeof fs_call, "forge_fs_closeFile(%s) from plugin %s", open_file_path(h, path, sizeof path),
+             caller_plugin(c, who, sizeof who));
+    gcall(c, gsym(SYM_FS_CLOSE), h, 0, 0, 0);
+    fs_call[0] = 0;
+    pthread_mutex_lock(&forge_lock);
+    for (int i = 0; i < MAX_OPEN_FILES; i++)
+        if (open_files[i].path[0] && open_files[i].handle == h) open_files[i].path[0] = 0;
+    pthread_mutex_unlock(&forge_lock);
 }
 
 // ------------------------------------------------------------------ nn::os wrappers (same arguments as the SDK's)
