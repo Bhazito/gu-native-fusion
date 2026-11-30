@@ -14,6 +14,7 @@
 // - the movies (nativeNX/movie) as big or not but whole: encoded again, which plays (#171): a note, not a problem
 // - many different files: the copy looks modified (a repack), and the report says so plainly
 #include "verify.h"
+#include "diag.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -484,7 +485,9 @@ static void *run(void *arg) {
     int problems = 0;
     char c1[32], c2[32];
     LOG("[verify] checking the game folder %s\n", g_game_dir ? g_game_dir : "(none)");
+    diag_log_detail("[verify] integrity check started: game file manifest and file tree scan\n");
     if (!load_list(&k, false)) {
+        diag_log_detail("[verify] stopped: the bundled game file manifest could not be loaded\n");
         add(&r, VL_PROBLEM, "The list of version 1.4.0's files is missing from the app (game_files.txt): install the app again.", NULL,
             NULL);
         publish(&r, VERIFY_FAILED, 1);
@@ -541,6 +544,8 @@ static void *run(void *arg) {
     pthread_mutex_unlock(&g_lock);
     uint64_t t1 = plat_now_ns();
     LOG("[verify] listed %d files in %.1f s; reading %d of them (%.2f GB)\n", k.nh, (t1 - t0) / 1e9, ntotal, total / 1e9);
+    diag_log_detail("[verify] scan complete: %d files found, %d manifest entries, %d files require CRC read (%.2f GB)\n",
+                    k.nh, k.n, ntotal, total / 1e9);
     // ---- the slow pass: every byte
     size_t bufsize = 1 << 20;
     uint8_t *buf = malloc(bufsize);
@@ -565,6 +570,9 @@ static void *run(void *arg) {
     double secs = (plat_now_ns() - t1) / 1e9;
     LOG("[verify] %s: %d files read, %.2f GB in %.1f s (%.0f MB/s)\n", cancelled ? "cancelled" : "read", read_files,
         read_bytes / 1e9, secs, secs > 0 ? read_bytes / 1e6 / secs : 0);
+    diag_log_detail("[verify] CRC pass %s: %d files, %.2f GB, %.1f s, %.0f MB/s\n",
+                    cancelled ? "cancelled" : "complete", read_files, read_bytes / 1e9,
+                    secs, secs > 0 ? read_bytes / 1e6 / secs : 0);
 
     // ---- the report
     Names miss_ex = {0}, miss_ro = {0}, cut = {0}, diff_ex = {0}, diff_ro = {0}, movie = {0}, cased = {0}, unread = {0},
@@ -704,6 +712,9 @@ static void *run(void *arg) {
 #endif
     if (todo_mods && problems == 0) add(&r, VL_TODO, "If the game fails, turn the mods off (Mods & Cheats › Mods) and try again.", NULL, NULL);
     LOG("[verify] %s: %d problem(s), %.1f s in all\n", cancelled ? "cancelled" : "done", problems, (plat_now_ns() - t0) / 1e9);
+    diag_log_detail("[verify] final result: %s, %d problem(s), %d empty files, %d modified/repacked files, %s\n",
+                    cancelled ? "cancelled" : "complete", problems, empty, modified,
+                    todo_copy || todo_names || todo_read || todo_mods || todo_code ? "follow-up action recommended" : "no corrective action flagged");
     if (!cancelled) {  // (1.0.1, diag) verify_last.txt in the app's folder: the last check's verdict, which Share log takes
         FILE *last = fopen("verify_last.txt", "w");
         if (last) {
