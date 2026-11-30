@@ -92,10 +92,10 @@ static const char **ig_strarr(uint32_t a, uint32_t n) {
         uint32_t p = LD32(a + 4u * i);
         if (p && !kernel_mapped(p, 1)) {
             static bool told;
-            if (!told) told = true, LOG("[forge] plugin passed an unmapped string in an ImGui string array; item omitted\n");
-            buf[i] = NULL;
+            if (!told) told = true, LOG("[forge] plugin passed an unmapped string in an ImGui string array; empty item used\n");
+            buf[i] = "";
         } else {
-            buf[i] = GP(p);
+            buf[i] = p ? GP(p) : "";
         }
     }
     return buf;
