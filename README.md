@@ -201,6 +201,7 @@ Open **Settings → System → Your game → Detailed log** and enable it before
 - Slow-frame records for the update, render/present and input threads, with each thread's own CPU time, waits and other process activity.
 - Forge plugin execution, aggregated in approximately 10-second windows with call count, inclusive wall time, host-thread CPU time, average CPU time and maximum wall time per plugin.
 - A Vulkan image-format capability probe for diagnostics. Detailed Log runs this in **probe-only mode**; it does not change the renderer's selected texture format or image-creation path.
+- An explicit startup record showing whether `Application.DetailedLog` is enabled or disabled, to help distinguish a disabled setting from a missing diagnostic trace.
 
 Plugin wall time is inclusive: nested plugin executions can overlap, so wall-time totals across plugins must not be added together as if they were exclusive CPU time. These records are intended to help identify where time is spent; they do not themselves optimize GPU rendering or texture uploads.
 
