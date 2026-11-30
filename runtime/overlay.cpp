@@ -32,6 +32,7 @@ static void ImGui_ImplVulkan_UpdateTexture(ImTextureData *) {}
 
 #include "chat_port.h"
 #include "config.h"
+#include "diag.h"
 #include "touch.h"
 #include "forge.h"
 #include "hitchlog.h"
@@ -853,10 +854,14 @@ static void retired_enqueue(const Retired &entry) {
         if (old.tex == entry.tex) {
             old.user_registered |= entry.user_registered;
             old.backend_managed |= entry.backend_managed;
+            diag_log_detail("[overlay/texture] duplicate retirement request merged; pending=%u\n",
+                            g_retired_pending.load(std::memory_order_relaxed));
             return;  // (duplicate destroy request: one owner, one eventual free)
         }
     g_retired.push_back(entry);
-    g_retired_pending.fetch_add(1, std::memory_order_release);
+    uint32_t pending = g_retired_pending.fetch_add(1, std::memory_order_release) + 1;
+    diag_log_detail("[overlay/texture] retirement queued: registered=%d, backend-managed=%d, pending=%u\n",
+                    entry.user_registered, entry.backend_managed, pending);
 }
 
 void overlay_retire_texture(ImTextureData *tex) {
@@ -882,12 +887,16 @@ static void retired_step(uint64_t now) {
         bool remove = false;
         if (t->Status == ImTextureStatus_Destroyed) {
             if (g_retired[i].user_registered) ImGui::UnregisterUserTexture(t);
+            diag_log_detail("[overlay/texture] backend confirmed destruction; registered=%d, pending-before=%u\n",
+                            g_retired[i].user_registered, g_retired_pending.load(std::memory_order_relaxed));
             IM_DELETE(t);
             remove = true;
         } else if (!g_retired[i].backend_managed && now - g_retired[i].ns >= 1000000000ull) {
+            diag_log_detail("[overlay/texture] host texture object released after grace period; no backend resource existed\n");
             IM_DELETE(t);  // (no renderer resource was ever created)
             remove = true;
         } else if (t->Status != ImTextureStatus_WantDestroy && now - g_retired[i].ns >= 1000000000ull) {
+            diag_log_detail("[overlay/texture] requesting backend destruction after one-second snapshot grace period\n");
             t->WantDestroyNextFrame = true;  // (destroyed for good: not made again, as SetStatus would for a lost one)
             t->SetStatus(ImTextureStatus_WantDestroy);
             t->UnusedFrames = 1 << 20;
