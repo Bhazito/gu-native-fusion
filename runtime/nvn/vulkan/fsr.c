@@ -597,8 +597,11 @@ static bool prep_init(void) {
         !own_image(&img_depth, VK_FORMAT_R32_SFLOAT, rw, rh, u) || !own_image(&img_mv, VK_FORMAT_R32G32_SFLOAT, rw, rh, u) ||
         !own_image(&img_mvf, VK_FORMAT_R32G32_SFLOAT, rw, rh, u) || !own_image(&img_react, VK_FORMAT_R32_SFLOAT, rw, rh, u) ||
         !own_image(&img_sil[0], VK_FORMAT_R32_SFLOAT, rw, rh, u) || !own_image(&img_sil[1], VK_FORMAT_R32_SFLOAT, rw, rh, u) ||
-        !own_image(&img_vel, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+        !own_image(&img_vel, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+        diag_log_detail("[fsr] preparation failed at %ux%u: required compute shader, descriptor layout, or intermediate image allocation failed\n",
+                        rw, rh);
         return false;
+    }
     static const VkDescriptorType shot_types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
     if (!make_compute(SHOT_GLSL, "fsr_screenshot", shot_types, 4, 0, &shot_set_layout, &shot_layout, &shot_pipe)) {
@@ -1932,6 +1935,8 @@ NvnTexture *vk_fsr_present(NvnTexture *t) {
         uint32_t phases = (uint32_t)(8.0f * ((float)ow / rw) * ((float)ow / rw));
         camjit_set(want, rw, rh, phases < 1 ? 1 : phases);
         if (logging) LOG("[fsr] camera jitter %s\n", want ? "on" : "off");
+        diag_log_detail("[fsr] camera jitter state changed: %s, scene-frame=%d, render=%ux%u, phases=%u\n",
+                        want ? "on" : "off", frame_fsr, rw, rh, phases < 1 ? 1 : phases);
     }
     if (frame_fsr) n_fsr++;
     else if (redirect) n_scaled++;
