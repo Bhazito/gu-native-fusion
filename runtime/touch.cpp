@@ -70,6 +70,7 @@
 
 #include "chat_port.h"  // (the chat button: a finger on it is its own)
 #include "config.h"
+#include "diag.h"
 extern "C" {
 uint64_t plat_now_ns(void);
 extern volatile uint64_t g_town_ns;  // (hle/quickhunt.c: a town's walking-around update)
@@ -1578,6 +1579,8 @@ void ensure_loaded(State &s) {
     g_style = s.layout.style;
     rt_logf("[touch] layout: %s, profile %d, %s\n", from, s.layout.profile,
             s.layout.kind == KIND_EMU ? "emulator-style" : "the port's own");
+    diag_log_detail("[touch] layout initialized: source %s, profile %d, style %d, kind %s\n", from, s.layout.profile,
+                    s.layout.style, s.layout.kind == KIND_EMU ? "emulator" : "native");
 }
 
 // (menu: the menu's own, dropped as it closes; fresh: a press that starts (logged at its first update); ctl, part:
@@ -2856,6 +2859,19 @@ extern "C" bool touch_event(const SDL_Event *e) {
     State &s = g_s;
     ensure_loaded(s);
     uint64_t now = SDL_GetTicksNS();
+    if (diag_detailed_log_enabled()) {
+        static uint64_t detail_window;
+        static uint32_t detail_down, detail_up, detail_cancel;
+        if (!detail_window) detail_window = now;
+        if (e->type == SDL_EVENT_FINGER_DOWN) detail_down++;
+        else if (e->type == SDL_EVENT_FINGER_UP) detail_up++;
+        else if (e->type == SDL_EVENT_FINGER_CANCELED) detail_cancel++;
+        if (now >= detail_window && now - detail_window >= 60000000000ull) {
+            diag_log_detail("[touch] last 60s: %u finger down, %u up, %u cancelled events (motion omitted)\n",
+                            detail_down, detail_up, detail_cancel);
+            detail_window = now, detail_down = detail_up = detail_cancel = 0;
+        }
+    }
 #ifndef __ANDROID__
     // The HUD editor's own fingers, and the rest of one it let go of (the tap that closed it, the port's menu opened
     // over it), are no touch for the touch controls: a desktop's wait for a finger on the game itself
@@ -5894,6 +5910,8 @@ void profile_in_use(State &s, const Layout &l, const char *why) {
     drop_fingers(s);
     rt_logf("[touch] profiles: profile %d in use (%s, %s)\n", s.layout.profile, why,
             s.layout.kind == KIND_EMU ? "emulator-style" : "the port's own");
+    diag_log_detail("[touch] profile %d active: %s, style %d, kind %s\n", s.layout.profile, why, s.layout.style,
+                    s.layout.kind == KIND_EMU ? "emulator" : "native");
 }
 bool editing(const State &s) {
 #ifndef __ANDROID__
@@ -5954,6 +5972,7 @@ extern "C" bool touch_profile_clear(int n) {
     if (n < 1 || n > PROFILES_N || n == s.layout.profile || editing(s)) return false;
     bool ok = remove(profile_path(n).c_str()) == 0;
     if (ok) rt_logf("[touch] profiles: profile %d emptied (the settings)\n", n);
+    if (ok) diag_log_detail("[touch] profile %d cleared\n", n);
     return ok;
 }
 
