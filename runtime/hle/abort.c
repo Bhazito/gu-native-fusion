@@ -28,7 +28,12 @@ HLE_SDK("_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExc
         guest_str(ARG(1), fn, sizeof fn), guest_str(ARG(2), file, sizeof file), (int)ARG(3));
     if (STK(0)) LOG("[abort] result %08x (%04u-%04u)\n", result, 2000 + (result & 0x1ff), (result >> 9) & 0x1fff);
     if (STK(2)) LOG("[abort] message: %s\n", guest_str(STK(2), fmt, sizeof fmt));
-    kernel_log_guest_stack("[abort] the game", c);
+    const char *forge = forge_abort_context();
+    if (forge) LOG("[abort] inside a Forge mod's file call: %s\n", forge);
+        kernel_log_guest_stack("[abort] the game", c);
+    char plug[400];
+    if (forge_stack_plugins(c->r[13], plug, sizeof plug)) LOG("[abort] Forge plugins' code on the stack:%s\n", plug);
+    (void)forge_log_open_files("[abort] a Forge plugin's open file");
     // The file system's results (module 2): 3005 a read past a file's end, 4000-4999 data found damaged. The game's own
     // RomFS code checks its reads against each file's size and gives up on a file cut short when it was copied: GU#232
     // closed so entering an area (2002-3005) with one of its archives some 10 MB short. Told as such, with the way out.
