@@ -19,6 +19,7 @@
 #include "cimgui.h"
 
 #include "forge.h"
+#include "diag.h"
 #include "hle.h"
 #include "kernel.h"
 #include "romfs.h"
@@ -225,6 +226,7 @@ static Mirror *mirror_new(void *h, int type, uint32_t g, int flags) {
     if (!guest) {
         static bool told;
         if (!told) told = true, LOG("[forge] could not allocate guest memory for an ImGui mirror\n");
+        diag_log_detail("[forge/imgui] mirror allocation failed: guest arena exhausted (type %s)\n", mtypes[type].name);
         return NULL;
     }
 
@@ -233,6 +235,7 @@ static Mirror *mirror_new(void *h, int type, uint32_t g, int flags) {
         if (!g) gmem_free(guest, mtype_gsize(type));
         static bool told;
         if (!told) told = true, LOG("[forge] could not allocate ImGui mirror metadata\n");
+        diag_log_detail("[forge/imgui] mirror allocation failed: host shadow allocation (type %s)\n", mtypes[type].name);
         return NULL;
     }
 
@@ -244,6 +247,7 @@ static Mirror *mirror_new(void *h, int type, uint32_t g, int flags) {
         free(shadow);
         static bool told;
         if (!told) told = true, LOG("[forge] too many ImGui objects for plugins\n");
+        diag_log_detail("[forge/imgui] mirror table full: limit %d, requested type %s\n", MAXM, mtypes[type].name);
         return NULL;
     }
 
@@ -384,6 +388,7 @@ static void *m_in(uint32_t g, int type) {
             if (!told_type[type]) {
                 told_type[type] = true;
                 LOG("[forge] plugin passed an ImGui object with the wrong type (%s); call skipped\n", mtypes[type].name);
+                diag_log_detail("[forge/imgui] rejected object: expected %s, mirror has type %u\n", mtypes[type].name, m->type);
             }
             return NULL;
         }
@@ -393,6 +398,8 @@ static void *m_in(uint32_t g, int type) {
                 if (!told_unmapped[type]) {
                     told_unmapped[type] = true;
                     LOG("[forge] plugin passed an unmapped %s object; call skipped\n", mtypes[type].name);
+            diag_log_detail("[forge/imgui] rejected new object: %s guest range is not mapped\n", mtypes[type].name);
+                    diag_log_detail("[forge/imgui] rejected object: %s guest range is no longer mapped\n", mtypes[type].name);
                 }
                 return NULL;
             }
@@ -403,6 +410,7 @@ static void *m_in(uint32_t g, int type) {
     if (!mtypes[type].f) {  // (an internal struct the plugin made itself: nothing to go by)
         static bool told[MTYPES];
         if (!told[type]) told[type] = true, LOG("[forge] plugin passed its own %s: not supported\n", mtypes[type].name);
+        diag_log_detail("[forge/imgui] rejected plugin-owned opaque object: %s\n", mtypes[type].name);
         return NULL;
     }
     if (!kernel_mapped(g, mtypes[type].gsize)) {
@@ -421,6 +429,7 @@ static void *m_in(uint32_t g, int type) {
         if (!told_alloc[type]) {
             told_alloc[type] = true;
             LOG("[forge] could not allocate host memory for ImGui %s; call skipped\n", mtypes[type].name);
+            diag_log_detail("[forge/imgui] host allocation failed for %s (%u bytes)\n", mtypes[type].name, mtypes[type].hsize);
         }
         return NULL;
     }
@@ -462,6 +471,7 @@ static uint32_t cb_call(uint32_t fn, uint32_t a0, uint32_t a1) {
     if (!c || !fn || !kernel_mapped(fn & ~1u, 2)) {
         static bool told;
         if (fn && !told) told = true, LOG("[forge] skipped an unmapped ImGui guest callback\n");
+        if (fn) diag_log_detail("[forge/imgui] skipped invalid guest callback (mapped=%d)\n", kernel_mapped(fn & ~1u, 2));
         return 0;
     }
     hot_pull();
