@@ -398,7 +398,6 @@ static void *m_in(uint32_t g, int type) {
                 if (!told_unmapped[type]) {
                     told_unmapped[type] = true;
                     LOG("[forge] plugin passed an unmapped %s object; call skipped\n", mtypes[type].name);
-            diag_log_detail("[forge/imgui] rejected new object: %s guest range is not mapped\n", mtypes[type].name);
                     diag_log_detail("[forge/imgui] rejected object: %s guest range is no longer mapped\n", mtypes[type].name);
                 }
                 return NULL;
@@ -418,6 +417,7 @@ static void *m_in(uint32_t g, int type) {
         if (!told_unmapped[type]) {
             told_unmapped[type] = true;
             LOG("[forge] plugin passed an unmapped %s object; call skipped\n", mtypes[type].name);
+            diag_log_detail("[forge/imgui] rejected new object: %s guest range is not mapped\n", mtypes[type].name);
         }
         return NULL;
     }
