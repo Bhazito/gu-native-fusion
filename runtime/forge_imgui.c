@@ -83,7 +83,8 @@ static struct { uint32_t addr, size; } g_free[256];
 static int g_nfree;
 
 static uint32_t gmem_alloc(uint32_t size) {
-    size = (size + 15) & ~15u;
+    if (!size || size > UINT32_MAX - 15u) return 0;
+    size = (size + 15u) & ~15u;
     for (int i = 0; i < g_nfree; i++)
         if (g_free[i].size == size) {
             uint32_t a = g_free[i].addr;
@@ -95,7 +96,8 @@ static uint32_t gmem_alloc(uint32_t size) {
 }
 
 static void gmem_free(uint32_t addr, uint32_t size) {
-    if (g_nfree < 256) g_free[g_nfree].addr = addr, g_free[g_nfree++].size = (size + 15) & ~15u;
+    if (!addr || !size || size > UINT32_MAX - 15u) return;
+    if (g_nfree < 256) g_free[g_nfree].addr = addr, g_free[g_nfree++].size = (size + 15u) & ~15u;
 }
 
 // Host strings the plugin reads, copied into guest memory (by their host address; again if the text changed)
@@ -107,19 +109,37 @@ static uint32_t ig_str_out(const char *s) {
     if (!s) return 0;
     if (in_guest(s)) return h2g_quiet(s);
     size_t n = strlen(s) + 1;
+    if (n > (size_t)UINT32_MAX - 15u) return 0;
+
     int i = 0;
     while (i < nstrs && strs[i].host != s) i++;
-    if (i < nstrs && !strcmp(gstr(strs[i].guest), s)) return strs[i].guest;
+    if (i < nstrs && strs[i].guest && strs[i].cap &&
+        !strcmp((const char *)G2H(strs[i].guest), s))
+        return strs[i].guest;
+
     if (i == nstrs) {
-        if (nstrs == NSTR) i = (int)((uintptr_t)s >> 4) % NSTR;  // (full: reuse a slot)
-        else nstrs++;
+        if (nstrs == NSTR) {
+            i = (int)((uintptr_t)s >> 4) % NSTR;  // (full: reuse a slot)
+            if (strs[i].guest) gmem_free(strs[i].guest, strs[i].cap);
+        } else {
+            nstrs++;
+        }
         strs[i].host = s, strs[i].guest = 0, strs[i].cap = 0;
     }
-    if (n > strs[i].cap) {
+
+    uint32_t need = (uint32_t)((n + 15u) & ~(size_t)15u);
+    if (need > strs[i].cap) {
+        uint32_t guest = gmem_alloc(need);
+        if (!guest) {
+            static bool told;
+            if (!told) told = true, LOG("[forge] could not allocate guest memory for an ImGui string; text omitted\n");
+            return 0;
+        }
         if (strs[i].guest) gmem_free(strs[i].guest, strs[i].cap);
-        strs[i].cap = (uint32_t)((n + 15) & ~15u);
-        strs[i].guest = gmem_alloc(strs[i].cap);
+        strs[i].guest = guest;
+        strs[i].cap = need;
     }
+    if (!strs[i].guest) return 0;
     memcpy(G2H(strs[i].guest), s, n);
     return strs[i].guest;
 }
