@@ -10,6 +10,7 @@
 #include "../hle.h"
 #include "../ipc.h"
 #include "../config.h"
+#include "../diag.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
 // Ryujinx's AudioRenderer (VoiceState / DataSourceHelper / StateUpdater, copies in notes/ryujinx_audio).
@@ -1271,6 +1272,7 @@ static void *renderer_tick(void *arg) {
     uint32_t N = r->sample_count > 4096 ? 4096 : r->sample_count;
     int frame_bytes = (int)(N * 2 * sizeof(float));
     uint64_t next = 0;
+    uint64_t detail_window = 0, detail_frames = 0, detail_slow = 0, detail_empty = 0, detail_skipped = 0;
     int target = 4 * frame_bytes;  // queued audio to keep ahead of the device: >= 2 device periods
     int dev_bytes = 0;
     if (r->stream) {
@@ -1354,7 +1356,11 @@ static void *renderer_tick(void *arg) {
                 snap.catch_ups, snap.skips, aux, snap.in_use_min == UINT32_MAX ? 0 : snap.in_use_min, snap.in_use_max,
                 open, snap.playing_max, snap.started, snap.skipped, snap.silent, snap.cut);
         }
-        if (r->stream) { apply_gain(r->stream); SDL_PutAudioStreamData(r->stream, out, frame_bytes); }
+        if (r->stream) {
+            apply_gain(r->stream);
+            if (!SDL_PutAudioStreamData(r->stream, out, frame_bytes))
+                diag_log_detail("[audio] SDL rejected an audio output buffer: %s\n", SDL_GetError());
+        }
         if (r->wav && r->state == 0) {
             fwrite(out, 1, frame_bytes, r->wav);
             r->wav_bytes += frame_bytes;
