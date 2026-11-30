@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "vk.h"
+#include "../../diag.h"
 #include "../astc.h"
 #include <unistd.h>
 #ifdef _WIN32
@@ -546,11 +547,16 @@ static void create_image(NvnTexture *t, TexBackend *b) {
                                                                                  : 1;
             static int nlog;
             if (nlog++ < 4) LOG("[vk] BC format %d not supported by the GPU: decoded on the CPU\n", mf.vf);
+            if (nlog <= 20)
+                diag_log_detail("[tex] BC CPU fallback: NVN format %#x, %ux%u, %u levels, mip skip %u\n",
+                                t->format, tw, th, levels, b->mip_skip);
         } else if (astc && fi && fi->bpb == 16) {  // decoded on the CPU into an RGBA8 image of the same colour space
             b->astc_bw = fi->bw;
             b->astc_bh = fi->bh;
             b->astc_srgb = t->format >= 0x87;
             vf = b->astc_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+            diag_log_detail("[tex] ASTC CPU fallback: NVN format %#x, %ux%u, block %ux%u, %s\n",
+                            t->format, tw, th, b->astc_bw, b->astc_bh, b->astc_srgb ? "sRGB" : "UNORM");
         } else {
             static int nlog;
             if (nlog++ < 20) LOG("[vk] format %d (nvn %#x) not supported: RGBA8 instead\n", vf, t->format);
@@ -854,9 +860,14 @@ static void rec_finish(const UpRec *r) {
 static void run_job(const UpJob *j) {
     if (j->rec) j->rec->h[j->band] = hash_full(j->src, j->len);
     if (!j->dst) return;
+    bool detail = diag_detailed_log_enabled() && (j->conv == CV_BCN || j->conv == CV_ASTC);
+    uint64_t detail_t0 = detail ? plat_now_ns() : 0;
     uint64_t row = (uint64_t)j->wb * j->bpb, n = (uint64_t)j->wb * j->hb * j->d;
     uint8_t *lin = j->conv == CV_NONE ? j->dst : malloc(row * j->hb * j->d + 1);
-    if (!lin) return;  // (out of memory: the level keeps what it had)
+    if (!lin) {
+        diag_log_detail("[tex] CPU decode skipped: temporary allocation failed (%ux%u, %llu source bytes)\n",
+                        j->w, j->h, (unsigned long long)j->len);
+        return;  // (out of memory: the level keeps what it had)
     if (j->stride) for (uint32_t y = 0; y < j->hb; y++) memcpy(lin + y * row, j->src + (uint64_t)y * j->stride, row);
     else tegra_deswizzle(j->src, lin, j->wb, j->hb, j->d, j->bpb, j->bh, j->bd);
     if (j->conv == CV_RGB8) {
@@ -868,6 +879,13 @@ static void run_job(const UpJob *j) {
         astc_decode_ldr(lin, j->w, j->h, j->abw, j->abh, j->srgb, j->dst);
     }
     if (lin != j->dst) free(lin);
+    if (detail) {
+        uint64_t elapsed = plat_now_ns() - detail_t0;
+        if (elapsed >= 2000000ull)
+            diag_log_detail("[tex] CPU %s decode %ux%u: %.2f ms, %llu source bytes\n",
+                            j->conv == CV_BCN ? "BCn" : "ASTC", j->w, j->h, elapsed / 1e6,
+                            (unsigned long long)j->len);
+    }
 }
 
 // ---- the upload workers
@@ -946,7 +964,12 @@ static void up_push(const UpJob *j) {
     if (U.n == U.cap) {
         int cap = U.cap ? U.cap * 2 : 256;
         UpJob *q = realloc(U.q, (size_t)cap * sizeof *q);
-        if (!q) { pthread_mutex_unlock(&U.mu); run_job(j); return; }
+        if (!q) {
+            pthread_mutex_unlock(&U.mu);
+            diag_log_detail("[tex] upload job queue allocation failed; this band is processed inline\n");
+            run_job(j);
+            return;
+        }
         U.q = q, U.cap = cap;
     }
     U.q[U.n++] = *j;
