@@ -5,6 +5,7 @@
 // SDK's own calls alike.
 #include <stdlib.h>
 
+#include "../forge.h"
 #include "../hle.h"
 #include "../kernel.h"
 #include "../platform.h"
@@ -30,7 +31,7 @@ HLE_SDK("_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExc
     if (STK(2)) LOG("[abort] message: %s\n", guest_str(STK(2), fmt, sizeof fmt));
     const char *forge = forge_abort_context();
     if (forge) LOG("[abort] inside a Forge mod's file call: %s\n", forge);
-        kernel_log_guest_stack("[abort] the game", c);
+    kernel_log_guest_stack("[abort] the game", c);
     char plug[400];
     if (forge_stack_plugins(c->r[13], plug, sizeof plug)) LOG("[abort] Forge plugins' code on the stack:%s\n", plug);
     (void)forge_log_open_files("[abort] a Forge plugin's open file");
