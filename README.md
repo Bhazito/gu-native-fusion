@@ -128,7 +128,11 @@ See [the GLSL shader guide](docs/USER_GLSL_SHADERS.md), [the sample saturation s
 
 ## Forge plugin support
 
-The current integration includes a **baseline of Forge 2.0.0 graphics/plugin support**, including NVN lifecycle callbacks, swap-chain texture access/registration and additional ImDrawList polygon wrappers.
+The current integration includes a **baseline of Forge 2.0.0 graphics/plugin support**, including NVN lifecycle callbacks, swap-chain texture access/registration and additional ImDrawList polygon wrappers. It also implements the Forge filesystem file API through the game's own SDK:
+
+- `forge_fs_openFile`, `forge_fs_getFileSize`, `forge_fs_readFile` and `forge_fs_closeFile`.
+- File access uses the game's mounted filesystems, including the app/romfs view and save-data mount while it is mounted.
+- The runtime tracks files opened through this API for crash diagnostics. Abort logs can include the active Forge file call, plugin call sites found on the guest stack, and the paths/owners of tracked open files. A read that extends past the reported file size is reported before the SDK call.
 
 This should not be read as a guarantee that every Forge 2.0.0 plugin or every API is compatible. Plugin behaviour depends on the APIs a plugin uses and the runtime environment. Use plugins from sources you trust; native plugins can affect stability and may execute code with the app's permissions.
 
@@ -193,6 +197,12 @@ Open **Settings → System → Your game → Detailed log** and enable it before
 - Shader import completion and refresh requests.
 - HUD-mask capture and upload state.
 - Vulkan presentation path, image target and relevant format/resolution changes.
+- Vulkan interval statistics approximately every 2 seconds, including draw/dispatch activity, vertex-cache copies, texture uploads, execution time and GPU wait time.
+- Slow-frame records for the update, render/present and input threads, with each thread's own CPU time, waits and other process activity.
+- Forge plugin execution, aggregated in approximately 10-second windows with call count, inclusive wall time, host-thread CPU time, average CPU time and maximum wall time per plugin.
+- A Vulkan image-format capability probe for diagnostics. Detailed Log runs this in **probe-only mode**; it does not change the renderer's selected texture format or image-creation path.
+
+Plugin wall time is inclusive: nested plugin executions can overlap, so wall-time totals across plugins must not be added together as if they were exclusive CPU time. These records are intended to help identify where time is spent; they do not themselves optimize GPU rendering or texture uploads.
 
 The detailed traces are intended to record useful operations and state changes rather than repeatedly printing an unchanged status every frame. Important normal error messages remain available when Detailed Log is off.
 
