@@ -1374,7 +1374,7 @@ static void *renderer_tick(void *arg) {
             static unsigned int detail_output_failures;
             apply_gain(r->stream);
             if (!SDL_PutAudioStreamData(r->stream, out, frame_bytes)) {
-                if (detail_output_failures++ < 5)
+                if (diag_detailed_log_enabled() && detail_output_failures++ < 5)
                     diag_log_detail("[audio] SDL rejected an audio output buffer (first five failures only): %s\n", SDL_GetError());
             } else {
                 detail_output_failures = 0;
