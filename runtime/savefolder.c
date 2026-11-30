@@ -97,9 +97,9 @@ static bool write_file(const char *path, const char *text) {
     }
     if (!ok) {
         remove(tmp);
-        diag_log_detail("[save] save copy failed during write, size verification, or atomic replace\n");
+        diag_log_detail("[save] metadata file write or atomic replace failed\n");
     } else {
-        diag_log_detail("[save] save file copied and verified: %lld bytes\n", (long long)a.st_size);
+        diag_log_detail("[save] save-folder metadata file committed: %zu bytes\n", strlen(text));
     }
     return ok;
 }
