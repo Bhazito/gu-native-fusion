@@ -240,6 +240,14 @@ static void clocks(Clocks *k, bool full) {
 static bool sys_times(SysTimes *s) { (void)s; return false; }
 #endif
 
+// The current host thread's CPU time. Unlike wall time this excludes time spent descheduled or blocked.
+uint64_t hitch_thread_cpu_ns(void) {
+    if (!cpu_known()) return 0;
+    Clocks k = {0};
+    clocks(&k, false);
+    return cpu_ns(k.tcpu);
+}
+
 // The system's samples: the last 8, 100 ms apart (taken by the render thread's frames)
 static SysTimes g_sys[8];
 static int g_sys_i;
