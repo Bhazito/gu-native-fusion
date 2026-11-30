@@ -27,6 +27,7 @@
 #include <SDL3/SDL.h>
 
 #include "config.h"
+#include "diag.h"
 #include "forge.h"
 #include "hle.h"
 #include "hle/input.h"
@@ -1212,6 +1213,8 @@ static void plugin_initializers(Cpu *c, Module *m) {
 // forge_onInit. A plugin with no forge_onLoad gets neither call but stays: it still gets its update and ImGui calls.
 static void app_run(Cpu *c) {
     uint32_t args[4];
+    diag_log_detail("[forge] plugin initialization pass started: %d loaded plugin(s), Forge API %d.%d.%d\n",
+                    nplugins, FORGE_MAJOR, FORGE_MINOR, FORGE_PATCH);
     memcpy(args, c->r, sizeof args);
     flog(0, "Resolving Singletons...");
     singletons_resolve(c, true);
@@ -1247,6 +1250,10 @@ static void app_run(Cpu *c) {
             gcall(c, p->on_init, 0, 0, 0, 0);
         }
     }
+    int active_plugins = 0;
+    for (int i = 0; i < nplugins; i++) active_plugins += plugins[i].active;
+    diag_log_detail("[forge] plugin initialization complete: %d/%d active, %d disabled by version or initialization checks\n",
+                    active_plugins, nplugins, nplugins - active_plugins);
     __atomic_store_n(&plugins_started, true, __ATOMIC_RELEASE);
     memcpy(c->r, args, sizeof args);
     fnhook_call_original(c, text_addr(OFF_APP_RUN));
@@ -1529,6 +1536,12 @@ void forge_init(void) {
         kernel_map_region(m->base + m->data_off, m->size - m->data_off, 4, 3);
         flog(0, "Found plugin file: app:/nativeNX/plugins/%s", name);
         LOG("[forge] plugin %s (%s)\n", name, found[i]);
+        diag_log_detail("[forge] plugin loaded: %s, image %u bytes, memory region %s, callbacks onLoad=%d onInit=%d onUpdate=%d ImGui=%d/%d/%d NVN=%d/%d/%d\n",
+                        name, (unsigned)len, high ? "extended" : "primary",
+                        p->on_load != 0, p->on_init != 0, p->on_update != 0,
+                        p->on_imgui[FORGE_IMGUI_INIT] != 0, p->on_imgui[FORGE_IMGUI_RENDER] != 0,
+                        p->on_imgui[FORGE_IMGUI_FREE_RENDER] != 0, p->on_nvn_init != 0, p->on_nvn_ready != 0,
+                        p->on_nvn_render != 0);
         if (high) {
             LOG("[forge] %s allocated from extended plugin region at %08x\n", name, m->base);
             at2 = (at2 + m->size + 0xFFFF) & ~0xFFFFu;
