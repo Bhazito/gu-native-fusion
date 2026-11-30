@@ -22,6 +22,7 @@
 #include "overlay.h"
 #include "platform.h"
 #include "rt.h"
+#include "diag.h"
 #include "savefolder.h"
 
 #define CHOSEN_FILE  "save_folder.txt"
@@ -94,7 +95,12 @@ static bool write_file(const char *path, const char *text) {
         ok = rename(tmp, path) == 0;
 #endif
     }
-    if (!ok) remove(tmp);
+    if (!ok) {
+        remove(tmp);
+        diag_log_detail("[save] save copy failed during write, size verification, or atomic replace\n");
+    } else {
+        diag_log_detail("[save] save file copied and verified: %lld bytes\n", (long long)a.st_size);
+    }
     return ok;
 }
 
@@ -300,9 +306,12 @@ const char *savefolder_apply_pending(void) {
     if (!why[0]) {
         remove(STATE_FILE);
         remove(MISSED_FILE);
+        diag_log_detail("[save] save-folder selection applied: custom folder=%d, keep destination contents=%d\n",
+                        folder_utf8[0] != 0, keep_folder);
         return NULL;
     }
     LOG("[save folder] not changed: %s\n", why);
+    diag_log_detail("[save] save-folder change failed; previous selection retained (path/reason details omitted)\n");
     return why;
 }
 
@@ -366,6 +375,7 @@ void savefolder_init(void) {
     native_path(g_chosen_utf8, g_chosen, sizeof g_chosen);
     device();
     LOG("[save folder] %s%s\n", g_chosen_utf8, is_dir(g_chosen) ? "" : " (not there now)");
+    diag_log_detail("[save] custom save folder loaded: directory currently %s\n", is_dir(g_chosen) ? "available" : "missing");
     mark();
     atexit(unmark);
 }
@@ -381,6 +391,7 @@ bool savefolder_root(const char *sub, char *out, size_t size) {
                 return false;
             }
             LOG("[save folder] %s can't be reached: the game's own folder is used until the game closes\n", g_chosen_utf8);
+            diag_log_detail("[save] selected save folder became unavailable; using the game's internal save folder for this session\n");
             SDL_SetAtomicInt(&g_own, 2);
         }
         missed = true;
@@ -394,6 +405,7 @@ void savefolder_missed(void) {
     snprintf(text, sizeof text, "time=%lld\n", (long long)time(NULL));
     write_file(MISSED_FILE, text);
     LOG("[save folder] the save went to the game's own folder\n");
+    diag_log_detail("[save] custom save folder unavailable; save redirected to the internal game folder\n");
     if (!g_missed_told && SDL_GetAtomicInt(&g_own) != 2) {  // (2: savefolder_tick tells it)
         g_missed_told = true;
         overlay_notice(es() ? "Carpeta de partidas" : "Save folder",
