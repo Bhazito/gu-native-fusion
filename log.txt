@@ -1,0 +1,588 @@
+MHGU Recomp 1.0.1.4
+[app] 0:00:00: thermal status 0
+[diag] the app's Java side, 2026-11-30 07:08:19:
+[diag] app: 1.0.1.4 (19), com.abc.mhgu.recomp; signed with ANOTHER key (5473c0ac8cfb3d00...): not an official build; installed by com.google.android.packageinstaller (started from com.google.android.packageinstaller); first installed 2026-11-27 09:01:52, updated 2026-11-27 14:06:01; versions seen: 1.0.1.3 (18) since 2026-11-27; 1.0.1.4 (19) since 2026-11-27; process up 0 s; debuggable
+[diag] device: Xiaomi 2511FPC34G (klee, klee_global), brand POCO, board klee, hardware mt6899, chip Mediatek MT6899; Android 16 (API 36), security patch 2026-10-01, build BP2A.250605.031.A3 (user); kernel 6.6.102-android15-8-gb01b41c2647c-ab15574720-4k; ABIs arm64-v8a
+[diag] cpu: 8 cores: 4 x 2200 MHz, 3 x 3200 MHz, 1 x 3400 MHz; parts 0xd87; features fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svepmull svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 dgh bti ecv afp wfxt
+[diag] memory: 11325 MB, available 3148 MB, low at 216 MB; swap 12287 MB (7655 free); app heap 256/512 MB; com.abc.mhgu.recomp uses 54 MB
+[diag] storage: the app's folder 140359 MB free of 489860 MB (external); internal 140360 MB free of 489860 MB; the game folder (shared storage) 140360 MB free of 489860 MB; 1 storage volume(s)
+[diag] screen: 2756x1268, 520 dpi (stable 520), 120.0 Hz now; modes 1268x2756@120 1268x2756@30 1268x2756@60 1268x2756@90; cutout, safe insets 156/0/0/0; HDR types 4; 390 dp narrowest, night mode on
+[diag] power: battery 84 %, 35.6 C, 4208 mV, not plugged in; power saving off, thermal status 0, headroom 0.27, sustained performance mode not available, battery optimization on, standby bucket 5, game mode standard
+[diag] network: Wi-Fi, internet checked, not metered, about 30/12 Mbps; IPv4 yes, IPv6 no, private DNS on, 1 DNS server(s), interface wlan*; Wi-Fi 2457 MHz, -48 dBm, 144 Mbps, standard 4
+[diag] gpu: dEQP 7e80301, Vulkan 1.3.0, level 1, OpenGL ES 3.2
+[diag] locale: language en, font scale 1.1
+[diag] exit: 2026-11-30 05:51:13, com.abc.mhgu.recomp: other, status 0, importance 400, memory 1025 MB (resident 1157 MB), "SwipeUpClean"
+[diag] exit: 2026-11-30 05:34:28, com.abc.mhgu.recomp: killed by a signal, status 11, importance 100, memory 1980 MB (resident 2087 MB)
+[diag] exit: 2026-11-30 05:31:36, com.abc.mhgu.recomp: CRASH (native), status 6, importance 100, memory 339 MB (resident 479 MB), "crash"
+[diag] exit: 2026-11-30 05:22:26, com.abc.mhgu.recomp: other, status 0, importance 400, memory 0 MB (resident 0 MB), "OneKeyClean"
+[diag] exit: 2026-11-30 04:40:21, com.abc.mhgu.recomp: other, status 0, importance 400, memory 2431 MB (resident 2225 MB), "SwipeUpClean"
+[diag] exit: 2026-11-29 16:54:00, com.abc.mhgu.recomp: other, status 0, importance 400, memory 2273 MB (resident 2061 MB), "SwipeUpClean"
+[app] 0:00:00: display mode 1268x2756 @ 120.00001 Hz (the FPS limit 0.0) (2026-11-30 07:08:19, before the log)
+[app] 0:00:00: display mode 1268x2756 @ 120.00001 Hz (the FPS limit 0.0) (2026-11-30 07:08:19, before the log)
+[app] 0:00:00: the network: Wi-Fi (internet checked) (2026-11-30 07:08:19, before the log)
+[device] Xiaomi 2511FPC34G, Android 16 (API 36), chip MT6899 (mt6899), 8 CPUs, 11325 MB, LSE atomics yes
+[device] system: security patch 2026-10-01; build POCO/klee_global/klee:16/BP2A.250605.031.A3/OS3.0.305.0.WPJIDXM:user/release-keys; ABIs arm64-v8a; board mt6899; vulkan HAL mali; EGL meow; updatable GPU driver com.mediatek.mt6899.gamedriver; first API level 36; kernel 6.6.102-android15-8-gb01b41c2647c-ab15574720-4k aarch64; page size 4 KB
+[device] cpus: cores 0 1 2 3 Cortex-A725 300-2200 MHz, cores 4 5 6 Cortex-A725 400-3200 MHz, cores 7 Cortex-A725 1000-3400 MHz
+[device] memory: 11325 MB, available 3026 MB, swap 12287 MB (7562 free); the app's folder: 140360 MB free of 489860 MB
+[ui] SDL 3.4.18; video android
+[diag] detailed logging enabled
+[config] mhgurecomp.ini: borderless 2756x1268, 3D 2756x1268 (shape 2.174, FOV x1.45, HUD 1.778 wide), 90 fps, vsync on, MSAA 1x, FXAA on, face buttons by position, controller on in the background
+[config] monster HP in Hub quests: x1.00 / 1.00 / 1.00 / 1.00 for 1-4 hunters, 0 quest(s) set apart
+[config] Village quests at the Hub counter: on (their HP x2.00 first)
+[settings] not the defaults (the file and the environment): Display.Resolution=2756x1268, Display.RenderResolution=2756x1268, Display.UpscaleFilter=Sharp, Display.FOV=1.45, Anti-aliasing.FXAA=On, Performance.FPS=90
+[settings] not the defaults (the file and the environment): Controls.LockOn=Off, Touch.ShowMinus=On, Touch.ShowZR=On, Touch.ShowR3=On, Touch.ShowAim=Off, Touch.ShowRangedSpecial=Off, Touch.ShowAmmo=Off
+[settings] not the defaults (the file and the environment): Touch.ShowItemArrows=Off, Touch.HoldToHide=Off, Touch.SlideBoth=On, Touch.Combo1=A+X, Touch.Combo2=Up, Touch.Combo3=Down, Touch.Combo4=Left, Touch.Combo5=Right
+[settings] not the defaults (the file and the environment): Touch.CameraSpeed=1.65, Touch.Opacity=0.4, Touch.Vibration=Off, Application.DetailedLog=On
+[settings] 25 of 213 settings not the defaults
+[settings] the environment's MHGU_ variables: MHGU_HOME=/storage/emulated/0/Android/data/com.abc.mhgu.recomp/files, MHGU_GAME_LIB=/data/data/com.abc.mhgu.recomp/files/game/libmhgugame.so
+[settings] the environment's MHGU_ variables: MHGU_DATA_DIR=/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE
+[gamelib] /data/data/com.abc.mhgu.recomp/files/game/libmhgugame.so (72695 + 28089 functions)
+loaded main  at 00200000 size 02147000 syms 780
+[mods] 23 mod(s) loading, in the order of /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/load_order.txt
+loaded sdk   at 02400000 size 00941000 syms 20490
+relocated main  (232 imports bound to host functions)
+relocated sdk   (0 imports bound to host functions)
+[forge] [DEBUG] Initializing Forge...
+[forge] [DEBUG] Version 2.0.0
+[mods] HD Textures v4: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD Textures v4/romfs
+[mods] MHGU崛起喝药v1.2: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MHGU崛起喝药v1.2/romfs
+[mods] Purple-lib: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Purple-lib/romfs
+[mods] 00_KatLib: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/00_KatLib/romfs
+[mods] BetterBox: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/BetterBox/romfs
+[mods] MapAssist: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MapAssist/romfs
+[mods] Backroll: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Backroll/romfs
+[mods] damage-numbers: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/damage-numbers/romfs
+[mods] key-quest-markers: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/key-quest-markers/romfs
+[mods] field-qol: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/field-qol/romfs
+[mods] world-sharpness-gauge: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/world-sharpness-gauge/romfs
+[mods] GU Rebalanced: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/GU Rebalanced/romfs
+[mods] HD UI v4: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD UI v4/romfs
+[mods] skin-loader: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/skin-loader/romfs
+[mods] skin-loader-skins: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/skin-loader-skins/romfs
+[mods] MHGU_Palico_No_Aggro_v0.1.0-Recomp: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MHGU_Palico_No_Aggro_v0.1.0-Recomp/romfs
+[mods] HUD+MINIMAP: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs
+[mods] progressive sharpen: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/progressive sharpen/romfs
+[mods] Striker Guard Point: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Striker Guard Point/romfs
+[mods] CanteenRise: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/CanteenRise/romfs
+[mods] Guard Slash Combo: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Guard Slash Combo/romfs
+[mods] PartPictogram-android: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/PartPictogram-android/romfs
+[mods] ShieldGuardCancel: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/ShieldGuardCancel/romfs
+loaded mhgu_rise_drink_test1.nro at 03200000 size 00105000 syms 6
+relocated mhgu_rise_drink_test1.nro (2 imports bound to host functions)
+[forge] plugin mhgu_rise_drink_test1.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MHGU崛起喝药v1.2/romfs/nativeNX/plugins/mhgu_rise_drink_test1.nro)
+loaded purple_lib.nro at 03310000 size 0004c000 syms 25
+relocated purple_lib.nro (9 imports bound to host functions)
+[forge] plugin purple_lib.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Purple-lib/romfs/nativeNX/plugins/purple_lib.nro)
+loaded katlib.nro at 03360000 size 00004000 syms 35
+relocated katlib.nro (3 imports bound to host functions)
+[forge] plugin katlib.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/00_KatLib/romfs/nativeNX/plugins/katlib.nro)
+loaded betterbox.nro at 03370000 size 00004000 syms 33
+relocated betterbox.nro (5 imports bound to host functions)
+[forge] plugin betterbox.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/BetterBox/romfs/nativeNX/plugins/betterbox.nro)
+loaded mapassist.nro at 03380000 size 00030000 syms 68
+relocated mapassist.nro (25 imports bound to host functions)
+[forge] plugin mapassist.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MapAssist/romfs/nativeNX/plugins/mapassist.nro)
+loaded mhgu_backroll.nro at 033b0000 size 00008000 syms 43
+relocated mhgu_backroll.nro (23 imports bound to host functions)
+[forge] plugin mhgu_backroll.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Backroll/romfs/nativeNX/plugins/mhgu_backroll.nro)
+loaded damage_numbers.nro at 033c0000 size 0012b000 syms 80
+relocated damage_numbers.nro (56 imports bound to host functions)
+[forge] plugin damage_numbers.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/damage-numbers/romfs/nativeNX/plugins/damage_numbers.nro)
+loaded key_quest_markers.nro at 034f0000 size 00010000 syms 50
+relocated key_quest_markers.nro (20 imports bound to host functions)
+[forge] plugin key_quest_markers.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/key-quest-markers/romfs/nativeNX/plugins/key_quest_markers.nro)
+loaded field_qol.nro at 03500000 size 0000a000 syms 31
+relocated field_qol.nro (13 imports bound to host functions)
+[forge] plugin field_qol.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/field-qol/romfs/nativeNX/plugins/field_qol.nro)
+loaded world_sharpness_gauge.nro at 03510000 size 00011000 syms 16
+relocated world_sharpness_gauge.nro (8 imports bound to host functions)
+[forge] plugin world_sharpness_gauge.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/world-sharpness-gauge/romfs/nativeNX/plugins/world_sharpness_gauge.nro)
+loaded skin_loader.nro at 03530000 size 000f4000 syms 59
+relocated skin_loader.nro (27 imports bound to host functions)
+[forge] plugin skin_loader.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/skin-loader/romfs/nativeNX/plugins/skin_loader.nro)
+loaded palico_no_aggro.nro at 03630000 size 00006000 syms 12
+relocated palico_no_aggro.nro (5 imports bound to host functions)
+[forge] plugin palico_no_aggro.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MHGU_Palico_No_Aggro_v0.1.0-Recomp/romfs/nativeNX/plugins/palico_no_aggro.nro)
+loaded progressive_sharpen.nro at 03640000 size 00007000 syms 12
+relocated progressive_sharpen.nro (5 imports bound to host functions)
+[forge] plugin progressive_sharpen.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/progressive sharpen/romfs/nativeNX/plugins/progressive_sharpen.nro)
+loaded guard_point.nro at 03650000 size 00004000 syms 7
+relocated guard_point.nro (3 imports bound to host functions)
+[forge] plugin guard_point.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Striker Guard Point/romfs/nativeNX/plugins/guard_point.nro)
+loaded canteenrise.nro at 03660000 size 00011000 syms 59
+relocated canteenrise.nro (18 imports bound to host functions)
+[forge] plugin canteenrise.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/CanteenRise/romfs/nativeNX/plugins/canteenrise.nro)
+loaded part_pictogram.nro at 03680000 size 0003a000 syms 51
+relocated part_pictogram.nro (56 imports bound to host functions)
+[forge] plugin part_pictogram.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/PartPictogram-android/romfs/nativeNX/plugins/part_pictogram.nro)
+loaded shield_guard_cancel.nro at 036c0000 size 00004000 syms 12
+[forge] [WARN] shield_guard_cancel.nro: import forge_fs_openFile is not provided (calls return 0)
+[forge] [WARN] shield_guard_cancel.nro: import forge_fs_getFileSize is not provided (calls return 0)
+[forge] [WARN] shield_guard_cancel.nro: import forge_fs_readFile is not provided (calls return 0)
+[forge] [WARN] shield_guard_cancel.nro: import forge_fs_closeFile is not provided (calls return 0)
+relocated shield_guard_cancel.nro (7 imports bound to host functions)
+[forge] plugin shield_guard_cancel.nro (/storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/ShieldGuardCancel/romfs/nativeNX/plugins/shield_guard_cancel.nro)
+[forge] plugins loaded: 17; primary region 4928/12288 KB used (7360 KB free); extended region 0/131072 KB used (131072 KB free)
+[hle] heap used: 0 KB of 65536 KB
+[forge] [DEBUG] Failed to load config, using defaults
+[forge] titles in /system/fonts/NotoSerif-Bold.ttf
+[forge] ImGui 1.92.8 overlay: Insert opens the menu (font /system/fonts/RobotoStatic-Regular.ttf, 12 px)
+[effects] 3 effect draws hooked (bits 0x7); Effects On
+[limiter] MHGU_PERF_LIMITER: the frame limiter sleeps until its frame's time, less a margin
+[cheats] comer_rapido.txt: 6 cheat(s): Comer rapido siempre (beber x1.7, carne x1.8), Beber muy rapido (x2.5), Inf Hunter Art, Moving Consumables - Normal Speed and Cancel with B, Craft Equipment Without Materials - MHGU 1.4.0, Moving Consumables - Normal Walk Speed (1.0) - MHGU 1.4.0
+[cheats] Comer rapido siempre (beber x1.7, carne x1.8): off (turned off in the settings)
+[cheats] Beber muy rapido (x2.5): off (turned off in the settings)
+[cheats] Inf Hunter Art: off (turned off in the settings)
+[cheats] Moving Consumables - Normal Speed and Cancel with B: off (turned off in the settings)
+[cheats] Craft Equipment Without Materials - MHGU 1.4.0: off (turned off in the settings)
+[cheats] Moving Consumables - Normal Walk Speed (1.0) - MHGU 1.4.0: off (turned off in the settings)
+main thread: prio 44, stack 0x100000
+[app] 0:00:07: the window has the focus
+[app] 0:00:07: the window is 2756x1268 pixels
+[app] 0:00:07: display mode 1268x2756 @ 90.0 Hz (the FPS limit 90.0)
+init sdk (DT_INIT 2400024, 105 init_array entries)
+[input] device -1: "Virtual" 0000:0000, built in, virtual, sources keyboard+dpad (0x301), keyboard type 2, a gamepad's keys: none, axes 0: not read as a controller
+[input] device 2: "mtk-pmic-keys" 0001:0001, built in, sources keyboard (0x101), keyboard type 1, a gamepad's keys: none, axes 0: not read as a controller
+[input] device 3: "uinput-xiaomi" 0666:0888, built in, sources keyboard+gamepad (0x501), keyboard type 1, a gamepad's keys: none, axes 0: read as a controller
+[input] device 4: "mt6899-mt6368 Headset Jack" 0000:0000, built in, sources keyboard (0x80000101), keyboard type 1, a gamepad's keys: none, axes 0: not read as a controller
+[input] device 5: "Typec_analog Jack" 0000:0000, built in, sources none (0x80000000), keyboard type 0, a gamepad's keys: none, axes 0: not read as a controller
+[input] device 6: "NVTCapacitiveTouchScreen" 0000:0000, built in, sources keyboard+touchscreen (0x1103), keyboard type 1, a gamepad's keys: none, axes 8: not read as a controller
+[input] keyboard none, mouse none
+[touch] layout: touch_layout.txt, profile 1, the port's own
+[touch] controls shown (setting 0, controller 0, typing 0, editor 0, hidden by a long press 0)
+[sm] GetService lm
+[ipc] close session lm (handle 103)
+[sm] GetService apm
+[sm] GetService appletOE
+[am] IWindowController cmd 10 (unhandled, ok)
+[am] ISelfController cmd 13 (unhandled, ok)
+[am] ISelfController cmd 16 (unhandled, ok)
+[sm] GetService aoc:u
+[sm] GetService pctl
+[sm] GetService pctl:s
+[ipc] close session pctl:s (handle 10a)
+[sm] GetService pctl:a
+[ipc] close session pctl:a (handle 10a)
+[sm] GetService pctl:r
+[ipc] close session pctl:r (handle 10a)
+[pctl] IParentalControlService cmd 1 (ok; logged once)
+[kernel] SetHeapSize 0xa0000000
+init main (DT_INIT 200024, 2334 init_array entries)
+[app] 0:00:07: the screen's refresh rate is now 90.0 Hz, 120.00001 Hz before (asked for 90.0 Hz)
+[sm] GetService time:u
+[time] IStaticService cmd 300 (ok; logged once)
+[time] IStaticService cmd 300 (ok; logged once)
+[sm] GetService fsp-srv
+[mods] HD Textures v4: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD Textures v4/romfs
+[mods] MHGU崛起喝药v1.2: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MHGU崛起喝药v1.2/romfs
+[mods] Purple-lib: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Purple-lib/romfs
+[mods] 00_KatLib: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/00_KatLib/romfs
+[mods] BetterBox: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/BetterBox/romfs
+[mods] MapAssist: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MapAssist/romfs
+[mods] Backroll: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Backroll/romfs
+[mods] damage-numbers: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/damage-numbers/romfs
+[mods] key-quest-markers: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/key-quest-markers/romfs
+[mods] field-qol: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/field-qol/romfs
+[mods] world-sharpness-gauge: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/world-sharpness-gauge/romfs
+[mods] GU Rebalanced: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/GU Rebalanced/romfs
+[mods] HD UI v4: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD UI v4/romfs
+[mods] skin-loader: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/skin-loader/romfs
+[mods] skin-loader-skins: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/skin-loader-skins/romfs
+[mods] MHGU_Palico_No_Aggro_v0.1.0-Recomp: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MHGU_Palico_No_Aggro_v0.1.0-Recomp/romfs
+[mods] HUD+MINIMAP: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs
+[mods] progressive sharpen: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/progressive sharpen/romfs
+[mods] Striker Guard Point: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Striker Guard Point/romfs
+[mods] CanteenRise: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/CanteenRise/romfs
+[mods] Guard Slash Combo: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Guard Slash Combo/romfs
+[mods] PartPictogram-android: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/PartPictogram-android/romfs
+[mods] ShieldGuardCancel: romfs /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/ShieldGuardCancel/romfs
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD Textures v4/romfs: 5308 files (671.9 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MHGU崛起喝药v1.2/romfs: 1 files (0.4 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Purple-lib/romfs: 1 files (0.1 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/00_KatLib/romfs: 1 files (0.0 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/BetterBox/romfs: 1 files (0.0 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MapAssist/romfs: 1 files (0.1 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Backroll/romfs: 1 files (0.0 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/damage-numbers/romfs: 4 files (0.8 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/key-quest-markers/romfs: 1 files (0.1 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/field-qol/romfs: 1 files (0.0 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/world-sharpness-gauge/romfs: 1 files (0.1 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/GU Rebalanced/romfs: 30 files (206.8 MB)
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD UI v4/romfs/nativeNX/eng/arc/title_eng.arc changes eng\GUI\99_texture\HD_title00_BM_NOMIP, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD UI v4/romfs/nativeNX/eng/arc/title_eng.arc changes eng\GUI\99_texture\HD_title01_BM_NOMIP, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD UI v4/romfs/nativeNX/eng/arc/title_eng.arc changes eng\GUI\99_texture\HD_attention_ID, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HD UI v4/romfs: 211 files (48.8 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/skin-loader/romfs: 12 files (0.5 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/skin-loader-skins/romfs: 36 files (31.8 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/MHGU_Palico_No_Aggro_v0.1.0-Recomp/romfs: 1 files (0.0 MB)
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs/nativeNX/eng/arc/quest_eng.arc changes eng\GUI\99_texture\HD_hud00_BM_NOMIP, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs/nativeNX/eng/arc/quest_eng.arc changes eng\GUI\99_texture\HD_hud01_BM_NOMIP, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs/nativeNX/eng/arc/quest_eng.arc changes eng\GUI\02_common\font\button_festa_00_ID, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs/nativeNX/eng/arc/resident_eng.arc changes eng\GUI\99_texture\HD_lobby00_BM_NOMIP, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs/nativeNX/eng/arc/resident_eng.arc changes eng\GUI\99_texture\HD_window_BM_MQ_NOMIP, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs/nativeNX/eng/arc/resident_eng.arc changes eng\GUI\99_texture\HD_cmn_icon_GSM_NOMIP, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[mods] /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs/nativeNX/eng/arc/resident_eng.arc changes eng\GUI\99_texture\HD_custom_pnl2_BM_NOMIP, which an earlier mod changed too: this one is used. The order the mods load in (alphabetical) can be set in mods/load_order.txt
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/HUD+MINIMAP/romfs: 29 files (9.6 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/progressive sharpen/romfs: 1 files (0.0 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Striker Guard Point/romfs: 5 files (10.1 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/CanteenRise/romfs: 1 files (0.0 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/Guard Slash Combo/romfs: 1 files (0.0 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/PartPictogram-android/romfs: 1 files (0.2 MB)
+[romfs] mod /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/mods/ShieldGuardCancel/romfs: 2 files (0.0 MB)
+[romfs] 35602 files, 2332 folders, image 12.6 GB (its folder listed in 2146 ms by 8 threads, as the game started)
+[romfs] the game's own files: 12.31 GB, 1.39 of them its movies
+[romfs] the game's own files against version 1.4.0's sizes: 29956 known, 0 cut short (0 of them empty), 34 ms
+[sm] GetService set
+[ipc] close session set (handle 10d)
+[kernel] CreateThread entry=24a1f3c arg=15c000b0 stack=e95f1ff0 prio=44 core=-2 -> 10d
+[am] ISelfController cmd 1 (unhandled, ok)
+[am] ISelfController cmd 11 (unhandled, ok)
+[am] ISelfController cmd 12 (unhandled, ok)
+[am] ISelfController cmd 14 (unhandled, ok)
+[am] ISelfController cmd 13 (unhandled, ok)
+[am] ISelfController cmd 16 (unhandled, ok)
+[time] ITimeZoneService cmd 4 (ok; logged once)
+[kernel] CreateThread entry=24a1f3c arg=8060f40 stack=d5e82ff0 prio=47 core=-2 -> 10e
+[kernel] CreateThread entry=24a1f3c arg=15d930a8 stack=ea297ff0 prio=40 core=-2 -> 10f
+[kernel] CreateThread entry=24a1f3c arg=15d94300 stack=d03bdff0 prio=39 core=-2 -> 110
+[vk] the screen's HDR10: yes (1000 nits)
+[vk] HDR output off, the screen says HDR10: VK_EXT_swapchain_colorspace asked for, to see whether the surface offers HDR10
+[vk] gpu 0: Mali-G720 MC8 (api 1.3.278)
+[vk] using Mali-G720 MC8, driver 0xc401000
+[vk] device: Mali-G720 MC8, vendor 0x13b5 (ARM), device 0xc8700010, integrated, api 1.3.278, driver 0xc401000 (49.1.0)
+[vk] driver: id 9, "Mali-G720 MC8", "v1.r49p1-03bet0.4fc328bba6e40f10f4bc96d62f5ee40a", conformance 1.3.8.0
+[vk] pipeline cache UUID 6f91f04c599bb1941384cf63b179f146; memory heaps: 0: 11271 MB device local, 1: 100 MB device local; types (heap, DL device local, HV host visible, HC coherent, CA cached, LA lazy): 0:0 DL HV HC 1:0 DL HV CA 2:0 DL LA 3:1 DL
+[vk] core features this GPU lacks: fillModeNonSolid textureCompressionBC shaderFloat64 vertexPipelineStoresAndAtomics shaderClipDistance shaderCullDistance depthBounds
+[vk] device extensions (150): KHR_incremental_present EXT_hdr_metadata KHR_shared_presentable_image GOOGLE_display_timing EXT_image_compression_control EXT_image_compression_control_swapchain EXT_swapchain_maintenance1
+[vk]    KHR_swapchain_mutable_format KHR_16bit_storage KHR_8bit_storage KHR_acceleration_structure KHR_bind_memory2 KHR_buffer_device_address KHR_create_renderpass2 KHR_copy_commands2 KHR_dedicated_allocation
+[vk]    KHR_deferred_host_operations KHR_depth_stencil_resolve KHR_descriptor_update_template KHR_device_group KHR_draw_indirect_count KHR_driver_properties KHR_dynamic_rendering EXT_dynamic_rendering_unused_attachments
+[vk]    EXT_extended_dynamic_state EXT_extended_dynamic_state2 EXT_extended_dynamic_state3 EXT_vertex_input_dynamic_state KHR_external_fence KHR_external_fence_fd KHR_external_memory KHR_external_memory_fd KHR_external_semaphore
+[vk]    KHR_external_semaphore_fd KHR_format_feature_flags2 KHR_get_memory_requirements2 KHR_global_priority KHR_image_format_list KHR_imageless_framebuffer KHR_index_type_uint8 KHR_line_rasterization KHR_load_store_op_none
+[vk]    KHR_maintenance1 KHR_maintenance2 KHR_maintenance3 KHR_maintenance4 KHR_maintenance5 KHR_maintenance6 KHR_map_memory2 KHR_multiview KHR_ray_query KHR_ray_tracing_position_fetch KHR_relaxed_block_layout
+[vk]    KHR_sampler_mirror_clamp_to_edge KHR_sampler_ycbcr_conversion KHR_separate_depth_stencil_layouts KHR_shader_draw_parameters KHR_shader_float16_int8 KHR_shader_float_controls KHR_shader_float_controls2
+[vk]    KHR_shader_integer_dot_product KHR_shader_subgroup_rotate KHR_shader_non_semantic_info KHR_shader_subgroup_extended_types KHR_shader_quad_control KHR_spirv_1_4 GOOGLE_decorate_string GOOGLE_user_type
+[vk]    KHR_storage_buffer_storage_class KHR_timeline_semaphore KHR_uniform_buffer_standard_layout KHR_variable_pointers KHR_vulkan_memory_model KHR_zero_initialize_workgroup_memory EXT_astc_decode_mode EXT_depth_clamp_zero_one
+[vk]    EXT_device_address_binding_report EXT_device_fault EXT_calibrated_timestamps KHR_calibrated_timestamps EXT_debug_marker EXT_descriptor_indexing EXT_fragment_density_map EXT_fragment_density_map2 EXT_global_priority
+[vk]    EXT_global_priority_query EXT_host_query_reset EXT_image_robustness EXT_image_2d_view_of_3d EXT_image_sliced_view_of_3d EXT_index_type_uint8 EXT_inline_uniform_block EXT_line_rasterization EXT_load_store_op_none
+[vk]    EXT_pipeline_creation_cache_control EXT_pipeline_creation_feedback EXT_pipeline_robustness EXT_primitives_generated_query EXT_primitive_topology_list_restart EXT_private_data EXT_provoking_vertex EXT_queue_family_foreign
+[vk]    EXT_shader_image_atomic_int64 KHR_shader_atomic_int64 EXT_device_memory_report ARM_rasterization_order_attachment_access EXT_rasterization_order_attachment_access EXT_sampler_filter_minmax EXT_scalar_block_layout
+[vk]    EXT_separate_stencil_usage EXT_subgroup_size_control EXT_texture_compression_astc_hdr EXT_shader_subgroup_ballot EXT_shader_subgroup_vote EXT_texel_buffer_alignment EXT_transform_feedback KHR_vertex_attribute_divisor
+[vk]    KHR_shader_subgroup_uniform_control_flow EXT_conservative_rasterization EXT_external_memory_dma_buf EXT_image_drm_format_modifier EXT_custom_border_color EXT_border_color_swizzle
+[vk]    ANDROID_external_memory_android_hardware_buffer KHR_swapchain EXT_multisampled_render_to_single_sampled ARM_shader_core_builtins KHR_fragment_shading_rate KHR_shader_terminate_invocation
+[vk]    EXT_shader_demote_to_helper_invocation EXT_subpass_merge_feedback EXT_rgba10x6_formats EXT_4444_formats KHR_synchronization2 EXT_frame_boundary EXT_pipeline_protected_access EXT_shader_tile_image EXT_legacy_dithering
+[vk]    EXT_external_memory_acquire_unmodified EXT_tooling_info ARM_scheduling_controls ARM_shader_core_properties EXT_depth_clip_enable ARM_render_pass_striped ANDROID_external_format_resolve KHR_push_descriptor
+[vk]    KHR_cooperative_matrix KHR_shader_expect_assume KHR_shader_maximal_reconvergence KHR_dynamic_rendering_local_read
+[shader] translator switches: NMINMAX 1, IPA 1, VSTRIM 1
+[vk] present timing: on, at a whole fraction of the refresh rate (MHGU_PERF_PRESENT_TIME)
+[vk] features: divisor 0, custom border 1, BC 0, ASTC 1, exclusive full screen off 0
+[vk] limits: vertex streams 32, inputs 32; a stage: uniform buffers 500000, storage buffers 500000, textures 500000, samplers 500000, 500000 in all; images up to 16384, samplers 4294967295, allocations 16384
+[vk] the driver's pipeline cache: 7768 KB from the last run
+[perf] draws: getenv 1 drvtab 1 texscan 1 textime 1 pipememo 1 lazyidx 1 idxcopy 1 dynubo 1 (a pipeline layout's dynamic uniform buffers: up to 32)
+[perf] MHGU_PERF_RODEPTH=1
+[perf] MHGU_PERF_SHADOW_CLEAR=2
+[perf] MHGU_PERF_FXAA_COPYDRAW=1
+[vk] surface: current 2756x1268, transform 0x2 (supported 0x1ff), extent 1x1..4096x4096; window 2756x1268
+[vk] HDR output off: the surface offers HDR10 (the menu shows the HDR row)
+[vk] swapchain 2756x1268, 6 images (asked for 6, least 5), format 37, drawn turned 90 degrees for the panel
+[nvn] device initialized
+[nvn] window origin mode 1
+[nvn] depth mode 1
+[nvn] window with 3 textures
+[kernel] CreateThread entry=24a1f3c arg=163f0120 stack=dcae5ff0 prio=34 core=-2 -> 111
+[kernel] CreateThread entry=24a1f3c arg=15d7880c stack=e8946ff0 prio=44 core=-2 -> 112
+[kernel] CreateThread entry=24a1f3c arg=15d726d4 stack=dc091ff0 prio=44 core=-2 -> 115
+[kernel] CreateThread entry=24a1f3c arg=15d78154 stack=e5265ff0 prio=44 core=-2 -> 118
+[sm] GetService acc:u0
+[kernel] CreateThread entry=24a1f3c arg=174300a4 stack=e1b2fff0 prio=44 core=-2 -> 11a
+[offline] friends: none
+[kernel] CreateThread entry=24a1f3c arg=17ac207c stack=eb42eff0 prio=44 core=-2 -> 11b
+[kernel] CreateThread entry=24a1f3c arg=17ac21fc stack=e3a79ff0 prio=44 core=-2 -> 11c
+[kernel] CreateThread entry=24a1f3c arg=17b2ee4c stack=da659ff0 prio=44 core=-2 -> 11d
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 11e)
+[sm] GetService audren:u
+[audren] perf: splitter volumes copied when changed, ADPCM decoded a frame at a time, the tick's sleep coarse
+Low latency audio enabled
+[audren] renderer 48000 Hz, 240 samples/frame, 182 voices, 8 mixes, 140 mix buffers, 182 splitters, 70 effects, revision REV4
+[ipc] close session audren:u (handle 11e)
+[audren] device 48000 Hz, 960 frames/period; queue target 2160 samples
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 11e)
+[ipc] close session IAudioDevice (handle 11f)
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 11f)
+[ipc] close session IAudioDevice (handle 124)
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 11f)
+[ipc] close session IAudioDevice (handle 124)
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 11f)
+[ipc] close session IAudioDevice (handle 124)
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 11f)
+[ipc] close session IAudioDevice (handle 124)
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 11f)
+[ipc] close session IAudioDevice (handle 124)
+[audren] effect type 2 used: slot 0 mix 0 enabled 1
+[audren] effect type 1 used: slot 1 mix 0 enabled 1
+[audren] effect type 5 used: slot 2 mix 1 enabled 1
+[kernel] CreateThread entry=24a1f3c arg=19a12de0 stack=d8254ff0 prio=44 core=-2 -> 11f
+[offline] bcat: no delivery cache
+[kernel] CreateThread entry=24a1f3c arg=19b79194 stack=db56aff0 prio=44 core=-2 -> 124
+[net] sockets: local play network only
+[forge] [INFO] Loading plugins...
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/mhgu_rise_drink_test1.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/purple_lib.nro
+[interp] JIT on (AArch64): interpreted code runs as host code (MHGU_JIT=0: off)
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/katlib.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/betterbox.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/mapassist.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/mhgu_backroll.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/damage_numbers.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/key_quest_markers.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/field_qol.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/world_sharpness_gauge.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/skin_loader.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/palico_no_aggro.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/progressive_sharpen.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/guard_point.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/canteenrise.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/part_pictogram.nro
+[forge] [INFO] Loading plugin app:/nativeNX/plugins/shield_guard_cancel.nro
+[guest] MHGU_DRINK_TEST24: plugin_load 00000000 00000001 00000005
+[forge] [INFO] [purple-lib] r22 loaded: 13 hooks; API version 4
+[forge] [INFO] [KatLib] ready (v1): hooks pad ok, draw ok, anim ok, uploads ok/ok; mods register with katlib_register_pad_filter / katlib_register_hook
+[forge] [INFO] [BetterBox] ready: all item boxes use the 9-entry menu
+[forge] [INFO] [BetterBox] ready: hold d-pad Right at a base box for the Prowler screen
+[forge] [INFO] [KatLib] draw hook registered: prio 200 pre root-only (1 total)
+[forge] [INFO] [KatLib] upload hook registered: prio 50 pre (1 total)
+[forge] [INFO] [MapAssist] ready (own hooks: flag query, setting query, sprite draw ok; KatLib draw+upload callbacks registered)
+[forge] hook at main+16dd7c, inside the function at main+16dc6c (which runs in the interpreter now) -> 033c6100
+[forge] hook at main+9978c, inside the function at main+97ddc (which runs in the interpreter now) -> 033c6290
+[forge] [INFO] [damage-numbers] r42 loaded: 11 Forge hooks
+[forge] [INFO] Key Quest Markers r18 loaded
+[fs] mounted host directory /storage/emulated/0/Android/data/com.abc.mhgu.recomp/files/MHGURecomp/save/save_0
+[forge] [INFO] field-qol: no fieldqol.ini yet, the defaults
+[forge] [INFO] field-qol: one press gathers the whole spot
+[forge] [INFO] field-qol: pouch deliveries work anywhere
+[forge] [INFO] field-qol: Send all to the Item Box & Exit on the reward screen
+[forge] [INFO] World Sharpness Gauge r70 loaded (clips the sharpness gauge to the fill inside its tier)
+[forge] [INFO] [skin-loader] found alpha-skin (Alpha Skin, ID alpha-skin, model 2e41c8, female, parts 1f, to convert 1f)
+[forge] [INFO] [skin-loader] found changli (changli, ID changli, model 6810f1, female, parts 1f, to convert 1f)
+[forge] [INFO] [skin-loader] found dawg (dawg v1, ID dawg, model 0ca50a, female, parts 1f, to convert 1f)
+[forge] [INFO] [skin-loader] found hiyuki (hiyuki, ID hiyuki, model 5d31b9, female, parts 1f, to convert 1f)
+[forge] [INFO] [skin-loader] found labubu (Labubu, ID labubu, model 0fb74d, female, parts 1f, to convert 1f)
+[forge] [INFO] [skin-loader] found zani (zani, ID zani, model fb3460, female, parts 1f, to convert 1f)
+[forge] hook at main+153b60, inside the function at main+15339c (which runs in the interpreter now) -> 03534830
+[forge] [INFO] [skin-loader] r50 loaded: 6 skin(s)
+[forge] [INFO] [skin-loader] player sync on
+[forge] hook at main+b45770, inside the function at main+b4570c (which runs in the interpreter now) -> 035300b4
+[forge] hook at main+b518a0, inside the function at main+b51464 (which runs in the interpreter now) -> 03530080
+[forge] [INFO] [skin-loader] color settings ready
+[forge] [INFO] [nocataggro] v0.1.0 offline solo Hunter/Prowler: AI companions excluded, incidental damage unchanged
+[forge] [INFO] [psharp] loaded v0.1.1
+[forge] hook at main+2f0814, inside the function at main+2f0670 (which runs in the interpreter now) -> 03650114
+[forge] [ERROR] [GuardPoint] v3.6 installed 4/4 hooks (guard point 0.55 s, flash + sound, power-through, guard +1)
+[forge] [INFO] [CanteenRise] ready (main text 0x200000, 99 dishes in table)
+[forge] [INFO] [CanteenRise] hook open main+0x730e04 words E92D48F0 E1A04000 E59F01D8 E79F5000
+[forge] [INFO] [CanteenRise] hook open installed
+[forge] [INFO] [CanteenRise] hook X main+0x735e6c words E92D4FF0 E24DD014 E59F133C E58D0010
+[forge] [INFO] [CanteenRise] hook X installed
+[forge] [INFO] [KatLib] upload hook registered: prio 300 post (2 total)
+[forge] [INFO] [CanteenRise] KatLib upload callback registered: 1
+[forge] [INFO] [pictogram] lock-on: hunter 004A79CC camera 00221A90, 94 species
+[forge] [INFO] [pictogram] loaded, main text 00200000, 91 species
+[forge] [DEBUG] sgc: main 00200000, input hook installed (orig 03e00580), v1.0.2
+[hle] UNIMPLEMENTED forge_fs_openFile (r0=36c23c1 r1=1 r2=efffdb0c lr=36c01c4) -> returning 0
+[hle] UNIMPLEMENTED forge_fs_openFile (r0=36c23de r1=1 r2=efffdb0c lr=36c01e4) -> returning 0
+[forge] [DEBUG] sgc: enabled 1 cancel 1 recovery 1 input 1 chord 200 delay 0 mind 0 weapons 210a guardzr 1
+[place] 0:00:09: no hunter (the title, the menus or a load)
+[nvn] ReportCounter type 0
+[kernel] CreateThread entry=24a1f3c arg=8060dd0 stack=dbc65ff0 prio=44 core=-2 -> 126
+[sm] GetService hid
+[vk][detail] final game image changed: 2756x1268 Vulkan format=37 FSR=off
+[shader][detail] GLSL mhgu_world_style_v5_2_params.glsl: 5110 bytes, 12 live parameter(s), depthTex not used, module compiled in 1.16 ms
+[shader] user GLSL hot-loaded: mhgu_world_style_v5_2_params.glsl
+[shader] creating custom GLSL presentation pipeline
+[shader] custom GLSL presentation pipeline ready
+[vk][detail] presentation path=user GLSL target=2756x1268 format=37 HUD-mask=fallback HUD-separated=no depth-input=unused
+[perf] MHGU_PERF_ADPF70: the target 70 % of the frame period at 60 FPS and below
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 128)
+[ipc] close session IAudioDevice (handle 129)
+[sm] GetService audren:u
+[ipc] close session audren:u (handle 128)
+[ipc] close session IAudioDevice (handle 129)
+[mem] 4533 map entries (+0 since the start), resident 627 MB (+0; own 332, files 276, shared 18), the system's available 2750 MB, GPU memory 2 blocks, 3 allocations, 64 MB (used 46: images 14, of which decoded BC 0, vertex cache 0, staging 32 in 1)
+[perf] heat: thermal status 0, headroom 0.27, battery 34.5 C; CPU MHz now/allowed/most: 1400/?/2200, 2500/?/3200, 2800/?/3400; GPU MHz ?
+[app] build ids: libGLESv1_CM.so a4f31f8663f4f1659e54de9ccfe531af, libGLESv2.so 6c9bfda5b4a5c0fee75b9c298ad1078c, libGLESv3.so 0a7ad2b0b31a659867b261f2329aa876, libvulkan.so ddd50b5fa8df7b5fb439ac01aeb285d7, vulkan.mali.so 9b2f75009917c80b, libGLES_mali.so 2b536c67b9a0ff3e, arm.mali.platform-V2-ndk.so 1f5dd8f007f3450f270ca8589ddd3e04, libGLES_meow.so 0b31401a3dd98c45546b479d919b322a, libc++_shared.so e8503e76ded720095755e58f7c0e4b30cf32df8c, libSDL3.so 6e5d8fde4220cdbac842184a3d111d2fee2e2dab, libmhguffmpeg.so 1e7cd241ce6d9ee12544b1956aa1aa4ba2e6bea8, libmain.so e8143c0410c21b30c0b1d682472fe47fc0468abe, libmhgugame.so 37b76d71cd701c36cc5057d8333c38e928575310
+[guest] MHGU_DRINK_TEST24: one_pass_and_item_hooks_ready 00000000 00200000 0000000A
+[forge] [INFO] [MapAssist] Purple-lib: Mod Options page registered (API 4)
+[forge] [INFO] field-qol: settings under Options > Mod Options
+[forge] [INFO] [skin-loader] added the Mod Options page
+[forge] [INFO] [purple-lib] purplelib_on_register called in 3 mods
+[forge] [INFO] [purple-lib] Mod Options: 3 sets, 2 topics in their own help
+[fs] mounted host directory /storage/emulated/0/Android/data/com.abc.mhgu.recomp/files/MHGURecomp/save/save_0
+[fs] mounted host directory /storage/emulated/0/Android/data/com.abc.mhgu.recomp/files/MHGURecomp/save/save_0
+[forge] [ERROR] WSG r70 gauge row check stopped at stage 21: instance=0 controller=0 gauge=0
+[fs] mounted host directory /storage/emulated/0/Android/data/com.abc.mhgu.recomp/files/MHGURecomp/save/save_0
+[forge] [INFO] [skin-loader] settings: female zani, male off, brightness 80%, saturation 100%, auto adjust color on, other players' skins on
+[forge] [INFO] [skin-loader] load filter in place for \resource\arc\skins\ and \nativeNX\arc\skins\
+[fs] mounted host directory /storage/emulated/0/Android/data/com.abc.mhgu.recomp/files/MHGURecomp/save/save_0
+[forge] [INFO] [skin-loader] alpha-skin: using its converted copy in the save
+[forge] [INFO] [CanteenRise] f=1 ini loaded: 1 favourites, xmode=0
+[forge] [INFO] [pictogram] no settings file yet, using defaults
+[chat] MHGU for Android: friend code 836N-75E1-GV4C, relays off, hub chat off
+[touch] picture dodge.png: 142x142, drawn at 142x142
+[touch] picture Run.png: 512x512, drawn at 256x256
+[touch] picture zr.png: 512x512, drawn at 256x256
+[touch] picture zl.png: 512x512, drawn at 256x256
+[touch] picture joystick_outer.png: 169x169, drawn at 169x169
+[touch] picture plus.png: 512x512, drawn at 256x256
+[touch] picture settings.png: 512x512, drawn at 256x256
+[touch] picture sheathe.png: 142x142, drawn at 142x142
+[touch] picture LSHighattack.png: 512x512, drawn at 256x256
+[touch] picture CBLowattack.png: 512x512, drawn at 256x256
+[touch] picture joystick_inner.png: 169x169, drawn at 169x169
+[touch] picture r3.png: 512x512, drawn at 256x256
+[vk] depth24 stencil8: D24_UNORM_S8_UINT (features: D24S8 0x1de01, D32S8 0x1de01)
+[vk] RGBA16 UNORM render targets not supported: SmoothGradients has no effect
+[vk] pipeline cache: 756 pipelines to build
+[vk] pipeline list /storage/emulated/0/Android/data/com.abc.mhgu.recomp/files/pipelines.list: 904 pipelines, 897 new to build now, 0 when the prewarm meets their programs
+[shader] program cache: 6004 programs (1020 used before: building on the workers), read in 49 ms
+[perf] dynamic uniform buffers: program 78444800/7a234600, 12 of its 12 (vertex 0x38, fragment 0x7fa)
+[perf] dynamic uniform buffers: program 78d3e100/7abe3d00, 12 of its 12 (vertex 0x38, fragment 0x19fa)
+[perf] dynamic uniform buffers: program 78e9ee00/7ad84a00, 14 of its 14 (vertex 0x38, fragment 0x1ffa)
+[perf] dynamic uniform buffers: program 78fff400/7af72800, 1 of its 1 (vertex 0, fragment 0x8)
+[forge] [INFO] [skin-loader] changli: using its converted copy in the save
+[shader] prewarm: 0 programs translated, 6311 already cached, 0 failed, 0.7 s after the first one
+[perf] ADPF session: 1 thread (game+render 11086), target 11.11 ms
+[vk] vertex cache: the safety net every 30 s, 512 KB a frame (MHGU_PERF_VCNET)
+[plat] page write tracking on: 16 KB blocks, up to 20265 read-only runs (vm.max_map_count 65530)
+[forge] [INFO] [skin-loader] dawg: using its converted copy in the save
+[forge] [INFO] [CanteenRise] f=3 state: window kind=0 (0 none, 1 canteen, 2 other)
+[forge] [INFO] [skin-loader] hiyuki: using its converted copy in the save
+[forge] [INFO] [skin-loader] labubu: using its converted copy in the save
+[forge] [INFO] [skin-loader] zani: using its converted copy in the save
+[perf] ADPF session: 2 threads (submit 11267, game+render 11086)
+[forge] [INFO] [skin-loader] Keep skin colors is ready: 31 unlit shaders found
+[pctl] IParentalControlService cmd 1001 (ok; logged once)
+[shader] the builds queued at the start are done: 2673 in 1.1 s (the driver's pipeline cache had 1653 of the 1653 pipelines); programs 1020 in 1.6 s, pipelines 1653 in 0.7 s, 1639 of them in under 4 ms
+[forge] [INFO] [purple-lib] no Korean patch
+[forge] [INFO] [pictogram] layout 0C128C90 hides the panel while drawn: 03_title\title_flow
+[vk] BC format 133 not supported by the GPU: decoded on the CPU
+[tex] safety net: a texture hashed whole 30 s after the last time, 32 MB a second (MHGU_PERF_TEXNET)
+[tex] the sampling hash only where it is compared (MHGU_PERF_TEXSAMPLE)
+[tex] a texture changed at each of its last 4 checks copied at once, hashed as it is copied (MHGU_PERF_TEXSTREAM)
+[forge] [INFO] [MapAssist] settings loaded: monster_icon 0 silhouette_until_met 1 spoiler_safe 0 outline_size 16 icon_size 28
+[vk] BC format 137 not supported by the GPU: decoded on the CPU
+[perf] efficient cores on (work 2.7 ms of 11.1)
+[app] 0:00:17: the screen's refresh rate is now 120.00001 Hz, 90.0 Hz before (asked for 90.0 Hz)
+[app] 0:00:17: the screen's refresh rate is now 90.0 Hz, 120.00001 Hz before (asked for 90.0 Hz)
+[kernel] CreateThread entry=24a1f3c arg=c1f8618 stack=ee022ff0 prio=44 core=-2 -> 128
+[kernel] CreateThread entry=24a1f3c arg=1a996d54 stack=e25dbff0 prio=34 core=-2 -> 129
+[kernel] CreateThread entry=24a1f3c arg=1a996904 stack=d0768ff0 prio=34 core=-2 -> 12a
+[kernel] CreateThread entry=24a1f3c arg=1a99769c stack=df196ff0 prio=34 core=-2 -> 12b
+[kernel] CreateThread entry=24a1f3c arg=1a99779c stack=e3ba6ff0 prio=34 core=-2 -> 12c
+[movie] Extractor(container 1, cache 2)
+[movie] open app:/nativeNX/movie/movie06.mp4 -> /storage/emulated/0/MHGU/MONSTER HUNTER GENERATIONS ULTIMATE/romfs/nativeNX/movie/movie06.mp4
+[movie] track 0: video
+[movie] Decoder(type 1, output format 4, mode 1)
+[movie] decoder h264 configured: 960x540 0 Hz 0 ch
+[movie] MediaData: no number 'stride'
+[movie] track 1: audio
+[movie] Decoder(type 4, output format 1, mode 1)
+[movie] decoder aac configured: 0x0 48000 Hz 2 ch
+[movie] MediaData: no number 'durationUs'
+[movie] MediaData: no number 'frame-rate'
+[vk] texture uploads: 3 worker threads
+[movie] decoder video stopped
+[movie] decoder audio stopped
+[forge] [INFO] [pictogram] layout 0C0631B0 hides the panel while drawn: 03_title\menu
+[forge] [INFO] [pictogram] layout 0C0F1610 hides the panel while drawn: 03_title\menu_down
+[vk] BC format 133 not supported by the GPU: decoded on the CPU
+[vk] BC format 137 not supported by the GPU: decoded on the CPU
+[perf] efficient cores off (work 3.2 ms of 11.1): the next try waits longer
+[forge] [INFO] [pictogram] layout 0C0EEDD0 hides the panel while drawn: 03_title\menu_bg
+[forge] [INFO] [skin-loader] zani: drawn unlit
+[forge] [INFO] [skin-loader] attached skin body
+[forge] [INFO] [skin-loader] attached skin helm
+[forge] [INFO] [skin-loader] attached skin arm
+[forge] [INFO] [skin-loader] attached skin wst
+[forge] [INFO] [skin-loader] attached skin leg
+[vk] FXAA for 3D models drawn over a finished 2756x1268 picture (menus)
+[forge] [INFO] [pictogram] layout 0C0EAA60 hides the panel while drawn: 02_common\window\window_dialog
+[vk] staging: 3 idle chunk(s) given back (96 MB), 2 kept
+[kernel] CreateThread entry=24a1f3c arg=1b667994 stack=e4b1bff0 prio=44 core=-2 -> 128
+[perf] shadow atlas 1024x3072: checking its clearing draws
+[vk] depth-only pass 1024x3072, format 126: polygon offset factor 3 units 0 clamp 0, depth clamp on
+[perf] shadow atlas 1024x3072: its 3 clearing draws write 1 (3f800000) over all of it: its pass begins cleared to that, and they are left out where it is there
+[vk] depth-only pass 2756x1268, format 129: polygon offset factor 0 units -128 clamp 0, depth clamp off
+[place] 0:00:30: Wycademy, after 21 s
+[vk] depth-only pass 2756x1268, format 129: polygon offset factor 0 units -512 clamp 0, depth clamp off
+[vk] depth-only pass 2756x1268, format 129: polygon offset factor 0 units -192 clamp 0, depth clamp off
+[forge] [INFO] [skin-loader] Keep skin colors multiplies red, green and blue by 0.93 0.93 0.93 in area 0 (bloom threshold 0.90, color 0.56 0.64 0.64)
+[vk] staging: 4 idle chunk(s) given back (128 MB), 2 kept
+[vk] vertex cache: 15 idle range(s) dropped (25 MB), 260 MB kept
+[overlay] forge closed, settings open
+[app] 0:00:39: the game waits while the menu is open
+[vk] vertex cache: 40 idle range(s) dropped (19 MB), 241 MB kept
+[overlay] forge closed, settings closed
+[perf] menu hold: 69 presents, 308 unchanged frames not presented again
+[app] 0:00:45: the game goes on
+[vk] vertex cache: 86 idle range(s) dropped (50 MB), 190 MB kept
+[touch] the player walks nowhere in this menu: the stick moves its cursor
+[forge] [INFO] [MapAssist] quest state reset (quest started)
+[forge] [INFO] [MapAssist] in a quest: sQuest 19ab4b30 sEnemy 19a52090
+[place] 0:00:57: no hunter (the title, the menus or a load), after 26 s
+[forge] [INFO] [skin-loader] Keep skin colors multiplies red, green and blue by 1.00 1.00 1.00 (bloom threshold 0.00, color 0.00 0.00 0.00)
+[vk] staging: 1 idle chunk(s) given back (32 MB), 3 kept
+[forge] [INFO] [MapAssist] enemy scan 0: sQuest 19ab4b30 sEnemy 19a52090, 1 pointer words, 0 by vtable, 0 by path, 0 by key, 0 monsters known
+[perf] shadow atlas 1024x3072: checking its clearing draws
+[perf] shadow atlas 1024x3072: its 3 clearing draws write 1 (3f800000) over all of it: its pass begins cleared to that, and they are left out where it is there
+[forge] [INFO] [pictogram] monster 0C1FEAF0 species 86
+
+*** SIGSEGV (code 2, addr 776b317000) accessing 0x776b317000
+    host pc 774b5035a8 (libmain.so+6c5a8)
+    host lr 73f5378f9c (libmain.so)
+at 0:00:58 into the session, on thread "game+render"
+host backtrace (guest functions are f_<addr>):
+  #0  00000073f547964c libmain.so+62964c
+  #1  00000073f5305740 libmain.so+4b5740
+  #2  00000073f5307ba8 libmain.so+4b7ba8
+  #3  00000073f5476088 libmain.so+626088
+  #4  00000077401b5068 libsigchain.so+7068
+  #5  000000777ed2d848 [vdso]+848
+  #6  000000774b5035a8 libc.so+6c5a8
+  #7  00000073f5378f9c libmain.so+528f9c
+  #8  00000073f53792f4 libmain.so+5292f4
+  #9  00000073f5378f84 libmain.so+528f84
+  #10 00000073f5314620 libmain.so+4c4620
+  #11 00000073f53a2efc libmain.so+552efc
+  #12 00000073f53a2424 libmain.so+552424
+  #13 00000073f53076c0 libmain.so+4b76c0
+  #14 00000073f530c044 libmain.so+4bc044
+  #15 00000073f53787b4 libmain.so+5287b4
+  #16 00000073f547f6ec libmain.so+62f6ec
+  #17 00000073f547e448 libmain.so+62e448
+  #18 00000073f530d984 libmain.so+4bd984
+  #19 00000073f5306aa0 libmain.so+4b6aa0
+  #20 00000073d81cadc8 f_5da8fc+16dc
+  #21 00000073da00f878 f_d8692c+194
+  #22 00000073f53073f0 libmain.so+4b73f0
+  #23 00000073f5306aa0 libmain.so+4b6aa0
+  #24 00000073da00f96c f_d8692c+288
+  #25 00000073d935697c f_a6538c+c0
+  #26 00000073d78cd1dc f_3a82e8+118
+  #27 00000073dc091528 f_2478d80+170
+  #28 00000073f53076c0 libmain.so+4b76c0
+  #29 00000073f53b8604 libmain.so+568604
+  #30 000000774b51b350 libc.so+84350
+  #31 000000774b50d874 libc.so+76874
+[mem] at the error: 8331 map entries, resident 2086 MB
+guest: sp=efffda30 lr=03689664 (forge_onImGuiFreeRender+390c) pc=03001400
+  r0  04003ec0  r1  44f28c56  r2  439b40c2  r3  44f2a4fe
+  r4  00000013  r5  00000009  r6  000000f8  r7  00008081
+  r8  00000999  r9  000005b0  r10 036b094a  r11 efffda80
+  r12 036b8280  r13 efffda30  r14 03689664  r15 00000000
