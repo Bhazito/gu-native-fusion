@@ -2,6 +2,7 @@
 // each consumer reads hot values atomically on its own thread.
 #include "config.h"
 #include "diag.h"
+#include "hitchlog.h"
 #include "colour_filter.h"
 #include "hunt_aids.h"
 #include <SDL3/SDL.h>
@@ -179,6 +180,7 @@ static void publish_live(const Config *c, bool all) {
 int config_live_generation(void) { return SDL_GetAtomicInt(&live_gen); }
 void config_store_loaded(const Config *c) {
     diag_detailed_log_set(c->detailed_log != 0);
+    hitch_detailed_log_set(c->detailed_log != 0);
     publish_live(c, !have_saved);
     saved = *c; have_saved = true;
     SDL_SetAtomicInt(&language, c->language);
