@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "../hle.h"
+#include "../diag.h"
 #include "../romfs.h"
 #include "dlc.h"
 
@@ -73,7 +74,11 @@ static void scan(void) {
     if (g_ndlc >= 0) return;
     g_ndlc = 0;
     DIR *d = opendir(dlc_dir());
-    if (!d) { LOG("[dlc] no DLC (no %s folder)\n", dlc_dir()); return; }
+    if (!d) {
+        LOG("[dlc] no DLC (no %s folder)\n", dlc_dir());
+        diag_log_detail("[dlc] content scan: no add-on content directory available\n");
+        return;
+    }
     char later[DLC_MAX][256];
     int nlater = 0;
     struct dirent *e;
@@ -101,6 +106,14 @@ static void scan(void) {
     }
     qsort(g_dlc, (size_t)g_ndlc, sizeof g_dlc[0], by_index);
     LOG("[dlc] %d DLC in %s\n", g_ndlc, dlc_dir());
+    int valid_manifests = 0;
+    for (int i = 0; i < g_ndlc; i++) {
+        char dlcp[1100];
+        snprintf(dlcp, sizeof dlcp, "%s/DLC.dlcp", g_dlc[i].path);
+        valid_manifests += is_dir(g_dlc[i].path) && access(dlcp, 0) == 0;
+    }
+    diag_log_detail("[dlc] content scan complete: %d folder(s), %d with DLC.dlcp manifest; index limit %d\n",
+                    g_ndlc, valid_manifests, DLC_MAX);
     for (int i = 0; i < g_ndlc; i++) {
         char dlcp[1100];
         snprintf(dlcp, sizeof dlcp, "%s/DLC.dlcp", g_dlc[i].path);
@@ -128,8 +141,10 @@ RomfsImage *dlc_image(uint64_t data_id) {
         if (g_dlc[i].index != idx) continue;
         if (!g_dlc[i].image) g_dlc[i].image = romfs_image_open(g_dlc[i].path);
         LOG("[dlc] the game opens DLC %u (%s): %s\n", idx, g_dlc[i].path, g_dlc[i].image ? "ok" : "its folder can't be read");
+        diag_log_detail("[dlc] content mount %u: %s\n", idx, g_dlc[i].image ? "RomFS image ready" : "RomFS image open failed");
         return g_dlc[i].image;
     }
     LOG("[dlc] the game opens DLC %u: not here\n", idx);
+    diag_log_detail("[dlc] requested content index %u is not installed\n", idx);
     return NULL;
 }
