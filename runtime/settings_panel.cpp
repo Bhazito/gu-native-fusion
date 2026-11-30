@@ -4239,7 +4239,7 @@ void rows_system_game_10(std::vector<Row> &r) {
     r.back().help = tr("Opens the folder with log.txt, the game's log, to send it to whoever is helping you with a problem.");
 #endif
     add_bool(r, "log.detailed", "Detailed log", &s.draft.detailed_log, ini("DetailedLog"));
-    r.back().help = tr("Adds extra shader, Vulkan, HUD-mask and file-import diagnostics to log.txt. Enable it before reproducing a problem; turn it off to keep the log smaller.");
+    r.back().help = tr("Adds subsystem diagnostics for Forge/ImGui, mods and plugins, textures, Vulkan/FSR/frame generation, audio, touch and controllers, multiplayer, imports, and save/filesystem operations. It records failures, state changes, and periodic summaries instead of dumping every frame or packet; credentials and raw network payloads are omitted.");
 }
 MENU_ENTRY("system/game", 10, rows_system_game_10);
 
