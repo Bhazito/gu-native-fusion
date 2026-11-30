@@ -111,7 +111,13 @@ void bonus_fill(const char *host_path) {
     int fd = open(host_path, O_RDWR | O_BINARY);
     if (fd < 0) { diag_log_detail("[bonus] target save could not be opened for bonus-content import\n"); return; }
     uint8_t *s = malloc(SAVE_SIZE + 1);
+    if (!s) {
+        close(fd);
+        diag_log_detail("[bonus] not enough memory to inspect target save; donor content was not copied\n");
+        return;
+    }
     ssize_t n = pread(fd, s, SAVE_SIZE + 1, 0);
+    if (n < 0) diag_log_detail("[bonus] reading target save failed: errno=%d\n", errno);
     uint32_t end = n > 0 ? area_end(s, (size_t)n) : 0;
     bool empty = end == g_end && memcmp(s + 0x34, g_donor + 0x34, 12) == 0;
     for (uint32_t i = FLAGS_START; empty && i < FLAGS_END; i++) empty = s[i] == 0;
