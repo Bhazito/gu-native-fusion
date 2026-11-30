@@ -364,6 +364,7 @@ static void ig_null_self(Cpu *c, const char *fn, uint32_t size) {
     if (!seen) {
         if (ntold < 64) told[ntold++] = fn;
         LOG("[forge] a plugin called %s on a null object (code at %08x): skipped\n", fn, c->r[14]);
+        diag_log_detail("[forge/imgui] null self rejected: %s, guest caller %#x\n", fn, c->r[14]);
     }
     if (size) {
         if (c->r[0] && kernel_mapped(c->r[0], size)) memset(G2H(c->r[0]), 0, size);
@@ -408,8 +409,11 @@ static void *m_in(uint32_t g, int type) {
     }
     if (!mtypes[type].f) {  // (an internal struct the plugin made itself: nothing to go by)
         static bool told[MTYPES];
-        if (!told[type]) told[type] = true, LOG("[forge] plugin passed its own %s: not supported\n", mtypes[type].name);
-        diag_log_detail("[forge/imgui] rejected plugin-owned opaque object: %s\n", mtypes[type].name);
+        if (!told[type]) {
+            told[type] = true;
+            LOG("[forge] plugin passed its own %s: not supported\n", mtypes[type].name);
+            diag_log_detail("[forge/imgui] rejected plugin-owned opaque object: %s\n", mtypes[type].name);
+        }
         return NULL;
     }
     if (!kernel_mapped(g, mtypes[type].gsize)) {
