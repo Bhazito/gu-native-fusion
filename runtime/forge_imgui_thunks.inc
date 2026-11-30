@@ -11858,6 +11858,7 @@ HLE_FUNC("igListBox_Str_arr", ig_igListBox_Str_arr) {
     uint32_t a4 = STK(0);
     IG_ENTER(c);
     const char **ha2 = ig_strarr(a2, a3);
+    if (!ha2) { IG_LEAVE(c); c->r[0] = 0; return; }
     __auto_type r_ = igListBox_Str_arr(GP(a0), GP(a1), ha2, a3, a4);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
