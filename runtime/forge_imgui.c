@@ -353,10 +353,28 @@ static uint32_t m_out_new(const void *h, int type) { return mirror_of(h, type, t
 
 // an object from the plugin: its host object, brought up to date
 static void *m_in(uint32_t g, int type) {
-    if (!g) return NULL;
+    if (!g || type < 0 || type >= MTYPES) return NULL;
     Mirror *m = find_guest(g);
     if (m) {
-        if (m->shadow) push(m);
+        if (m->type != type) {
+            static bool told_type[MTYPES];
+            if (!told_type[type]) {
+                told_type[type] = true;
+                LOG("[forge] plugin passed an ImGui object with the wrong type (%s); call skipped\n", mtypes[type].name);
+            }
+            return NULL;
+        }
+        if (m->shadow) {
+            if (!kernel_mapped(g, mtypes[type].gsize)) {
+                static bool told_unmapped[MTYPES];
+                if (!told_unmapped[type]) {
+                    told_unmapped[type] = true;
+                    LOG("[forge] plugin passed an unmapped %s object; call skipped\n", mtypes[type].name);
+                }
+                return NULL;
+            }
+            push(m);
+        }
         return m->host;
     }
     if (!mtypes[type].f) {  // (an internal struct the plugin made itself: nothing to go by)
@@ -364,10 +382,30 @@ static void *m_in(uint32_t g, int type) {
         if (!told[type]) told[type] = true, LOG("[forge] plugin passed its own %s: not supported\n", mtypes[type].name);
         return NULL;
     }
-    // the plugin's own object (in its memory, its layout): a host object for it, all fields copied over
+    if (!kernel_mapped(g, mtypes[type].gsize)) {
+        static bool told_unmapped[MTYPES];
+        if (!told_unmapped[type]) {
+            told_unmapped[type] = true;
+            LOG("[forge] plugin passed an unmapped %s object; call skipped\n", mtypes[type].name);
+        }
+        return NULL;
+    }
+
+    // The plugin's own object (in its memory, its layout): a host object for it, all fields copied over.
     void *h = igMemAlloc(mtypes[type].hsize);
+    if (!h) {
+        static bool told_alloc[MTYPES];
+        if (!told_alloc[type]) {
+            told_alloc[type] = true;
+            LOG("[forge] could not allocate host memory for ImGui %s; call skipped\n", mtypes[type].name);
+        }
+        return NULL;
+    }
     memset(h, 0, mtypes[type].hsize);
-    if (!(m = mirror_new(h, type, g, M_OWN_HOST))) return NULL;
+    if (!(m = mirror_new(h, type, g, M_OWN_HOST))) {
+        igMemFree(h);
+        return NULL;
+    }
     for (uint32_t i = 0; i < mtypes[type].gsize; i++) m->shadow[i] = (uint8_t)~LD8(g + i);  // (all differ)
     push(m);
     return h;
