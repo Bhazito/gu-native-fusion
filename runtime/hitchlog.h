@@ -88,6 +88,7 @@ enum {
 
 void hitch_init(void);
 void hitch_detailed_log_set(bool enabled);  // Application.DetailedLog: start/stop frame and subsystem profiling
+uint64_t hitch_thread_cpu_ns(void);  // current host thread's CPU time, for per-plugin attribution
 uint64_t hitch_now(void);  // (plat_now_ns, for C++ callers)
 void hitch_add(int counter, uint64_t ns, uint64_t amount);
 // label (copied): what the slowest of them was (a service, a file); num: its command (HC_IPC) or KB (HC_TEX_UPLOAD)
