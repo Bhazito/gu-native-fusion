@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "../hle.h"
+#include "../diag.h"
 #include "../kernel.h"
 #include "chat.h"
 #include "input.h"
@@ -61,6 +62,14 @@ uint64_t input_npad_state(int32_t sticks[4]) {
     if (ry > 16000) b |= 1ull << 21;
     if (rx > 16000) b |= 1ull << 22;
     if (ry < -16000) b |= 1ull << 23;
+    if (diag_detailed_log_enabled()) {
+        static uint64_t last_buttons = UINT64_MAX;
+        if (b != last_buttons) {
+            diag_log_detail("[input] emulated HID button state changed: mask=%016llx, menu-held-back=%016llx\n",
+                            (unsigned long long)b, (unsigned long long)held_back);
+            last_buttons = b;
+        }
+    }
     sticks[0] = lx, sticks[1] = ly, sticks[2] = rx, sticks[3] = ry;
     return b;
 }
