@@ -23,6 +23,8 @@
 #include "kernel.h"
 #include "romfs.h"
 
+extern void overlay_retire_texture_from_plugin(void *texture);
+
 // ------------------------------------------------------------------ argument helpers (used by the thunks)
 #define GP(a) ((a) ? G2H(a) : NULL)  // guest pointer -> host pointer (NULL stays NULL)
 
@@ -737,7 +739,7 @@ HLE_FUNC("ImTextureData_destroy", ig_ImTextureData_destroy) {
     ImTextureData *t = m_in(a0, T_ImTextureData);
     TexPixels *e = t ? tex_find(t) : NULL;
     if (e) guest_free(c, e->g), *e = (TexPixels){0};
-    ImTextureData_destroy(t);
+    overlay_retire_texture_from_plugin(t);  // (the render snapshot may still refer to it)
     m_destroy(a0);
     IG_LEAVE(c);
 }
