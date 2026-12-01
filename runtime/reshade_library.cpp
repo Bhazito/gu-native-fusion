@@ -540,6 +540,8 @@ bool scan_shader_library(const std::filesystem::path &shader_root,
                     out.optional_missing_dependency_count, out.depth_effect_count,
                     (unsigned)(files.size() >= MAX_LIBRARY_FILES));
     size_t noted_effects = 0;
+    size_t noted_dependencies = 0;
+    constexpr size_t MAX_DETAIL_DEPENDENCY_LINES = 512;
     for (const auto &effect : out.effects) {
         if ((!effect.needs_depth && effect.missing_dependencies.empty() &&
              effect.optional_missing_dependencies.empty()) || noted_effects >= 128)
@@ -549,10 +551,26 @@ bool scan_shader_library(const std::filesystem::path &shader_root,
                         effect.version.c_str(), effect.techniques.size(), effect.includes.size(),
                         effect.textures.size(), effect.missing_dependencies.size(),
                         effect.optional_missing_dependencies.size(), (unsigned)effect.needs_depth);
+        for (const auto &dependency : effect.missing_dependencies) {
+            if (noted_dependencies >= MAX_DETAIL_DEPENDENCY_LINES) break;
+            diag_log_detail("[shader][reshade][detail] library dependency status=missing effect=%s dependency=%s\n",
+                            effect.path.c_str(), dependency.c_str());
+            ++noted_dependencies;
+        }
+        for (const auto &dependency : effect.optional_missing_dependencies) {
+            if (noted_dependencies >= MAX_DETAIL_DEPENDENCY_LINES) break;
+            diag_log_detail("[shader][reshade][detail] library dependency status=optional-missing effect=%s dependency=%s\n",
+                            effect.path.c_str(), dependency.c_str());
+            ++noted_dependencies;
+        }
         ++noted_effects;
+        if (noted_dependencies >= MAX_DETAIL_DEPENDENCY_LINES) break;
     }
     if (noted_effects >= 128)
         diag_log_detail("[shader][reshade][detail] library effect diagnostic list capped at 128 noteworthy effects\n");
+    if (noted_dependencies >= MAX_DETAIL_DEPENDENCY_LINES)
+        diag_log_detail("[shader][reshade][detail] library dependency detail capped at %zu entries\n",
+                        MAX_DETAIL_DEPENDENCY_LINES);
     return true;
 }
 

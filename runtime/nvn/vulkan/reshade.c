@@ -1804,6 +1804,12 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
             include_paths[include_count++] = extra_include_paths[i];
         }
     }
+    for (size_t i = 0; i < include_count; ++i)
+        diag_log_detail("[shader][reshade][detail] FX include search path[%zu]=%s\n",
+                        i, include_paths[i]);
+    for (size_t i = 0; i < extra_texture_count; ++i)
+        diag_log_detail("[shader][reshade][detail] FX texture search path[%zu]=%s\n",
+                        i, extra_texture_paths[i]);
     char diagnostic[4096] = {0};
     MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(source_path, input->width, input->height,
                                                          include_paths, include_count,

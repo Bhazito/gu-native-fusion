@@ -2763,6 +2763,23 @@ static std::atomic<size_t> g_reshade_library_optional_missing{0};
 static std::atomic<size_t> g_reshade_library_depth{0};
 
 static void request_reshade_library_scan() {
+    static bool detailed_library_snapshot_logged = false;
+    if (!diag_detailed_log_enabled()) {
+        detailed_library_snapshot_logged = false;
+    } else if (!detailed_library_snapshot_logged &&
+               g_reshade_library_scan_state.load(std::memory_order_acquire) == 2) {
+        diag_log_detail("[shader][reshade][detail] library snapshot manifest=shaders/library_manifest.json effects=%zu include_texture_assets=%zu duplicate_fx_filenames=%zu duplicate_asset_filenames=%zu duplicate_techniques=%zu missing_dependencies=%zu optional_missing_dependencies=%zu depth_effects=%zu\n",
+                        g_reshade_library_effect_count.load(std::memory_order_acquire),
+                        g_reshade_library_asset_count.load(std::memory_order_acquire),
+                        g_reshade_library_duplicate_fx.load(std::memory_order_acquire),
+                        g_reshade_library_duplicate_assets.load(std::memory_order_acquire),
+                        g_reshade_library_duplicate_techniques.load(std::memory_order_acquire),
+                        g_reshade_library_missing.load(std::memory_order_acquire),
+                        g_reshade_library_optional_missing.load(std::memory_order_acquire),
+                        g_reshade_library_depth.load(std::memory_order_acquire));
+        detailed_library_snapshot_logged = true;
+    }
+
     int expected = 0;
     if (!g_reshade_library_scan_state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel))
         return;
