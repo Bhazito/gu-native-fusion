@@ -61,6 +61,8 @@ typedef struct {
     VkSampler sampler;
     bool srgb;
     bool scene_depth;
+    bool anisotropy_requested;
+    bool anisotropy_active;
 } ReshadeSampler;
 
 typedef struct {
@@ -1045,7 +1047,9 @@ static VkSamplerAddressMode address_mode(int32_t mode, bool *ok) {
     }
 }
 
-static VkSampler create_reshade_sampler(const MhguReshadeFxSamplerInfo *info, uint32_t levels) {
+static VkSampler create_reshade_sampler(const MhguReshadeFxSamplerInfo *info, uint32_t levels,
+                                        bool *anisotropy_active) {
+    if (anisotropy_active) *anisotropy_active = false;
     if (!info) return VK_NULL_HANDLE;
     bool ok = true;
     VkSamplerAddressMode u = address_mode(info->address_u, &ok);
@@ -1053,6 +1057,14 @@ static VkSampler create_reshade_sampler(const MhguReshadeFxSamplerInfo *info, ui
     VkSamplerAddressMode w = address_mode(info->address_w, &ok);
     if (!ok) return VK_NULL_HANDLE;
     uint32_t filter = (uint32_t)info->filter;
+    /* ReShadeFX filter_mode is a bit field: mip=0x01, mag=0x04,
+       min=0x10, and anisotropic=0x40. Reject undefined bits instead of
+       silently creating a sampler with different semantics. */
+    if (filter & ~0x55u) return VK_NULL_HANDLE;
+    const bool anisotropy_requested = (filter & 0x40u) != 0;
+    const float device_anisotropy = g_vk.props.limits.maxSamplerAnisotropy;
+    const bool use_anisotropy = anisotropy_requested &&
+                                isfinite(device_anisotropy) && device_anisotropy > 1.0f;
     float max_lod = levels ? (float)(levels - 1) : 0.0f;
     if (isfinite(info->max_lod) && info->max_lod >= 0.0f && info->max_lod < max_lod)
         max_lod = info->max_lod;
@@ -1065,7 +1077,8 @@ static VkSampler create_reshade_sampler(const MhguReshadeFxSamplerInfo *info, ui
         .mipmapMode = (filter & 0x01u) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST,
         .addressModeU = u, .addressModeV = v, .addressModeW = w,
         .mipLodBias = info->lod_bias,
-        .anisotropyEnable = VK_FALSE,
+        .anisotropyEnable = use_anisotropy ? VK_TRUE : VK_FALSE,
+        .maxAnisotropy = use_anisotropy ? fminf(device_anisotropy, 16.0f) : 1.0f,
         .compareEnable = VK_FALSE,
         .minLod = min_lod,
         .maxLod = max_lod,
@@ -1074,6 +1087,7 @@ static VkSampler create_reshade_sampler(const MhguReshadeFxSamplerInfo *info, ui
     };
     VkSampler sampler = VK_NULL_HANDLE;
     if (vkCreateSampler(g_vk.dev, &ci, NULL, &sampler) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (anisotropy_active) *anisotropy_active = use_anisotropy;
     return sampler;
 }
 
@@ -1479,17 +1493,23 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
                 return false;
             }
         }
-        sampler->sampler = create_reshade_sampler(&sampler_info, source_levels);
+        sampler->anisotropy_requested = (((uint32_t)sampler_info.filter & 0x40u) != 0);
+        sampler->sampler = create_reshade_sampler(&sampler_info, source_levels,
+                                                   &sampler->anisotropy_active);
         if (!sampler->sampler) {
-            snprintf(reason, reason_capacity, "could not create sampler '%s'", sampler_info.name);
+            snprintf(reason, reason_capacity, "could not create sampler '%s' (filter=%#x, address=%d/%d/%d)",
+                     sampler_info.name, (unsigned)sampler_info.filter,
+                     sampler_info.address_u, sampler_info.address_v, sampler_info.address_w);
             return false;
         }
         const char *source_kind = is_depth ? "scene-depth" : is_backbuffer ? "current-color" : "effect-texture";
-        diag_log_detail("[shader][reshade][detail] sampler technique=%zu pass=%zu name=%s texture=%s binding=%u source=%s srgb=%u filter=%d address=%d/%d/%d lod=%.3f..%.3f\n",
+        diag_log_detail("[shader][reshade][detail] sampler technique=%zu pass=%zu name=%s texture=%s binding=%u source=%s srgb=%u filter=%#x address=%d/%d/%d lod=%.3f..%.3f anisotropy=%s\n",
                         technique_index, pass_index, sampler_info.name, sampler_info.texture_name,
                         sampler_binding.binding, source_kind, (unsigned)sampler->srgb,
-                        sampler_info.filter, sampler_info.address_u, sampler_info.address_v,
-                        sampler_info.address_w, sampler_info.min_lod, sampler_info.max_lod);
+                        (unsigned)sampler_info.filter, sampler_info.address_u, sampler_info.address_v,
+                        sampler_info.address_w, sampler_info.min_lod, sampler_info.max_lod,
+                        !sampler->anisotropy_requested ? "not-requested" :
+                            sampler->anisotropy_active ? "enabled" : "requested-but-unavailable");
         pass->sampler_count++;
     }
     return true;
@@ -2388,12 +2408,22 @@ static bool generate_target_mipmaps(VkCommandBuffer cb, TexBackend *target) {
     return true;
 }
 
+static bool execute_pass_fail(char *reason, size_t reason_capacity, const char *message) {
+    if (reason && reason_capacity)
+        snprintf(reason, reason_capacity, "%s", message ? message : "unspecified pass failure");
+    return false;
+}
+
 static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
                          TexBackend *current_color, int current_backbuffer,
                          const VkDescriptorBufferInfo *uniform_info,
-                         TexBackend **next_color, int *next_backbuffer) {
+                         TexBackend **next_color, int *next_backbuffer,
+                         char *failure_reason, size_t failure_capacity) {
+    if (failure_reason && failure_capacity) failure_reason[0] = '\0';
     TexBackend *output = pass_output_target(pass, current_backbuffer, next_backbuffer);
-    if (!output || !output->image || !pass->pipeline) return false;
+    if (!output) return execute_pass_fail(failure_reason, failure_capacity, "output target is missing");
+    if (!output->image) return execute_pass_fail(failure_reason, failure_capacity, "output target has no Vulkan image");
+    if (!pass->pipeline) return execute_pass_fail(failure_reason, failure_capacity, "graphics pipeline is missing");
 
     VkDescriptorSet sets[3] = {
         vk_alloc_set(pass->set_layouts[0]),
@@ -2405,7 +2435,8 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     uint32_t write_count = 0;
     VkDescriptorBufferInfo pass_uniform_info = {0};
     if (pass->uses_uniforms) {
-        if (!uniform_info || !uniform_info->buffer || !pass->uniform_size) return false;
+        if (!uniform_info || !uniform_info->buffer || !pass->uniform_size)
+            return execute_pass_fail(failure_reason, failure_capacity, "pass uniform buffer is unavailable");
         pass_uniform_info = *uniform_info;
         pass_uniform_info.offset += pass->uniform_offset;
         pass_uniform_info.range = pass->uniform_size;
@@ -2421,7 +2452,12 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     for (size_t i = 0; i < pass->sampler_count; ++i) {
         ReshadeSampler *sampler = &pass->samplers[i];
         TexBackend *source = sampler_source(sampler, current_color);
-        if (!source || !source->image || source == output) return false;
+        if (!source)
+            return execute_pass_fail(failure_reason, failure_capacity, "sampler source texture is unavailable");
+        if (!source->image)
+            return execute_pass_fail(failure_reason, failure_capacity, "sampler source has no Vulkan image");
+        if (source == output)
+            return execute_pass_fail(failure_reason, failure_capacity, "pass has a read/write feedback loop on the same image");
         bool view_ok = true;
         VkFormat fmt = sampler->scene_depth ? source->format
                                             : view_format(source->format, sampler->srgb, &view_ok);
@@ -2429,13 +2465,17 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
                                                          : VK_IMAGE_ASPECT_COLOR_BIT;
         uint32_t base_level = sampler->scene_depth ? vk_present_depth_level() : 0;
         uint32_t base_layer = sampler->scene_depth ? vk_present_depth_layer() : 0;
-        if (!view_ok || (sampler->scene_depth && !(source->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) ||
-            base_level >= source->levels || base_layer >= source->layers)
-            return false;
+        if (!view_ok)
+            return execute_pass_fail(failure_reason, failure_capacity, "sampler requests an unavailable sRGB image view");
+        if (sampler->scene_depth && !(source->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
+            return execute_pass_fail(failure_reason, failure_capacity, "scene depth source lacks a depth aspect");
+        if (base_level >= source->levels || base_layer >= source->layers)
+            return execute_pass_fail(failure_reason, failure_capacity, "scene depth mip/layer is outside the source image");
         VkImageView view = vk_image_view(source, VK_IMAGE_VIEW_TYPE_2D, fmt,
                                          base_level, 1, base_layer, 1,
                                          identity, aspect);
-        if (!view) return false;
+        if (!view)
+            return execute_pass_fail(failure_reason, failure_capacity, "could not create sampled image view");
         image_infos[i] = (VkDescriptorImageInfo){
             .sampler = sampler->sampler, .imageView = view,
             .imageLayout = VK_IMAGE_LAYOUT_GENERAL
@@ -2460,7 +2500,8 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
         /* The default ReShade backbuffer is persistent. Preserve pixels a pass discards
            by copying the current COLOR input into the ping-pong output before drawing. */
         VkImageUsageFlags source_usage = vk_usage_supported(current_color->format, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        if (!(source_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return false;
+        if (!(source_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+            return execute_pass_fail(failure_reason, failure_capacity, "current color image cannot be copied to the ReShade backbuffer");
         if (current_color->format == output->format) {
             VkImageCopy copy = {
                 .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -2474,7 +2515,7 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
             VkFormatFeatureFlags dst_features = vk_format_features(output->format);
             if (!(src_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
                 !(dst_features & VK_FORMAT_FEATURE_BLIT_DST_BIT))
-                return false;
+                return execute_pass_fail(failure_reason, failure_capacity, "current color/output formats do not support the required blit");
             VkImageBlit blit = {
                 .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                 .srcOffsets = {{0, 0, 0}, {(int32_t)current_color->width, (int32_t)current_color->height, 1}},
@@ -2490,9 +2531,12 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     VkImageView output_view = vk_image_view(output, VK_IMAGE_VIEW_TYPE_2D,
                                             output->format, 0, 1, 0, 1,
                                             identity, VK_IMAGE_ASPECT_COLOR_BIT);
-    if (!output_view) return false;
+    if (!output_view)
+        return execute_pass_fail(failure_reason, failure_capacity, "could not create output image view");
     VkFramebuffer framebuffer = vk_framebuffer(pass->render_pass, &output_view, 1,
                                                 output->width, output->height);
+    if (!framebuffer)
+        return execute_pass_fail(failure_reason, failure_capacity, "could not create output framebuffer");
     VkRenderPassBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = pass->render_pass,
@@ -2514,7 +2558,7 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
 
     if (pass->generate_mipmaps && output->levels > 1 &&
         !generate_target_mipmaps(cb, output))
-        return false;
+        return execute_pass_fail(failure_reason, failure_capacity, "render-target mipmap generation failed");
 
     *next_color = pass->output_texture >= 0 ? current_color : output;
     return true;
@@ -2580,11 +2624,18 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
     for (size_t i = 0; i < g_reshade.pass_count; ++i) {
         TexBackend *next_color = current_color;
         int next_backbuffer = current_backbuffer;
+        char pass_error[512] = {0};
         if (!execute_pass(cb, &g_reshade.passes[i], current_color, current_backbuffer,
-                          uniform_binding, &next_color, &next_backbuffer)) {
-            LOG("[shader][reshade] pass %zu failed while binding or recording; using original game image\n", i);
-            diag_log_detail("[shader][reshade][detail] execution fallback failed_pass=%zu total_passes=%zu current_color=%ux%u format=%d depth_requested=%u\n",
-                            i, g_reshade.pass_count, current_color->width, current_color->height,
+                          uniform_binding, &next_color, &next_backbuffer,
+                          pass_error, sizeof pass_error)) {
+            const ReshadePass *failed = &g_reshade.passes[i];
+            LOG("[shader][reshade] pass %zu (technique-order=%u pass-order=%u) failed: %s; using original game image\n",
+                i, failed->technique_order, failed->pass_order,
+                pass_error[0] ? pass_error : "unknown execution error");
+            diag_log_detail("[shader][reshade][detail] execution fallback failed_pass=%zu technique_order=%u pass_order=%u total_passes=%zu reason=%s current_color=%ux%u format=%d depth_requested=%u\n",
+                            i, failed->technique_order, failed->pass_order, g_reshade.pass_count,
+                            pass_error[0] ? pass_error : "unknown execution error",
+                            current_color->width, current_color->height,
                             current_color->format, (unsigned)g_reshade.needs_depth);
             return input;
         }
