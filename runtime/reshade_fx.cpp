@@ -515,8 +515,8 @@ int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
             const char *token_end = std::strchr(cursor, ',');
             if (!token_end) token_end = cursor + std::strlen(cursor);
             std::string token(cursor, static_cast<size_t>(token_end - cursor));
-            token.erase(0, token.find_first_not_of(" \\t\\r\\n"));
-            const size_t last = token.find_last_not_of(" \\t\\r\\n");
+            token.erase(0, token.find_first_not_of(" \t\r\n"));
+            const size_t last = token.find_last_not_of(" \t\r\n");
             if (last == std::string::npos) return -1;
             token.resize(last + 1);
             std::transform(token.begin(), token.end(), token.begin(),
