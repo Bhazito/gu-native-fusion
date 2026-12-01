@@ -59,10 +59,15 @@ typedef struct {
     uint32_t binding;
     int32_t texture_index; /* -1 = the current COLOR/BackBuffer */
     VkSampler sampler;
+    VkSampler nearest_sampler;
+    uint32_t filter;
     bool srgb;
     bool scene_depth;
     bool anisotropy_requested;
     bool anisotropy_active;
+    bool linear_filter_requested;
+    bool filter_fallback_active;
+    bool filter_state_known;
 } ReshadeSampler;
 
 typedef struct {
@@ -547,9 +552,12 @@ static void reshade_release(bool wait_for_gpu) {
                 vkDestroyDescriptorSetLayout(g_vk.dev, pass->set_layouts[s], NULL);
         if (pass->vertex) vkDestroyShaderModule(g_vk.dev, pass->vertex, NULL);
         if (pass->fragment) vkDestroyShaderModule(g_vk.dev, pass->fragment, NULL);
-        for (size_t j = 0; j < pass->sampler_count; ++j)
+        for (size_t j = 0; j < pass->sampler_count; ++j) {
             if (pass->samplers[j].sampler)
                 vkDestroySampler(g_vk.dev, pass->samplers[j].sampler, NULL);
+            if (pass->samplers[j].nearest_sampler)
+                vkDestroySampler(g_vk.dev, pass->samplers[j].nearest_sampler, NULL);
+        }
     }
 
     for (size_t i = 0; i < g_reshade.texture_count; ++i)
@@ -1050,7 +1058,7 @@ static VkSamplerAddressMode address_mode(int32_t mode, bool *ok) {
 }
 
 static VkSampler create_reshade_sampler(const MhguReshadeFxSamplerInfo *info, uint32_t levels,
-                                        bool *anisotropy_active) {
+                                        bool force_nearest, bool *anisotropy_active) {
     if (anisotropy_active) *anisotropy_active = false;
     if (!info) return VK_NULL_HANDLE;
     bool ok = true;
@@ -1063,7 +1071,8 @@ static VkSampler create_reshade_sampler(const MhguReshadeFxSamplerInfo *info, ui
        min=0x10, and anisotropic=0x40. Reject undefined bits instead of
        silently creating a sampler with different semantics. */
     if (filter & ~0x55u) return VK_NULL_HANDLE;
-    const bool anisotropy_requested = (filter & 0x40u) != 0;
+    const bool anisotropy_requested = (filter & 0x40u) != 0 && !force_nearest;
+    if (force_nearest) filter &= ~0x15u; /* min, mag and mip filtering -> point */
     const float device_anisotropy = g_vk.props.limits.maxSamplerAnisotropy;
     const bool use_anisotropy = anisotropy_requested &&
                                 isfinite(device_anisotropy) && device_anisotropy > 1.0f;
@@ -1495,14 +1504,25 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
                 return false;
             }
         }
-        sampler->anisotropy_requested = (((uint32_t)sampler_info.filter & 0x40u) != 0);
-        sampler->sampler = create_reshade_sampler(&sampler_info, source_levels,
+        sampler->filter = (uint32_t)sampler_info.filter;
+        sampler->anisotropy_requested = (sampler->filter & 0x40u) != 0;
+        sampler->linear_filter_requested = (sampler->filter & (0x04u | 0x10u | 0x40u)) != 0;
+        sampler->sampler = create_reshade_sampler(&sampler_info, source_levels, false,
                                                    &sampler->anisotropy_active);
         if (!sampler->sampler) {
             snprintf(reason, reason_capacity, "could not create sampler '%s' (filter=%#x, address=%d/%d/%d)",
-                     sampler_info.name, (unsigned)sampler_info.filter,
+                     sampler_info.name, sampler->filter,
                      sampler_info.address_u, sampler_info.address_v, sampler_info.address_w);
             return false;
+        }
+        if (sampler->linear_filter_requested) {
+            sampler->nearest_sampler = create_reshade_sampler(&sampler_info, source_levels, true, NULL);
+            if (!sampler->nearest_sampler) {
+                snprintf(reason, reason_capacity,
+                         "could not create nearest-filter fallback sampler '%s' (filter=%#x)",
+                         sampler_info.name, sampler->filter);
+                return false;
+            }
         }
         const char *source_kind = is_depth ? "scene-depth" : is_backbuffer ? "current-color" : "effect-texture";
         diag_log_detail("[shader][reshade][detail] sampler technique=%zu pass=%zu name=%s texture=%s binding=%u source=%s srgb=%u filter=%#x address=%d/%d/%d lod=%.3f..%.3f anisotropy=%s\n",
@@ -2179,10 +2199,13 @@ void vk_reshade_poll(TexBackend *input) {
                             pass->sampler_count, pass->uniform_size, pass->topology, pass->vertex_count);
             for (size_t j = 0; j < pass->sampler_count; ++j) {
                 const ReshadeSampler *sampler = &pass->samplers[j];
-                diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] sampler[%zu] binding=%u texture_index=%d scene_depth=%u srgb=%u anisotropy_requested=%u anisotropy_active=%u\n",
+                diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] sampler[%zu] binding=%u texture_index=%d scene_depth=%u srgb=%u filter=%#x linear_requested=%u nearest_fallback=%u anisotropy_requested=%u anisotropy_active=%u filter_fallback_active=%u\n",
                                 i, j, sampler->binding, sampler->texture_index,
                                 (unsigned)sampler->scene_depth, (unsigned)sampler->srgb,
-                                (unsigned)sampler->anisotropy_requested, (unsigned)sampler->anisotropy_active);
+                                sampler->filter, (unsigned)sampler->linear_filter_requested,
+                                (unsigned)(sampler->nearest_sampler != VK_NULL_HANDLE),
+                                (unsigned)sampler->anisotropy_requested, (unsigned)sampler->anisotropy_active,
+                                (unsigned)sampler->filter_fallback_active);
             }
         }
     }
@@ -2482,8 +2505,26 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
                                          identity, aspect);
         if (!view)
             return execute_pass_fail(failure_reason, failure_capacity, "could not create sampled image view");
+        const VkFormatFeatureFlags source_features = vk_format_features(source->format);
+        const bool linear_supported =
+            (source_features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+        const bool use_nearest_fallback = sampler->linear_filter_requested && !linear_supported;
+        if (use_nearest_fallback && !sampler->nearest_sampler)
+            return execute_pass_fail(failure_reason, failure_capacity,
+                                     "source format lacks linear-filter support and no nearest fallback exists");
+        if (!sampler->filter_state_known || sampler->filter_fallback_active != use_nearest_fallback) {
+            diag_log_detail("[shader][reshade][detail] sampler filter selection technique_order=%u pass_order=%u binding=%u source_format=%d requested_filter=%#x selected=%s linear_feature=%u anisotropy_effective=%u\n",
+                            pass->technique_order, pass->pass_order, sampler->binding,
+                            source->format, sampler->filter,
+                            use_nearest_fallback ? "nearest-fallback" : "declared",
+                            (unsigned)linear_supported,
+                            (unsigned)(sampler->anisotropy_active && !use_nearest_fallback));
+            sampler->filter_fallback_active = use_nearest_fallback;
+            sampler->filter_state_known = true;
+        }
         image_infos[i] = (VkDescriptorImageInfo){
-            .sampler = sampler->sampler, .imageView = view,
+            .sampler = use_nearest_fallback ? sampler->nearest_sampler : sampler->sampler,
+            .imageView = view,
             .imageLayout = VK_IMAGE_LAYOUT_GENERAL
         };
         writes[write_count++] = (VkWriteDescriptorSet){
