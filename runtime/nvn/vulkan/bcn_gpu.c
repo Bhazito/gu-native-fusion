@@ -420,7 +420,7 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
     *output = texels;
     *row_length = padded_width;
     uint64_t prep_ns = plat_now_ns() - t0;
-    diag_bc_decode_record(true, source_size, output_size, prep_ns);
+    diag_bc_decode_record(true, source_size, (uint64_t)width * height * texel_bytes, prep_ns);
 
     static int nlog;
     if (nlog++ < 16)
