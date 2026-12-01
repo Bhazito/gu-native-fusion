@@ -115,6 +115,13 @@ public final class ShaderImportActivity extends Activity {
                 .replaceAll("[^A-Za-z0-9 ._()\\[\\]-]+", "_").trim();
         while (name.contains("..")) name = name.replace("..", ".");
         if (name.isEmpty() || name.startsWith(".") || name.startsWith("_")) name = "shader_" + name;
+        if (name.length() > 240) {
+            int extensionAt = name.lastIndexOf('.');
+            String extension = extensionAt > 0 ? name.substring(extensionAt) : "";
+            String stem = extensionAt > 0 ? name.substring(0, extensionAt) : name;
+            int keep = Math.max(1, 240 - extension.length());
+            name = stem.substring(0, Math.min(stem.length(), keep)) + extension;
+        }
         return name;
     }
 
