@@ -348,7 +348,7 @@ A test build (`MHGU_DEV=1`) reads two files in `Android/data/com.mhgu.recomp/fil
   frame's HUD layers (and each pass's targets and area, each draw's program, viewport, scissor and textures, copies and dispatches),
   `plpos` for the hunter's place, `STICK_UP 25` and the like to walk, and `crash` for the error screen. Create `control.txt` from
   the shell with `chmod 666`, or the app can't read it.
-- Another GPU's paths, for bugs only some phones show: `MHGU_VK11=1` (Vulkan 1.1), `MHGU_VK_NO_INT64=1`, `MHGU_VK_NO_BC=1` (simulate missing native BC formats), `MHGU_VK_BC_GPU=0` (force CPU BC1-BC5 decode; default: compute shader where available), `MHGU_VK_NO_DIVISOR=1`, `MHGU_VK_NO_BORDER=1` (no custom border colours), `MHGU_VK_D24=0` (D32S8 depth) and
+- Another GPU's paths, for bugs only some phones show: `MHGU_VK11=1` (Vulkan 1.1), `MHGU_VK_NO_INT64=1`, `MHGU_VK_NO_BC=1` (simulate missing native BC formats), `MHGU_VK_BC_GPU=0` (force CPU BC1-BC5 decode; unset: compute shader where available). On a GPU with native BC support, combine `MHGU_VK_NO_BC=1` with `MHGU_VK_BC_GPU=0` to compare CPU against compute; BC6H/BC7 remain CPU-decoded., `MHGU_VK_NO_DIVISOR=1`, `MHGU_VK_NO_BORDER=1` (no custom border colours), `MHGU_VK_D24=0` (D32S8 depth) and
   `MHGU_VK_ADRENO=1` (the Adreno-only workarounds on any GPU; `0` leaves them out on an Adreno). `MHGU_ASPECT=1612:720` gives a
   4:3 screen a wide picture (letterboxed) and `MHGU_CONFIG=<file>` another ini, so a phone's own settings stay untouched.
   A GPU without custom border colours logs each border colour the game asks for and the standard one it gets instead.
