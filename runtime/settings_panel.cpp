@@ -1,5 +1,6 @@
 #include "settings_panel.h"
 #include "user_shader_params.h"
+#include "reshade_preset.h"
 #include "config.h"
 #include "colour_filter.h"
 #include "menu_confirm.h"
@@ -73,6 +74,7 @@ struct Row {
     bool enabled = true, cold = false, action = false, warn = false;
     bool header = false, current = false;  // a section title (not a row to select); the choice a dropdown has now
     bool note = false;                     // (a header) a line of text between the rows: the MH4U port's notes
+    bool tab = false;                       // a compact horizontal subtab in a paired tab row
     float progress = -1;                   // (a note) a bar under its text, 0 to 1 (Verify game files' progress)
     bool bright = false;                   // (a note) in the text's colour, not the dimmer one (a check that passed)
     std::string who;                       // (a note) a chat line's sender, over its text; who_mine: this player's
@@ -2591,9 +2593,25 @@ static std::string selected_reshade_effect_name() {
     return user_reshade_filename(name) ? name : std::string();
 }
 
-static int user_shader_format() {
-    return read_shader_marker("format.txt") == "reshade" ? 1 : 0;
+static std::string selected_reshade_preset_name() {
+    const std::string name = read_shader_marker("active_preset.txt");
+    if (name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos)
+        return {};
+    return shader_filename_has_extension(name, ".ini") ? name : std::string();
 }
+
+// Renderer selection is independent of the last GLSL file and ReShade preset/effect choices.
+// Missing active_system.txt is migrated from the old format/selection markers.
+static std::string active_shader_system() {
+    const std::string system = read_shader_marker("active_system.txt");
+    if (system == "builtin" || system == "glsl" || system == "reshade") return system;
+    if (read_shader_marker("format.txt") == "reshade" && !selected_reshade_effect_name().empty())
+        return "reshade";
+    if (!active_user_shader_name().empty()) return "glsl";
+    return "builtin";
+}
+
+static int g_shader_settings_tab = 0;
 
 // Save the preference next to active.txt so the runtime can restore it before the first HUD draw.
 static bool save_user_shader_hud_mask_protection(bool enabled) {
@@ -2706,39 +2724,50 @@ static bool save_user_shader_marker(const char *filename, const std::string &val
     return true;
 }
 
-static bool set_active_user_shader(const std::string &name) {
-    if (!name.empty() && !user_glsl_filename(name)) return false;
-    if (!save_user_shader_marker("active.txt", name)) return false;
-    if (!save_user_shader_marker("reshade_active.txt", "")) return false;
-    vk_user_shader_hud_capture_enable(!name.empty());
+static bool set_active_shader_system(const std::string &system) {
+    if (system != "builtin" && system != "glsl" && system != "reshade") return false;
+    if (!save_user_shader_marker("active_system.txt", system)) return false;
+    vk_user_shader_hud_capture_enable(system == "glsl" && !active_user_shader_name().empty());
+    LOG("[shader] active renderer set to %s\n", system.c_str());
     return true;
+}
+
+static bool set_active_user_shader(const std::string &name) {
+    if (!name.empty()) {
+        if (!user_glsl_filename(name)) return false;
+        if (!save_user_shader_marker("active.txt", name)) return false;
+        return set_active_shader_system("glsl");
+    }
+    // Switching to built-in preserves the user's last GLSL selection for later reuse.
+    return set_active_shader_system("builtin");
 }
 
 static bool set_active_reshade_effect(const std::string &name) {
     if (!user_reshade_filename(name)) return false;
-    // ReShade FX is selected for future execution, not fed to the GLSL-only presentation pipeline.
-    if (!set_active_user_shader("")) return false;
-    return save_user_shader_marker("reshade_active.txt", name);
+    if (!save_user_shader_marker("reshade_active.txt", name)) return false;
+    // Keep the last GLSL selection; the renderer marker is what makes the two engines exclusive.
+    return set_active_shader_system("reshade");
 }
 
-static bool set_user_shader_format(int format) {
-    if (format != 0 && format != 1) return false;
-    if (format == 1) {
-        // Disable the GLSL runtime while retaining the last selected ReShade FX filename.
-        if (!save_user_shader_marker("active.txt", "")) return false;
-        vk_user_shader_hud_capture_enable(false);
-    }
-    if (!save_user_shader_marker("format.txt", format == 1 ? "reshade" : "glsl")) return false;
-    LOG("[shader] menu format set to %s\n", format == 1 ? "ReShade FX" : "GLSL");
-    return true;
+static bool set_active_reshade_preset(const std::string &name) {
+    if (!shader_filename_has_extension(name, ".ini") ||
+        name.find('/') != std::string::npos || name.find('\\') != std::string::npos) return false;
+    if (!save_user_shader_marker("active_preset.txt", name)) return false;
+    return set_active_shader_system("reshade");
 }
 
 static bool remove_user_shader_file(const std::string &name) {
     if (!user_shader_filename(name)) return false;
-    if ((active_user_shader_name() == name || selected_reshade_effect_name() == name) &&
-        !set_active_user_shader("")) {
-        LOG("[shader] could not clear shader selection before removal: %s\n", name.c_str());
-        return false;
+    const bool selected_glsl = user_glsl_filename(name) && active_user_shader_name() == name;
+    const bool selected_fx = user_reshade_filename(name) && selected_reshade_effect_name() == name;
+    const std::string active_system = active_shader_system();
+    if (selected_glsl && !save_user_shader_marker("active.txt", "")) return false;
+    if (selected_fx && !save_user_shader_marker("reshade_active.txt", "")) return false;
+    if ((selected_glsl && active_system == "glsl") || (selected_fx && active_system == "reshade")) {
+        if (!set_active_shader_system("builtin")) {
+            LOG("[shader] could not switch to built-in before removing %s\n", name.c_str());
+            return false;
+        }
     }
     std::error_code ec;
     bool removed = std::filesystem::remove(user_shader_directory() / name, ec);
@@ -2798,102 +2827,90 @@ void user_shader_parameter_rows(std::vector<Row> &r) {
 
 // Installed shaders are shown and selectable in the monochrome in-game menu. Importing a shader uses Android's document picker.
 void user_shader_rows(std::vector<Row> &r) {
-    const int format = user_shader_format();
-    const bool reshade = format == 1;
-    const std::vector<std::string> formats = {"GLSL", "ReShade FX"};
-    add_choice(r, "shader.format", en_es("Shader format", "Formato de shader"), format, formats,
-               [](int selected) {
-                   if (!set_user_shader_format(selected))
-                       LOG("[shader] could not change shader format to %s\n", selected == 1 ? "ReShade FX" : "GLSL");
-               });
-    r.back().help = en_es(
-        "Choose which shader type the list below displays. GLSL effects can run now. ReShade FX files can be installed and selected, but their Vulkan pass renderer is still being integrated.",
-        "Elige qué tipo de shader muestra la lista. Los efectos GLSL ya funcionan. Los archivos ReShade FX se pueden instalar y seleccionar, pero su renderizador Vulkan aún está en integración.");
+    // These are navigation subtabs only. Changing the visible list never switches renderers.
+    Row glsl_tab;
+    glsl_tab.id = "shader.tab.glsl";
+    glsl_tab.title = "GLSL";
+    glsl_tab.current = g_shader_settings_tab == 0;
+    glsl_tab.tab = true;
+    glsl_tab.action = true;
+    glsl_tab.activate = []() { g_shader_settings_tab = 0; };
+    r.push_back(std::move(glsl_tab));
 
-    const std::string active = active_user_shader_name();
+    Row reshade_tab;
+    reshade_tab.id = "shader.tab.reshade";
+    reshade_tab.title = "ReShade";
+    reshade_tab.current = g_shader_settings_tab == 1;
+    reshade_tab.tab = true;
+    reshade_tab.action = true;
+    reshade_tab.activate = []() { g_shader_settings_tab = 1; };
+    r.push_back(std::move(reshade_tab));
+
+    const bool reshade = g_shader_settings_tab == 1;
+    const std::string renderer = active_shader_system();
+    const std::string selected_glsl = active_user_shader_name();
     const std::string selected_fx = selected_reshade_effect_name();
-    if (reshade) {
-        note(r, "shader.active",
-             selected_fx.empty()
-                 ? en_es("ReShade FX mode: no effect selected.", "Modo ReShade FX: ningún efecto seleccionado.")
-                 : en_es("Selected ReShade FX (not rendered yet): ", "ReShade FX seleccionado (aún no se renderiza): ") + selected_fx);
-    } else {
-        note(r, "shader.active",
-             active.empty() ? en_es("Active shader: Built-in", "Shader activo: integrado")
-                            : en_es("Active shader: ", "Shader activo: ") + active);
-    }
-
-    header(r, "shader.installed",
-           reshade ? en_es("Installed ReShade FX effects", "Efectos ReShade FX instalados")
-                   : en_es("Installed GLSL shaders", "Shaders GLSL instalados"));
-
-    const auto &shaders = user_shader_files();
-    size_t shown = 0;
-    for (const auto &name : shaders) {
-        if (reshade ? !user_reshade_filename(name) : !user_glsl_filename(name)) continue;
-        shown++;
-        const bool selected = reshade ? selected_fx == name : active == name;
-        Row item;
-        item.id = "shader.file." + name;
-        item.title = name;
-        item.value = selected ? (reshade ? "SELECTED" : en_es("ACTIVE", "ACTIVO")) : "";
-        item.current = selected;
-        item.action = true;
-        item.activate = [name, reshade]() {
-            const bool ok = reshade ? set_active_reshade_effect(name) : set_active_user_shader(name);
-            if (ok) {
-                if (reshade)
-                    LOG("[shader] ReShade FX selected in menu (not rendered yet): %s\n", name.c_str());
-                else
-                    LOG("[shader] selected from in-game menu: %s\n", name.c_str());
-            } else {
-                LOG("[shader] could not select shader from in-game menu: %s\n", name.c_str());
-            }
-        };
-#ifdef __ANDROID__
-        item.help = reshade
-            ? en_es("Select this ReShade FX file. It is stored as the chosen effect, but is not rendered by the current Vulkan pass runtime yet. Press and hold to remove it.",
-                    "Selecciona este archivo ReShade FX. Queda guardado como efecto elegido, pero el renderizador Vulkan actual aún no lo aplica. Mantén pulsado para eliminarlo.")
-            : en_es("Tap to activate. Press and hold this shader row to open its removal menu.",
-                    "Toca para activar. Mantén pulsada esta fila para abrir el menú para eliminarlo.");
-        item.long_press = [name]() {
-            s.shader_remove_name = name;
-            push(View::ShaderRemove, "dialog.cancel");
-        };
-#else
-        item.help = reshade
-            ? en_es("Select this ReShade FX file. It is not rendered by the current Vulkan pass runtime yet. Use Remove to delete it.",
-                    "Selecciona este archivo ReShade FX. El renderizador Vulkan actual aún no lo aplica. Usa Eliminar para borrarlo.")
-            : en_es("Tap to activate. Use Remove to delete this shader.",
-                    "Toca para activar. Usa Eliminar para borrar este shader.");
-        item.remove = [name]() {
-            if (!remove_user_shader_file(name))
-                LOG("[shader] removal failed from desktop menu: %s\n", name.c_str());
-        };
-#endif
-        r.push_back(std::move(item));
-    }
-    if (!shown) {
-        note(r, "shader.none",
-             reshade ? en_es("No ReShade .fx effects found in the shaders folder.", "No se encontraron efectos ReShade .fx en la carpeta shaders.")
-                     : en_es("No GLSL shaders found in the shaders folder.", "No se encontraron shaders GLSL en la carpeta shaders."));
-    }
-
-    Row disable;
-    disable.id = "shader.disable";
-    disable.title = reshade ? en_es("Clear selected ReShade effect", "Quitar efecto ReShade seleccionado")
-                            : en_es("Use built-in shader", "Usar shader integrado");
-    disable.current = reshade ? selected_fx.empty() : active.empty();
-    disable.action = true;
-    disable.activate = []() {
-        if (set_active_user_shader(""))
-            LOG("[shader] custom shader/effect selection cleared from in-game menu\n");
-        else
-            LOG("[shader] could not clear custom shader/effect selection\n");
-    };
-    r.push_back(std::move(disable));
+    const std::string selected_preset = selected_reshade_preset_name();
 
     if (!reshade) {
+        note(r, "shader.active",
+             renderer == "glsl" && !selected_glsl.empty()
+                 ? en_es("Active GLSL shader: ", "Shader GLSL activo: ") + selected_glsl
+                 : selected_glsl.empty()
+                       ? en_es("Last GLSL selection: none. Renderer: Built-in.", "Última selección GLSL: ninguna. Motor: integrado.")
+                       : en_es("GLSL saved: ", "GLSL guardado: ") + selected_glsl +
+                             en_es(" (inactive; select the row to activate it).", " (inactivo; selecciona la fila para activarlo)."));
+        header(r, "shader.installed", en_es("Installed GLSL shaders", "Shaders GLSL instalados"));
+        const auto &shaders = user_shader_files();
+        size_t shown = 0;
+        for (const auto &name : shaders) {
+            if (!user_glsl_filename(name)) continue;
+            shown++;
+            const bool selected = selected_glsl == name;
+            const bool active = selected && renderer == "glsl";
+            Row item;
+            item.id = "shader.file." + name;
+            item.title = name;
+            item.value = active ? en_es("ACTIVE", "ACTIVO") : selected ? en_es("SAVED", "GUARDADO") : "";
+            item.current = active;
+            item.action = true;
+            item.activate = [name]() {
+                if (set_active_user_shader(name))
+                    LOG("[shader] GLSL renderer activated: %s\n", name.c_str());
+                else
+                    LOG("[shader] could not activate GLSL shader: %s\n", name.c_str());
+            };
+#ifdef __ANDROID__
+            item.help = en_es("Tap to activate. Press and hold this shader row to remove it.",
+                              "Toca para activar. Mantén pulsada esta fila para eliminarlo.");
+            item.long_press = [name]() {
+                s.shader_remove_name = name;
+                push(View::ShaderRemove, "dialog.cancel");
+            };
+#else
+            item.remove = [name]() {
+                if (!remove_user_shader_file(name)) LOG("[shader] removal failed from desktop menu: %s\n", name.c_str());
+            };
+#endif
+            r.push_back(std::move(item));
+        }
+        if (!shown) note(r, "shader.none", en_es("No GLSL .glsl shaders found in the shaders folder.",
+                                                 "No se encontraron shaders GLSL .glsl en la carpeta shaders."));
+
+        Row builtin;
+        builtin.id = "shader.disable";
+        builtin.title = en_es("Use built-in shader", "Usar shader integrado");
+        builtin.value = renderer == "builtin" ? en_es("ACTIVE", "ACTIVO") : "";
+        builtin.current = renderer == "builtin";
+        builtin.action = true;
+        builtin.activate = []() {
+            if (set_active_user_shader(""))
+                LOG("[shader] built-in renderer activated; saved GLSL choice retained\n");
+            else
+                LOG("[shader] could not activate built-in renderer\n");
+        };
+        r.push_back(std::move(builtin));
+
         Row hud_mask;
         hud_mask.id = "shader.hud_mask_protection";
         hud_mask.title = en_es("HUD Mask Protection", "Protección de HUD");
@@ -2901,9 +2918,7 @@ void user_shader_rows(std::vector<Row> &r) {
         hud_mask.value = hud_mask_enabled ? tr("On") : tr("Off");
         hud_mask.toggle = hud_mask_enabled ? 1 : 0;
         hud_mask.adjust = [](int d) { save_user_shader_hud_mask_protection(d > 0); };
-        hud_mask.activate = []() {
-            save_user_shader_hud_mask_protection(!vk_user_shader_hud_mask_protection_enabled());
-        };
+        hud_mask.activate = []() { save_user_shader_hud_mask_protection(!vk_user_shader_hud_mask_protection_enabled()); };
         hud_mask.help = en_es(
             "On: keeps HUD elements such as health and stamina bars, the minimap and touch controls clear of custom GLSL effects. "
             "Off: custom GLSL also affects the HUD. Applied immediately and remembered.",
@@ -2911,7 +2926,7 @@ void user_shader_rows(std::vector<Row> &r) {
             "fuera de los efectos GLSL personalizados. Desactivado: el GLSL también afecta al HUD. Se aplica al instante y se guarda.");
         r.push_back(std::move(hud_mask));
 
-        if (!active.empty()) {
+        if (renderer == "glsl" && !selected_glsl.empty()) {
             action(r, "shader.parameters.open", en_es("Edit shader parameters", "Editar parámetros del shader"), []() {
                 push(View::ShaderParameters, "shader.parameters.back");
             });
@@ -2925,22 +2940,94 @@ void user_shader_rows(std::vector<Row> &r) {
         note(r, "shader.parameters.help",
              en_es("Parameter syntax: // @param name float default min max step Display name. Types: float, int, bool; up to 16.",
                    "Sintaxis: // @param name float default min max step Nombre visible. Tipos: float, int, bool; máximo 16."));
+        action(r, "shader.import.glsl", en_es("Import GLSL shader (.glsl)", "Importar shader GLSL (.glsl)"),
+               []() { ui_request_activity("showShaders"); });
+        r.back().help = en_es("Copies a .glsl file into the shaders folder. Importing does not automatically activate it.",
+                              "Copia un archivo .glsl a la carpeta shaders. Importar no lo activa automáticamente.");
     } else {
-        note(r, "shader.reshade.status",
-             en_es("The ReShade FX compiler can parse effects and generate Vulkan GLSL. Technique/pass execution, effect textures, intermediate render targets and .ini preset loading are not connected yet, so selected .fx files are not applied to the game image.",
-                   "El compilador ReShade FX puede analizar efectos y generar GLSL Vulkan. La ejecución de técnicas/pases, texturas, render targets intermedios y carga de presets .ini aún no están conectadas, por lo que los .fx seleccionados todavía no se aplican a la imagen del juego."));
-    }
+        note(r, "shader.active",
+             renderer == "reshade" ? en_es("ReShade renderer selected. The FX pass runtime is still being integrated.",
+                                            "Motor ReShade seleccionado. El runtime de pases FX aún está en integración.")
+                                   : en_es("ReShade is inactive. Selecting a preset or effect switches away from GLSL.",
+                                            "ReShade está inactivo. Seleccionar un preset o efecto cambiará desde GLSL."));
+        header(r, "shader.preset", en_es("ReShade preset", "Preset ReShade"));
+        if (!selected_preset.empty()) {
+            const auto preset_path = user_shader_directory() / "presets" / selected_preset;
+            std::error_code ec;
+            const bool exists = std::filesystem::is_regular_file(preset_path, ec) && !ec;
+            note(r, "shader.preset.current",
+                 (exists ? en_es("Selected preset: ", "Preset seleccionado: ") : en_es("Missing preset: ", "Preset faltante: ")) +
+                     selected_preset);
+            if (!exists)
+                note(r, "shader.preset.missing", en_es("Re-import the .ini file. Shader sources are separate dependencies.",
+                                                       "Vuelve a importar el archivo .ini. Los shaders son dependencias separadas."));
+        } else {
+            note(r, "shader.preset.none", en_es("No preset imported yet. Import one .ini file to load its technique list.",
+                                                 "Aún no hay un preset importado. Importa un archivo .ini para cargar su lista de técnicas."));
+        }
+        action(r, "shader.import.preset", en_es("Import ReShade preset (.ini)", "Importar preset ReShade (.ini)"),
+               []() { ui_request_activity("showShaders"); });
+        r.back().help = en_es("Imports a ReShade .ini preset. Its .fx/.fxh files and textures are separate files and must also be installed.",
+                              "Importa un preset ReShade .ini. Sus archivos .fx/.fxh y texturas son archivos separados y también deben instalarse.");
 
+        header(r, "shader.reshade.effects", en_es("Installed ReShade FX effects", "Efectos ReShade FX instalados"));
+        const auto &shaders = user_shader_files();
+        size_t shown = 0;
+        for (const auto &name : shaders) {
+            if (!user_reshade_filename(name)) continue;
+            shown++;
+            const bool selected = selected_fx == name;
+            const bool active = selected && renderer == "reshade";
+            Row item;
+            item.id = "shader.file." + name;
+            item.title = name;
+            item.value = active ? en_es("SELECTED", "SELECCIONADO") : selected ? en_es("SAVED", "GUARDADO") : "";
+            item.current = active;
+            item.action = true;
+            item.activate = [name]() {
+                if (set_active_reshade_effect(name))
+                    LOG("[shader] ReShade selected; the independent GLSL choice was retained: %s\n", name.c_str());
+                else
+                    LOG("[shader] could not select ReShade FX effect: %s\n", name.c_str());
+            };
 #ifdef __ANDROID__
-    action(r, "shader.import", en_es("Add shader file", "Añadir archivo de shader"),
-           []() { ui_request_activity("showShaders"); });
+            item.help = en_es("Select this effect for the ReShade engine. Rendering is not connected yet. Press and hold to remove it.",
+                              "Selecciona este efecto para el motor ReShade. El renderizado aún no está conectado. Mantén pulsado para eliminarlo.");
+            item.long_press = [name]() {
+                s.shader_remove_name = name;
+                push(View::ShaderRemove, "dialog.cancel");
+            };
 #else
-    action(r, "shader.import", en_es("Add shader file", "Añadir archivo de shader"),
-           []() { pc_import_shader(); g_user_shader_files_ready = false; });
+            item.remove = [name]() {
+                if (!remove_user_shader_file(name)) LOG("[shader] removal failed from desktop menu: %s\n", name.c_str());
+            };
 #endif
-    r.back().help = en_es(
-        "Opens the file picker to copy a .glsl or ReShade .fx file into the app's shaders folder. Imported files appear under their matching Shader format.",
-        "Abre el selector de archivos para copiar un archivo .glsl o ReShade .fx a la carpeta shaders de la app. Los archivos importados aparecen bajo su tipo correspondiente.");
+            r.push_back(std::move(item));
+        }
+        if (!shown) note(r, "shader.reshade.none", en_es("No ReShade .fx effects found. Import an effect file or a preset pack.",
+                                                          "No se encontraron efectos ReShade .fx. Importa un efecto o un paquete de presets."));
+
+        Row builtin;
+        builtin.id = "shader.disable.reshade";
+        builtin.title = en_es("Use built-in renderer", "Usar motor integrado");
+        builtin.value = renderer == "builtin" ? en_es("ACTIVE", "ACTIVO") : "";
+        builtin.current = renderer == "builtin";
+        builtin.action = true;
+        builtin.activate = []() {
+            if (set_active_shader_system("builtin"))
+                LOG("[shader] built-in renderer activated; ReShade and GLSL choices retained\n");
+            else
+                LOG("[shader] could not switch to built-in renderer\n");
+        };
+        r.push_back(std::move(builtin));
+        action(r, "shader.import.fx", en_es("Import ReShade effect (.fx)", "Importar efecto ReShade (.fx)"),
+               []() { ui_request_activity("showShaders"); });
+        r.back().help = en_es("Adds a .fx effect to the library. It does not supply .fxh includes or external textures.",
+                              "Añade un efecto .fx a la biblioteca. No incluye los archivos .fxh ni las texturas externas.");
+        note(r, "shader.reshade.status",
+             en_es("Current stage: preset/effect selection and compiler metadata are available; the Vulkan multi-pass renderer is not active yet.",
+                   "Etapa actual: selección de preset/efecto y metadatos del compilador disponibles; el renderizador Vulkan multipase aún no está activo."));
+    }
 }
 MENU_ENTRY("shader", 10, user_shader_rows);
 
@@ -5516,6 +5603,56 @@ void draw_rows(std::vector<Row> &rows, bool list = false) {
             if (touch && end < p.x + width)  // (the phone: a rule after it, as the game's section titles)
                 w->DrawList->AddLine(ImVec2(end, y), ImVec2(p.x + width, y), fade(theme().accent, .45f),
                                      std::max(1.f, s.m.line * .5f));
+            continue;
+        }
+        if (r.tab) {
+            const int count = i + 1 < (int)rows.size() && rows[i + 1].tab ? 2 : 1;
+            const float tw = (width - gap * (count - 1)) / count;
+            const float th = std::max(s.m.row, font * 2.15f);
+            const Theme &t = theme();
+            for (int j = 0; j < count; ++j) {
+                Row &tab = rows[i + j];
+                if (j) ImGui::SameLine();
+                ImVec2 p = ImGui::GetCursorScreenPos();
+                ImRect rect(p, ImVec2(p.x + tw, p.y + th));
+                ImGui::PushID(tab.id.c_str());
+                ImGuiID id = w->GetID("tab");
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, t.rounding);
+                ImGui::BeginDisabled(!tab.enabled);
+                bool clicked = ImGui::Button("###shader_tab", ImVec2(tw, th));
+                bool held = ImGui::IsItemActive();
+                ImGui::EndDisabled();
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(4);
+
+                if (!list && ImGui::IsItemHovered()) s.hovered = tab.id;
+                if (!list && ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride)) s.pointing = true;
+                if (s.focus == tab.id && tab.enabled && !passive) own_focus(w, id, rect);
+                const ImU32 fill = tab.current ? t.tab_active : t.tab;
+                const ImU32 ink = tab.enabled ? (tab.current ? t.accent_bright : t.text) : t.text_off;
+                w->DrawList->AddRectFilled(rect.Min, rect.Max, fill, t.rounding);
+                w->DrawList->AddRect(rect.Min, rect.Max, tab.current ? t.accent : t.divider, t.rounding, 0,
+                                     tab.current ? 2.f : std::max(1.f, s.m.line * .5f));
+                if (tab.current)
+                    w->DrawList->AddRectFilled(ImVec2(rect.Min.x + tw * .25f, rect.Max.y - std::max(2.f, font * .12f)),
+                                               ImVec2(rect.Max.x - tw * .25f, rect.Max.y), t.accent, t.rounding);
+                if (held)
+                    w->DrawList->AddRectFilled(rect.Min, rect.Max, IM_COL32(255, 255, 255, 22), t.rounding);
+                ImVec2 label = ImGui::CalcTextSize(tab.title.c_str());
+                w->DrawList->AddText(ImVec2(rect.GetCenter().x - label.x * .5f, rect.GetCenter().y - label.y * .5f),
+                                     ink, tab.title.c_str());
+                s.targets.push_back({tab.id, rect.GetCenter(), tab.enabled});
+                ImGui::PopID();
+                if (clicked && tab.enabled && !s.swallow) {
+                    focus(tab.id);
+                    activate = tab.activate;
+                }
+            }
+            i += count - 1;
             continue;
         }
         if (tile_run[i]) {  // (a page one level down: a plate of a line of them)
