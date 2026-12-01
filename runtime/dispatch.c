@@ -117,9 +117,9 @@ uint32_t hle_alloc(uint32_t size) {
     return a;
 }
 
-// The perf pass's MHGU_PERF_DISPATCH=1 (0 or unset: the old way), read once: rt_dispatch's misses (dispatch_slow2,
-// below). MHGU_PERF_DISPATCH_STATS=1: each thread's misses in the log every 10 s, either way. (Read at the first
-// guest thread's cache, which kernel_init may make before dispatch_init.)
+// This branch enables the two-way dispatch by default. Set MHGU_PERF_DISPATCH=0 to use the legacy single-way
+// path; MHGU_PERF_DISPATCH=1 also explicitly enables it. MHGU_PERF_DISPATCH_STATS=1 logs each thread's misses every
+// 10 s, either way. Environment switches are read at the first guest thread's cache, before dispatch_init.
 static int env_on(const char *name) {
     const char *e = getenv(name);
     return e && *e && strcmp(e, "0") ? 1 : 0;
