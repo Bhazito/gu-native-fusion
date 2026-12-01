@@ -1868,7 +1868,7 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
                     return false;
                 }
             }
-            diag_log_detail("[shader][reshade][detail] MRT uses identical blend/write-mask state because independentBlend is unavailable\\n");
+            diag_log_detail("[shader][reshade][detail] MRT uses identical blend/write-mask state because independentBlend is unavailable\n");
         }
     }
     pass->srgb_write = (info->flags & 4u) != 0;

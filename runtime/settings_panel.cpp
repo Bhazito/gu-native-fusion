@@ -3347,7 +3347,7 @@ void user_shader_rows(std::vector<Row> &r) {
                         : technique.diagnostic;
                     if (!technique.source_path.empty())
                         item.help = en_es("Source: ", "Origen: ") + technique.source_path.generic_string() +
-                                    "\\n" + item.help;
+                                    "\n" + item.help;
                     r.push_back(std::move(item));
                 }
             }
