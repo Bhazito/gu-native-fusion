@@ -2048,7 +2048,7 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
     }
     snprintf(pass->technique_name, sizeof pass->technique_name, "%s", technique.name);
     snprintf(pass->pass_name, sizeof pass->pass_name, "%s", info->name);
-    diag_log_detail("[shader][reshade][detail] compute pass metadata technique=%s index=%zu pass=%s index=%zu entry=%s flags=%#x dispatch_groups=%ux%ux%u sampler_bindings=%zu texture_bindings=%zu storage_bindings=%zu storage_image_extended_formats=%u max_group_count=%ux%ux%u max_group_size=%ux%ux%u max_invocations=%u\n",
+    diag_log_detail("[shader][reshade][detail] compute pass metadata technique=%s index=%zu pass=%s index=%zu entry=%s flags=%#x dispatch_groups=%ux%ux%u sampler_bindings=%zu texture_bindings=%zu storage_bindings=%zu storage_image_extended_formats=%u max_group_count=%ux%ux%u max_group_size=%ux%ux%u max_invocations=%u max_shared_memory_bytes=%u\n",
                     pass->technique_name, technique_index, pass->pass_name, pass_index,
                     info->compute_entry, info->flags, info->viewport_width, info->viewport_height,
                     info->viewport_dispatch_z,
@@ -2062,7 +2062,8 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
                     g_vk.props.limits.maxComputeWorkGroupSize[0],
                     g_vk.props.limits.maxComputeWorkGroupSize[1],
                     g_vk.props.limits.maxComputeWorkGroupSize[2],
-                    g_vk.props.limits.maxComputeWorkGroupInvocations);
+                    g_vk.props.limits.maxComputeWorkGroupInvocations,
+                    g_vk.props.limits.maxComputeSharedMemorySize);
 
     if (!info->compute_entry[0] || info->vertex_entry[0] || info->pixel_entry[0]) {
         snprintf(reason, reason_capacity, "compute pass must have one ComputeShader entry point and no graphics entry points");
