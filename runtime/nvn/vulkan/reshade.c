@@ -2881,10 +2881,16 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
             }
             ReshadePass *runtime_pass = &g_reshade.passes[g_reshade.pass_count++];
             char pass_reason[4096] = {0};
-            if (!build_graphics_pass(effect, t, p, &pass_info,
+            const bool pass_built = pass_info.compute_entry[0]
+                ? build_compute_pass(effect, t, p, &pass_info,
                                      texture_base, texture_count,
                                      uniform_offset, local_uniform_size,
-                                     runtime_pass, pass_reason, sizeof pass_reason)) {
+                                     runtime_pass, pass_reason, sizeof pass_reason)
+                : build_graphics_pass(effect, t, p, &pass_info,
+                                      texture_base, texture_count,
+                                      uniform_offset, local_uniform_size,
+                                      runtime_pass, pass_reason, sizeof pass_reason);
+            if (!pass_built) {
                 snprintf(reason, reason_capacity,
                          "technique '%s' pass %zu ('%s'): %.3500s",
                          technique.name, p, pass_info.name,
@@ -3062,16 +3068,21 @@ void vk_reshade_poll(TexBackend *input) {
         }
         for (size_t i = 0; i < g_reshade.pass_count; ++i) {
             const ReshadePass *pass = &g_reshade.passes[i];
-            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u output_count=%u first_output_texture=%d srgb_write=%u stencil=%u stencil_target=%d clear_stencil_before=%u compare=%d pass_op=%d fail_op=%d depth_fail_op=%d reference=%u read_mask=%#x write_mask=%#x samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
+            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u type=%s dispatch=%ux%ux%u output_count=%u first_output_texture=%d storage_images=%zu srgb_write=%u stencil=%u samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
                             i, pass->technique_name, pass->technique_order,
-                            pass->pass_name, pass->pass_order, pass->output_count,
-                            pass->output_textures[0], (unsigned)pass->srgb_write,
-                            (unsigned)pass->stencil_enable, pass->stencil_target_index,
-                            (unsigned)pass->stencil_clear_before,
-                            pass->stencil_compare_op, pass->stencil_pass_op,
-                            pass->stencil_fail_op, pass->stencil_depth_fail_op,
-                            pass->stencil_reference, pass->stencil_read_mask, pass->stencil_write_mask,
+                            pass->pass_name, pass->pass_order,
+                            pass->is_compute ? "compute" : "graphics",
+                            pass->dispatch_x, pass->dispatch_y, pass->dispatch_z,
+                            pass->output_count, pass->output_textures[0], pass->storage_binding_count,
+                            (unsigned)pass->srgb_write, (unsigned)pass->stencil_enable,
                             pass->sampler_count, pass->uniform_size, pass->topology, pass->vertex_count);
+            for (size_t j = 0; j < pass->storage_binding_count; ++j) {
+                const ReshadeStorageBinding *storage = &pass->storage_bindings[j];
+                const ReshadeTexture *texture = &g_reshade.textures[storage->texture_index];
+                diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] storage[%zu] binding=%u texture=%s mip=%u extent=%ux%u vk_format=%d\n",
+                                i, j, storage->binding, texture->info.unique_name, storage->level,
+                                texture->backend.width, texture->backend.height, texture->backend.format);
+            }
             for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index)
                 diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] output[%u]=%d blend=%u src_color=%u dst_color=%u color_op=%u src_alpha=%u dst_alpha=%u alpha_op=%u write_mask=%#x\n",
                                 i, output_index, pass->output_textures[output_index],
@@ -3319,12 +3330,163 @@ static bool execute_pass_fail(char *reason, size_t reason_capacity, const char *
     return false;
 }
 
+
+static bool execute_compute_pass(VkCommandBuffer cb, ReshadePass *pass,
+                                 TexBackend *current_color,
+                                 const VkDescriptorBufferInfo *uniform_info,
+                                 char *failure_reason, size_t failure_capacity) {
+    if (!pass || !pass->is_compute || !pass->pipeline)
+        return execute_pass_fail(failure_reason, failure_capacity, "compute pipeline is unavailable");
+    if (!pass->dispatch_x || !pass->dispatch_y || !pass->dispatch_z)
+        return execute_pass_fail(failure_reason, failure_capacity, "compute dispatch dimensions are zero");
+    if (pass->sampler_count > RESHADE_MAX_SAMPLERS ||
+        pass->storage_binding_count > RESHADE_MAX_STORAGE_BINDINGS)
+        return execute_pass_fail(failure_reason, failure_capacity, "compute descriptor count exceeds runtime limits");
+
+    VkDescriptorSet sets[3] = {
+        vk_alloc_set(pass->set_layouts[0]),
+        vk_alloc_set(pass->set_layouts[1]),
+        vk_alloc_set(pass->set_layouts[2])
+    };
+    VkWriteDescriptorSet writes[RESHADE_MAX_SAMPLERS + RESHADE_MAX_STORAGE_BINDINGS + 1];
+    VkDescriptorImageInfo sampled_infos[RESHADE_MAX_SAMPLERS];
+    VkDescriptorImageInfo storage_infos[RESHADE_MAX_STORAGE_BINDINGS];
+    uint32_t write_count = 0;
+    VkDescriptorBufferInfo pass_uniform_info = {0};
+    if (pass->uses_uniforms) {
+        if (!uniform_info || !uniform_info->buffer || !pass->uniform_size)
+            return execute_pass_fail(failure_reason, failure_capacity, "compute uniform buffer is unavailable");
+        pass_uniform_info = *uniform_info;
+        pass_uniform_info.offset += pass->uniform_offset;
+        pass_uniform_info.range = pass->uniform_size;
+        writes[write_count++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = sets[0], .dstBinding = 0,
+            .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .pBufferInfo = &pass_uniform_info
+        };
+    }
+
+    static const VkComponentMapping identity = {0};
+    for (size_t i = 0; i < pass->sampler_count; ++i) {
+        ReshadeSampler *sampler = &pass->samplers[i];
+        TexBackend *image = sampler_source(sampler, current_color);
+        if (!image || !image->image)
+            return execute_pass_fail(failure_reason, failure_capacity, "compute sampled-image source is unavailable");
+        for (size_t j = 0; j < pass->storage_binding_count; ++j) {
+            if (sampler->texture_index == pass->storage_bindings[j].texture_index)
+                return execute_pass_fail(failure_reason, failure_capacity,
+                                         "compute pass has a sampled/storage read-write alias");
+        }
+        bool view_ok = true;
+        const VkFormat view = sampler->scene_depth ? image->format
+            : view_format(image->format, sampler->srgb, &view_ok);
+        const VkImageAspectFlags aspect = sampler->scene_depth
+            ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        const uint32_t mip = sampler->scene_depth ? vk_present_depth_level() : 0;
+        const uint32_t layer = sampler->scene_depth ? vk_present_depth_layer() : 0;
+        if (!view_ok || (sampler->scene_depth && !(image->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)))
+            return execute_pass_fail(failure_reason, failure_capacity, "compute sampler image view format/aspect is unsupported");
+        if (mip >= image->levels || layer >= image->layers)
+            return execute_pass_fail(failure_reason, failure_capacity, "compute sampler mip/layer is outside the source image");
+        VkImageView image_view = vk_image_view(image, VK_IMAGE_VIEW_TYPE_2D, view,
+                                               mip, 1, layer, 1, identity, aspect);
+        if (!image_view)
+            return execute_pass_fail(failure_reason, failure_capacity, "could not create compute sampled-image view");
+        const bool linear_supported =
+            (vk_format_features(view) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+        const bool nearest_fallback = sampler->linear_filter_requested && !linear_supported;
+        if (nearest_fallback && !sampler->nearest_sampler)
+            return execute_pass_fail(failure_reason, failure_capacity, "compute sampler requires an unavailable nearest-filter fallback");
+        if (!sampler->filter_state_known || sampler->filter_fallback_active != nearest_fallback) {
+            diag_log_detail("[shader][reshade][detail] compute sampler filter technique=%s pass=%s binding=%u format=%d requested=%#x selected=%s linear_feature=%u\n",
+                            pass->technique_name, pass->pass_name, sampler->binding,
+                            view, sampler->filter, nearest_fallback ? "nearest-fallback" : "declared",
+                            (unsigned)linear_supported);
+            sampler->filter_state_known = true;
+            sampler->filter_fallback_active = nearest_fallback;
+        }
+        sampled_infos[i] = (VkDescriptorImageInfo){
+            .sampler = nearest_fallback ? sampler->nearest_sampler : sampler->sampler,
+            .imageView = image_view,
+            .imageLayout = VK_IMAGE_LAYOUT_GENERAL
+        };
+        writes[write_count++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = sets[1], .dstBinding = sampler->binding,
+            .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &sampled_infos[i]
+        };
+    }
+
+    for (size_t i = 0; i < pass->storage_binding_count; ++i) {
+        const ReshadeStorageBinding *binding = &pass->storage_bindings[i];
+        if (binding->texture_index < 0 ||
+            (size_t)binding->texture_index >= g_reshade.texture_count)
+            return execute_pass_fail(failure_reason, failure_capacity, "compute storage binding references an invalid texture index");
+        ReshadeTexture *texture = &g_reshade.textures[binding->texture_index];
+        TexBackend *image = &texture->backend;
+        if (!texture->allocated || !image->image || !texture->info.storage_access ||
+            !(image->aspect & VK_IMAGE_ASPECT_COLOR_BIT))
+            return execute_pass_fail(failure_reason, failure_capacity, "compute storage target is no longer a valid allocated storage image");
+        if (binding->level >= image->levels)
+            return execute_pass_fail(failure_reason, failure_capacity, "compute storage mip level is outside the target image");
+        VkImageView image_view = vk_image_view(image, VK_IMAGE_VIEW_TYPE_2D,
+                                               image->format, binding->level, 1, 0, 1,
+                                               identity, VK_IMAGE_ASPECT_COLOR_BIT);
+        if (!image_view)
+            return execute_pass_fail(failure_reason, failure_capacity, "could not create compute storage-image view");
+        storage_infos[i] = (VkDescriptorImageInfo){
+            .sampler = VK_NULL_HANDLE,
+            .imageView = image_view,
+            .imageLayout = VK_IMAGE_LAYOUT_GENERAL
+        };
+        writes[write_count++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = sets[2], .dstBinding = binding->binding,
+            .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            .pImageInfo = &storage_infos[i]
+        };
+    }
+
+    if (write_count) vkUpdateDescriptorSets(g_vk.dev, write_count, writes, 0, NULL);
+    vk_full_barrier(cb);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pass->pipeline);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pass->layout,
+                            0, 3, sets, 0, NULL);
+    vkCmdDispatch(cb, pass->dispatch_x, pass->dispatch_y, pass->dispatch_z);
+    vk_full_barrier(cb);
+
+    if (pass->generate_mipmaps) {
+        for (size_t i = 0; i < pass->storage_binding_count; ++i) {
+            const ReshadeStorageBinding *binding = &pass->storage_bindings[i];
+            if (binding->level != 0) {
+                diag_log_detail("[shader][reshade][detail] compute mipmap generation skipped technique=%s pass=%s texture_index=%d written_mip=%u (only base-mip writes can regenerate the full chain)\n",
+                                pass->technique_name, pass->pass_name,
+                                binding->texture_index, binding->level);
+                continue;
+            }
+            TexBackend *target = &g_reshade.textures[binding->texture_index].backend;
+            if (target->levels > 1 && !generate_target_mipmaps(cb, target))
+                return execute_pass_fail(failure_reason, failure_capacity, "compute storage-image mipmap generation failed");
+        }
+    }
+    diag_log_detail("[shader][reshade][detail] compute dispatch complete technique=%s pass=%s groups=%ux%ux%u samplers=%zu storage_images=%zu\n",
+                    pass->technique_name, pass->pass_name, pass->dispatch_x,
+                    pass->dispatch_y, pass->dispatch_z,
+                    pass->sampler_count, pass->storage_binding_count);
+    return true;
+}
+
 static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
                          TexBackend *current_color, int current_backbuffer,
                          const VkDescriptorBufferInfo *uniform_info,
                          TexBackend **next_color, int *next_backbuffer,
                          char *failure_reason, size_t failure_capacity) {
     if (failure_reason && failure_capacity) failure_reason[0] = '\0';
+    if (pass->is_compute)
+        return execute_compute_pass(cb, pass, current_color, uniform_info,
+                                    failure_reason, failure_capacity);
     if (!pass->output_count || pass->output_count > MHGU_RESHADEFX_RENDER_TARGETS)
         return execute_pass_fail(failure_reason, failure_capacity, "pass has an invalid output attachment count");
     TexBackend *outputs[MHGU_RESHADEFX_RENDER_TARGETS] = {0};
