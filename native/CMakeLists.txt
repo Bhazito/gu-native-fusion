@@ -55,7 +55,6 @@ set(FSR_CXX ${FSR}/src/ffx_vk_fsr3_portable.cpp ${FSR}/src/ffx_fsr3_shaderblobs.
 # Vulkan technique/pass execution is integrated separately; the ordinary GLSL shader system remains independent.
 set(RESHADEFX_DIR ${S}/third_party/reshadefx)
 set(RESHADEFX_SRC
-  ${RESHADEFX_DIR}/source/effect_codegen_glsl.cpp
   ${RESHADEFX_DIR}/source/effect_codegen_spirv.cpp
   ${RESHADEFX_DIR}/source/effect_expression.cpp
   ${RESHADEFX_DIR}/source/effect_lexer.cpp
