@@ -30,6 +30,20 @@
 #include <pthread.h>
 #include <limits.h>
 #include <sched.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#if defined(__has_include)
+#if __has_include(<linux/userfaultfd.h>)
+#include <linux/userfaultfd.h>
+#if defined(UFFDIO_WRITEPROTECT_MODE_WP) && defined(UFFDIO_REGISTER_MODE_WP) && \
+    defined(UFFD_PAGEFAULT_FLAG_WP) && defined(UFFD_FEATURE_PAGEFAULT_FLAG_WP) && \
+    defined(UFFD_USER_MODE_ONLY) && defined(__NR_userfaultfd)
+#define HAVE_UFFD_WP 1
+#endif
+#endif
+#endif
 #include <signal.h>
 #include <spawn.h>
 #include <stdatomic.h>
@@ -71,10 +85,258 @@ static uint64_t g_lo, g_hi;
 enum { CHUNK_FREE = 0, CHUNK_BUSY, CHUNK_READY };
 static _Atomic unsigned char g_chunk[MAX_CHUNKS];
 
+// Synchronous userfaultfd write protection. The existing mprotect tracker below remains the fallback.
+// Android kernels may deny userfaultfd to apps; in that case this backend is simply skipped.
+#ifdef HAVE_UFFD_WP
+static _Atomic int g_ww = -7;  // 1 active, negative: why UFFD is unavailable/disabled
+static int g_uffd = -1;
+static bool g_ww_populate;
+static uint64_t g_pg;
+static _Atomic uint64_t *g_dirty;  // one bit per host page: written since last reported/protected
+static pthread_mutex_t g_ww_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t g_ww_faults;
+static _Atomic bool g_ww_fallback_said;
+
+static uint64_t ww_bit(uint64_t addr, _Atomic uint64_t **word) {
+    uint64_t i = (addr - g_lo) / g_pg;
+    *word = &g_dirty[i >> 6];
+    return 1ull << (i & 63);
+}
+static bool ww_dirty(uint64_t addr) {
+    _Atomic uint64_t *w; uint64_t b = ww_bit(addr, &w);
+    return (atomic_load_explicit(w, memory_order_relaxed) & b) != 0;
+}
+static void ww_dirty_set(uint64_t addr) {
+    _Atomic uint64_t *w; uint64_t b = ww_bit(addr, &w);
+    atomic_fetch_or_explicit(w, b, memory_order_relaxed);
+}
+static void ww_dirty_clear(uint64_t addr) {
+    _Atomic uint64_t *w; uint64_t b = ww_bit(addr, &w);
+    atomic_fetch_and_explicit(w, ~b, memory_order_relaxed);
+}
+
+static int ww_open(void) {
+    int fd = (int)syscall(__NR_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
+    if (fd < 0) fd = (int)syscall(__NR_userfaultfd, O_CLOEXEC | O_NONBLOCK);  // older kernels: no USER_MODE_ONLY flag
+    return fd;
+}
+
+static void ww_unprotect_all(void) {
+    if (g_uffd < 0) return;
+    pthread_mutex_lock(&g_ww_lock);
+    for (uint64_t i = 0; i < MAX_CHUNKS && g_lo + i * COMMIT_CHUNK < g_hi; i++) {
+        if (atomic_load(&g_chunk[i]) != CHUNK_READY) continue;
+        struct uffdio_writeprotect wp = {
+            .range = {.start = g_lo + i * COMMIT_CHUNK, .len = COMMIT_CHUNK}, .mode = 0
+        };
+        (void)ioctl(g_uffd, UFFDIO_WRITEPROTECT, &wp);  // unregistered ranges simply return an error
+    }
+    pthread_mutex_unlock(&g_ww_lock);
+}
+
+static void *ww_thread(void *unused) {
+    (void)unused;
+    plat_thread_name("uffd-write");
+    struct uffd_msg msg[32];
+    struct pollfd p = {.fd = g_uffd, .events = POLLIN};
+    for (;;) {
+        int ready = poll(&p, 1, -1);
+        if (ready <= 0) { if (errno == EINTR) continue; continue; }
+        ssize_t n = read(g_uffd, msg, sizeof msg);
+        if (n < 0) { if (errno == EINTR || errno == EAGAIN) continue; continue; }
+        if (!n) continue;
+        for (ssize_t i = 0; i < n / (ssize_t)sizeof *msg; i++) {
+            if (msg[i].event != UFFD_EVENT_PAGEFAULT || !(msg[i].arg.pagefault.flags & UFFD_PAGEFAULT_FLAG_WP)) continue;
+            uint64_t addr = msg[i].arg.pagefault.address & ~(g_pg - 1);
+            pthread_mutex_lock(&g_ww_lock);
+            if (addr >= g_lo && addr < g_hi) ww_dirty_set(addr);
+            struct uffdio_writeprotect wp = {.range = {.start = addr, .len = g_pg}, .mode = 0};
+            if (ioctl(g_uffd, UFFDIO_WRITEPROTECT, &wp)) {
+                atomic_store(&g_ww, -8);
+                uint64_t chunk = g_lo + ((addr - g_lo) / COMMIT_CHUNK) * COMMIT_CHUNK;
+                struct uffdio_range unregister = {.start = chunk, .len = COMMIT_CHUNK};
+                struct uffdio_range wake = {.start = addr, .len = g_pg};
+                (void)ioctl(g_uffd, UFFDIO_UNREGISTER, &unregister);
+                (void)mprotect((void *)(uintptr_t)chunk, COMMIT_CHUNK, PROT_READ | PROT_WRITE);
+                (void)ioctl(g_uffd, UFFDIO_WAKE, &wake);
+            } else {
+                atomic_fetch_add_explicit(&g_ww_faults, 1, memory_order_relaxed);
+            }
+            pthread_mutex_unlock(&g_ww_lock);
+            if (atomic_load(&g_ww) != 1) {
+                if (!atomic_exchange(&g_ww_fallback_said, true))
+                    fprintf(stderr, "[plat] userfaultfd fault recovery failed; switching to mprotect tracking\n");
+                ww_unprotect_all();
+            }
+        }
+    }
+    return NULL;
+}
+
+static void ww_init(void) {
+    const char *env = getenv("MHGU_WRITE_WATCH");
+    if (getenv("MHGU_NO_WRITE_WATCH") || (env && !strcmp(env, "0"))) { atomic_store(&g_ww, -2); return; }
+    if (env && !strcmp(env, "mprotect")) { atomic_store(&g_ww, -9); return; }
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0 || ((uint64_t)page & ((uint64_t)page - 1)) ||
+        (uint64_t)page > COMMIT_CHUNK || COMMIT_CHUNK % (uint64_t)page) {
+        atomic_store(&g_ww, -5); return;
+    }
+    g_pg = (uint64_t)page;
+    int fd = ww_open();
+    if (fd < 0) { atomic_store(&g_ww, -3); return; }
+    struct uffdio_api probe = {.api = UFFD_API};
+    int bad = ioctl(fd, UFFDIO_API, &probe);
+    close(fd);
+    if (bad || !(probe.features & UFFD_FEATURE_PAGEFAULT_FLAG_WP)) { atomic_store(&g_ww, -4); return; }
+    uint64_t features = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
+#ifdef UFFD_FEATURE_WP_UNPOPULATED
+    if (probe.features & UFFD_FEATURE_WP_UNPOPULATED) features |= UFFD_FEATURE_WP_UNPOPULATED;
+#endif
+    g_ww_populate =
+#ifdef UFFD_FEATURE_WP_UNPOPULATED
+        !(features & UFFD_FEATURE_WP_UNPOPULATED);
+#else
+        true;
+#endif
+    size_t words = (size_t)(((g_hi - g_lo) / g_pg + 63) / 64);
+    g_dirty = calloc(words, sizeof *g_dirty);
+    if (!g_dirty) { atomic_store(&g_ww, -5); return; }
+    memset((void *)g_dirty, 0xff, words * sizeof *g_dirty);  // none protected yet: report as written
+    fd = ww_open();
+    if (fd < 0) { free((void *)g_dirty); g_dirty = NULL; atomic_store(&g_ww, -3); return; }
+    struct uffdio_api api = {.api = UFFD_API, .features = features};
+    if (ioctl(fd, UFFDIO_API, &api)) {
+        close(fd); free((void *)g_dirty); g_dirty = NULL; atomic_store(&g_ww, -4); return;
+    }
+    g_uffd = fd;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, ww_thread, NULL)) {
+        close(fd); g_uffd = -1; free((void *)g_dirty); g_dirty = NULL; atomic_store(&g_ww, -5); return;
+    }
+    pthread_detach(thread);
+    atomic_store_explicit(&g_ww, 1, memory_order_release);
+}
+
+static bool ww_register_chunk(uint64_t base) {
+    if (atomic_load_explicit(&g_ww, memory_order_acquire) != 1) return false;
+    struct uffdio_register r = {.range = {.start = base, .len = COMMIT_CHUNK}, .mode = UFFDIO_REGISTER_MODE_WP};
+    if (ioctl(g_uffd, UFFDIO_REGISTER, &r)) {
+        atomic_store(&g_ww, -6);  // chunk_back may run in a SIGSEGV handler: defer logging to the query path
+        return false;
+    }
+    return true;
+}
+
+static void ww_start_late(void) {
+    ww_init();
+    if (atomic_load(&g_ww) != 1) return;
+    for (uint64_t i = 0; i < MAX_CHUNKS && g_lo + i * COMMIT_CHUNK < g_hi; i++) {
+        if (atomic_load(&g_chunk[i]) != CHUNK_READY) continue;
+        uint64_t base = g_lo + i * COMMIT_CHUNK;
+        if (g_ww_populate) {
+            for (uint64_t p = base; p < base + COMMIT_CHUNK; p += g_pg)
+                __atomic_fetch_or((uint8_t *)(uintptr_t)p, 0, __ATOMIC_RELAXED);
+        }
+        if (!ww_register_chunk(base)) {
+            if (!atomic_exchange(&g_ww_fallback_said, true))
+                fprintf(stderr, "[plat] userfaultfd chunk registration failed; switching to mprotect tracking\n");
+            ww_unprotect_all();
+            return;
+        }
+    }
+    fprintf(stderr, "[plat] page write tracking: userfaultfd synchronous, %llu KB host pages\n",
+            (unsigned long long)(g_pg >> 10));
+}
+
+static int ww_written_sync(uint64_t addr, uint64_t size, uint64_t *pages, int max) {
+    if (!size) return 0;
+    if (atomic_load_explicit(&g_ww, memory_order_acquire) != 1 || max <= 0 || addr < g_lo || addr >= g_hi || size > g_hi - addr)
+        return -1;
+    uint64_t a0 = addr & ~(g_pg - 1), end = addr + size;
+    uint64_t e = (end + g_pg - 1) & ~(g_pg - 1);
+    if (e > g_hi) e = g_hi;
+    plat_commit(a0, e - a0);  // backs/registers all chunks before the query
+    if (atomic_load_explicit(&g_ww, memory_order_acquire) != 1) {
+        if (!atomic_exchange(&g_ww_fallback_said, true))
+            fprintf(stderr, "[plat] userfaultfd registration failed (reason %d); switching to mprotect tracking\n", atomic_load(&g_ww));
+        ww_unprotect_all();
+        return -1;
+    }
+    pthread_mutex_lock(&g_ww_lock);
+    int n = 0;
+    for (uint64_t p = a0; p < e && n < max; p += g_pg)
+        if (ww_dirty(p)) pages[n++] = p;
+    bool all = n >= max;  // overflow: protect the full range; caller treats it all as changed
+    bool ok = true;
+    for (uint64_t p = a0; p < e && ok;) {
+        if (!all && !ww_dirty(p)) { p += g_pg; continue; }
+        uint64_t q = p + g_pg;
+        uint64_t chunk_end = (p & ~(COMMIT_CHUNK - 1)) + COMMIT_CHUNK;
+        while (q < e && q < chunk_end && (all || ww_dirty(q))) q += g_pg;
+        struct uffdio_writeprotect wp = {.range = {.start = p, .len = q - p}, .mode = UFFDIO_WRITEPROTECT_MODE_WP};
+        if (ioctl(g_uffd, UFFDIO_WRITEPROTECT, &wp)) ok = false;
+        else for (uint64_t k = p; k < q; k += g_pg) ww_dirty_clear(k);
+        p = q;
+    }
+    pthread_mutex_unlock(&g_ww_lock);
+    if (!ok) {
+        atomic_store(&g_ww, -8);
+        if (!atomic_exchange(&g_ww_fallback_said, true))
+            fprintf(stderr, "[plat] userfaultfd page re-protection failed (%s); switching to mprotect tracking\n", strerror(errno));
+        ww_unprotect_all();
+        return -1;
+    }
+    return n;
+}
+
+static void ww_forget(uint64_t addr, uint64_t size) {
+    uint64_t end = size > UINT64_MAX - addr ? UINT64_MAX : addr + size;
+    if (atomic_load_explicit(&g_ww, memory_order_acquire) != 1 || !size || addr >= g_hi || end <= g_lo) return;
+    uint64_t a = addr < g_lo ? g_lo : addr;
+    uint64_t z = end > g_hi ? g_hi : end;
+    uint64_t a0 = a & ~(g_pg - 1), e = (z + g_pg - 1) & ~(g_pg - 1);
+    if (e > g_hi) e = g_hi;
+    bool failed = false;
+    pthread_mutex_lock(&g_ww_lock);
+    for (uint64_t p = a0; p < e; p += g_pg) {
+        if (atomic_load(&g_chunk[(p - g_lo) / COMMIT_CHUNK]) != CHUNK_READY) continue;
+        struct uffdio_writeprotect wp = {.range = {.start = p, .len = g_pg}, .mode = 0};
+        if (ioctl(g_uffd, UFFDIO_WRITEPROTECT, &wp)) {
+            atomic_store(&g_ww, -8);
+            failed = true;
+            break;
+        }
+        ww_dirty_set(p);
+    }
+    pthread_mutex_unlock(&g_ww_lock);
+    if (failed) {
+        if (!atomic_exchange(&g_ww_fallback_said, true))
+            fprintf(stderr, "[plat] userfaultfd could not release explicit-protection range; switching to mprotect tracking\n");
+        ww_unprotect_all();
+    }
+}
+#else
+static int g_ww = -7;
+static void ww_start_late(void) {
+    const char *env = getenv("MHGU_WRITE_WATCH");
+    if (getenv("MHGU_NO_WRITE_WATCH") || (env && !strcmp(env, "0"))) g_ww = -2;
+    else if (env && !strcmp(env, "mprotect")) g_ww = -9;
+}
+static void ww_forget(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
+#endif
+
 static bool chunk_back(uint64_t base) {
-    void *p = mmap((void *)(uintptr_t)base, COMMIT_CHUNK, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
-    return p == (void *)(uintptr_t)base;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE;
+#ifdef HAVE_UFFD_WP
+    if (atomic_load(&g_ww) == 1 && g_ww_populate) flags |= MAP_POPULATE;
+#endif
+    void *p = mmap((void *)(uintptr_t)base, COMMIT_CHUNK, PROT_READ | PROT_WRITE, flags, -1, 0);
+    if (p != (void *)(uintptr_t)base) return false;
+#ifdef HAVE_UFFD_WP
+    if (atomic_load(&g_ww) == 1) (void)ww_register_chunk(base);
+#endif
+    return true;
 }
 
 // The faulting address is inside the window and its chunk is not backed: back it. True = resume the instruction.
@@ -315,6 +577,7 @@ static pthread_once_t wt_once = PTHREAD_ONCE_INIT;
 
 static void wt_init(void) {
     int on = 0, mmc = 65530;
+    const char *watch = getenv("MHGU_WRITE_WATCH");
     FILE *f = fopen("/proc/sys/vm/max_map_count", "r");
     if (f) {
         if (fscanf(f, "%d", &mmc) != 1) mmc = 65530;
@@ -323,8 +586,8 @@ static void wt_init(void) {
     // (two map entries per read-only run at worst; 25000 left for the rest: the GPU driver maps every allocation)
     wt_max_runs = (mmc - 25000) / 2;
     long pg = sysconf(_SC_PAGESIZE);
-    if (getenv("MHGU_NO_WRITE_WATCH"))
-        fprintf(stderr, "[plat] page write tracking off (MHGU_NO_WRITE_WATCH)\n");
+    if (getenv("MHGU_NO_WRITE_WATCH") || (watch && !strcmp(watch, "0")) || g_ww == -2)
+        fprintf(stderr, "[plat] page write tracking off (disabled by environment)\n");
     else if (pg <= 0 || (uint64_t)pg > WT_BLOCK || !g_lo || (g_lo & (WT_BLOCK - 1)) || g_hi - g_lo > WT_BLOCKS * WT_BLOCK)
         fprintf(stderr, "[plat] page write tracking off (page size %ld)\n", pg);
     else if (wt_max_runs < 1024)
@@ -423,6 +686,13 @@ void plat_commit(uint64_t addr, uint64_t size) {
 
 // Reports what GetWriteWatch would, in 4 KB pages, and arms what it reports (see "page write tracking" above).
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page) {
+#ifdef HAVE_UFFD_WP
+    if (atomic_load_explicit(&g_ww, memory_order_acquire) == 1) {
+        *page = g_pg;
+        return ww_written_sync(addr, size, pages, max);
+    }
+    if (atomic_load(&g_ww) == -2) return -1;
+#endif
     pthread_once(&wt_once, wt_init);
     if (atomic_load(&g_wt) <= 0 || addr < g_lo || addr > g_hi || size > g_hi - addr || max <= 0) return -1;
     *page = PLAT_PAGE;
@@ -500,22 +770,56 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
 }
 
 const char *plat_write_watch_mode(void) {
+#ifdef HAVE_UFFD_WP
+    int mode = atomic_load_explicit(&g_ww, memory_order_acquire);
+    if (mode == 1) return "userfaultfd, synchronous write-protect";
+    if (mode == -2) return "off (disabled by environment)";
+#endif
     pthread_once(&wt_once, wt_init);
-    if (atomic_load(&g_wt) <= 0) return "off (mprotect page write tracking)";
+    if (atomic_load(&g_wt) <= 0) return "off (page write tracking unavailable)";
     if (atomic_load(&g_wt_dead)) return "mprotect, 16 KB blocks (stopped after protection failure)";
-    return "mprotect, 16 KB blocks";
+    return "mprotect, 16 KB blocks (fallback)";
 }
 
 uint64_t plat_write_watch_faults(void) {
-    return atomic_load_explicit(&wt_faults_total, memory_order_relaxed);
+    return atomic_load_explicit(&wt_faults_total, memory_order_relaxed)
+#ifdef HAVE_UFFD_WP
+         + atomic_load_explicit(&g_ww_faults, memory_order_relaxed)
+#endif
+        ;
 }
 
 // pread for buffers that may be guest memory: an armed page there makes the kernel fail (EFAULT) or stop short where a
 // store would just fault, so the range is disarmed first and again on EFAULT (a query may arm it meanwhile), and a short
 // read goes on (only the end of the file stops it). Refused again and again: through a buffer of ours, whose copy into
 // guest memory faults like any store - only into guest memory: anywhere else EFAULT is a bad pointer, the caller's.
-ssize_t plat_pread(int fd, void *buf, size_t n, off_t off) {
+ssize_t plat_pread_guest(int fd, void *buf, size_t n, off_t off) {
     uint64_t a = (uint64_t)(uintptr_t)buf;
+#ifdef HAVE_UFFD_WP
+    // UFFD_USER_MODE_ONLY cannot service kernel-mode writes to protected pages. Read to a host buffer, then
+    // memcpy into guest memory so the synchronous fault worker can mark/unprotect those pages.
+    uint64_t end = n > UINT64_MAX - a ? UINT64_MAX : a + n;
+    if (atomic_load_explicit(&g_ww, memory_order_acquire) == 1 && n && a < g_hi && end > g_lo) {
+        static __thread uint8_t *bounce;
+        enum { BOUNCE_SIZE = 256 << 10 };
+        if (!bounce && !(bounce = malloc(BOUNCE_SIZE))) { errno = ENOMEM; return -1; }
+        size_t done = 0;
+        while (done < n) {
+            uint64_t at = a + done;
+            size_t step = n - done < BOUNCE_SIZE ? n - done : BOUNCE_SIZE;
+            bool guest = at >= g_lo && at < g_hi;
+            if (guest && step > g_hi - at) step = (size_t)(g_hi - at);
+            if (!guest && at < g_lo && step > g_lo - at) step = (size_t)(g_lo - at);
+            ssize_t r = pread(fd, guest ? bounce : (uint8_t *)buf + done, step, off + (off_t)done);
+            if (r < 0 && errno == EINTR) continue;
+            if (r < 0) return done ? (ssize_t)done : -1;
+            if (r == 0) break;
+            if (guest) memcpy((uint8_t *)buf + done, bounce, (size_t)r);
+            done += (size_t)r;
+        }
+        return (ssize_t)done;
+    }
+#endif
     // (not decided yet, -1: the careful way, the first query may be arming right now)
     if (!atomic_load(&g_wt) || a >= g_hi || a + n <= g_lo) return pread(fd, buf, n, off);
     size_t done = 0;
@@ -560,6 +864,7 @@ int plat_protect(uint64_t addr, uint64_t size, int prot) {
     int p = prot == PLAT_PROT_NONE ? PROT_NONE : prot == PLAT_PROT_READ ? PROT_READ : PROT_READ | PROT_WRITE;
     if (addr >= g_lo && addr < g_hi) {
         plat_commit(addr, size);
+        ww_forget(addr, size);
         wt_forget(addr, size);
     }
     return mprotect((void *)(uintptr_t)addr, size, p) == 0 ? 0 : -1;
@@ -606,6 +911,12 @@ void plat_init(void) {
     signal(SIGPIPE, SIG_IGN);
     const char *e = getenv("MHGU_PERF_THREADNAMES");
     __atomic_store_n(&g_thread_names, e ? atoi(e) > 0 : true, __ATOMIC_RELEASE);  // (unset: on)
+    ww_start_late();  // environment is loaded before plat_init; register any already-backed guest chunks
+#ifdef HAVE_UFFD_WP
+    if (atomic_load(&g_ww) != 1 && atomic_load(&g_ww) != -2 && atomic_load(&g_ww) != -9)
+        fprintf(stderr, "[plat] userfaultfd unavailable (reason %d); mprotect is the fallback\n", atomic_load(&g_ww));
+#endif
+    fprintf(stderr, "[plat] page write tracking mode: %s\n", plat_write_watch_mode());
 }
 
 // (platform.h) The kernel keeps 15 characters of it: a longer name is cut, never refused.

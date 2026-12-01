@@ -30,11 +30,13 @@ void plat_commit(uint64_t host_addr, uint64_t size);
 // (EFAULT, or a short read, where a store would just fault and go on): this one gets it written, and reads on past a
 // short read (short only at the end of the file). Elsewhere: pread.
 #ifdef __ANDROID__
-ssize_t plat_pread(int fd, void *buf, size_t n, off_t off);
+ssize_t plat_pread_guest(int fd, void *buf, size_t n, off_t off);
+#define plat_pread plat_pread_guest
 const char *plat_write_watch_mode(void);
 uint64_t plat_write_watch_faults(void);
 #else
 #define plat_pread pread
+#define plat_pread_guest pread
 static inline const char *plat_write_watch_mode(void) { return "platform default"; }
 static inline uint64_t plat_write_watch_faults(void) { return 0; }
 #endif
