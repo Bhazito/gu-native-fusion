@@ -190,6 +190,7 @@ int mhgu_reshade_fx_get_texture(const MhguReshadeFx *effect,
                     return static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(a))) ==
                            static_cast<unsigned char>(b);
                 })) {
+            if (annotation.value.string_data.size() >= sizeof(out->source)) return 0;
             copy_text(out->source, sizeof(out->source), annotation.value.string_data);
             break;
         }

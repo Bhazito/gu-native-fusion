@@ -577,6 +577,10 @@ static bool resolve_external_texture_path(const char *source, const char *effect
                                            char *resolved, size_t resolved_capacity,
                                            char *reason, size_t reason_capacity) {
     char relative[512] = {0};
+    if (texture_search_count && !texture_search_paths) {
+        snprintf(reason, reason_capacity, "TextureSearchPaths metadata is unavailable");
+        return false;
+    }
     if (!safe_asset_relative(source, relative, sizeof relative)) {
         snprintf(reason, reason_capacity, "external texture source path is unsafe or invalid: '%s'",
                  source ? source : "");
@@ -1269,6 +1273,11 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     if (extra_include_count > MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS ||
         (extra_include_count && !extra_include_paths)) {
         snprintf(reason, reason_capacity, "preset has too many include search paths");
+        return false;
+    }
+    if (extra_texture_count > MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS ||
+        (extra_texture_count && !extra_texture_paths)) {
+        snprintf(reason, reason_capacity, "preset has too many texture search paths");
         return false;
     }
     snprintf(effect_directory, sizeof effect_directory, "%s", source_path ? source_path : "");
