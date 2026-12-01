@@ -310,15 +310,19 @@ bool vk_device_luid(uint8_t luid[8]) {
 #endif
 
 // A queue family of d that can draw, compute and present to the window; UINT32_MAX: none
-static uint32_t draw_queue(VkPhysicalDevice d) {
+static uint32_t draw_queue(VkPhysicalDevice d, uint32_t *timestamp_bits) {
     uint32_t nq = 0, found = UINT32_MAX;
+    if (timestamp_bits) *timestamp_bits = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(d, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
     vkGetPhysicalDeviceQueueFamilyProperties(d, &nq, qp);
     for (uint32_t i = 0; i < nq && found == UINT32_MAX; i++) {
         VkBool32 present = VK_FALSE;
         vkGetPhysicalDeviceSurfaceSupportKHR(d, i, g_vk.surface, &present);
-        if ((qp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && present) found = i;
+        if ((qp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && present) {
+            found = i;
+            if (timestamp_bits) *timestamp_bits = qp[i].timestampValidBits;
+        }
     }
     free(qp);
     return found;
@@ -361,8 +365,10 @@ static void pick_device(void) {
         for (uint32_t i = 0; i < n; i++)
             if (score[i] >= 0 && (best < 0 || score[i] > score[best])) best = (int)i;
         if (best < 0) vk_no_driver_box("no queue"), FATAL("no graphics+present queue\n");
-        if ((g_vk.qfam = draw_queue(pd[best])) != UINT32_MAX) {
+        uint32_t timestamp_bits = 0;
+        if ((g_vk.qfam = draw_queue(pd[best], &timestamp_bits)) != UINT32_MAX) {
             g_vk.phys = pd[best];
+            g_vk.timestamp_valid_bits = timestamp_bits;
             break;
         }
         LOG("[vk] gpu %d has no queue that draws in the window: the next one\n", best);
@@ -383,6 +389,9 @@ static void pick_device(void) {
                     g_vk.props.deviceName, g_vk.props.vendorID, g_vk.props.deviceID, g_vk.props.deviceType,
                     VK_API_VERSION_MAJOR(g_vk.props.apiVersion), VK_API_VERSION_MINOR(g_vk.props.apiVersion),
                     VK_API_VERSION_PATCH(g_vk.props.apiVersion), g_vk.props.driverVersion, g_vk.qfam);
+    diag_log_detail("[vk] timestamp query capability: %s, queue valid bits %u, period %.4f ns\n",
+                    g_vk.props.limits.timestampComputeAndGraphics && g_vk.timestamp_valid_bits ? "compute+graphics" : "unavailable",
+                    g_vk.timestamp_valid_bits, g_vk.props.limits.timestampPeriod);
 }
 
 // ((debug) MHGU_HITCHLOG) VMA's device memory allocations, timed: its blocks and dedicated allocations
