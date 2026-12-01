@@ -1193,67 +1193,30 @@ void vk_reshade_poll(TexBackend *input) {
         key = reshade_hash_bytes(key, &preset_stat.st_ino, sizeof preset_stat.st_ino);
     }
 
-    MhguReshadePresetTechnique *preset_items = NULL;
-    char (*preset_search_paths)[MHGU_RESHADE_PRESET_PATH_MAX] = NULL;
+    static MhguReshadePresetTechnique preset_item_storage[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
+    static char preset_search_path_storage[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS][MHGU_RESHADE_PRESET_PATH_MAX];
+    static uint64_t preset_cache_generation = 0;
+    MhguReshadePresetTechnique *preset_items = preset_item_storage;
+    char (*preset_search_paths)[MHGU_RESHADE_PRESET_PATH_MAX] = preset_search_path_storage;
     const char *preset_search_path_ptrs[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS];
     size_t preset_count = 0, preset_search_path_count = 0;
     char preset_error[2048] = {0};
     int preset_result = 0;
     if (valid_preset && preset_ok) {
-        preset_items = (MhguReshadePresetTechnique *)calloc(
-            MHGU_RESHADE_PRESET_MAX_TECHNIQUES, sizeof(*preset_items));
-        preset_search_paths = (char (*)[MHGU_RESHADE_PRESET_PATH_MAX])calloc(
-            MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS, sizeof(*preset_search_paths));
-        if (!preset_items || !preset_search_paths) {
-            snprintf(preset_error, sizeof preset_error, "could not allocate preset runtime metadata");
-            preset_result = -1;
-        } else {
-            preset_result = mhgu_reshade_preset_resolve_runtime(
-                preset_path, root, preset_items, MHGU_RESHADE_PRESET_MAX_TECHNIQUES,
-                &preset_count, preset_search_paths, MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS,
-                &preset_search_path_count, preset_error, sizeof preset_error);
-            for (size_t i = 0; i < preset_search_path_count; ++i)
-                preset_search_path_ptrs[i] = preset_search_paths[i];
-            if (preset_result > 0) {
-                key = reshade_hash_bytes(key, &preset_count, sizeof preset_count);
-                key = reshade_hash_bytes(key, &preset_search_path_count, sizeof preset_search_path_count);
-                for (size_t i = 0; i < preset_search_path_count; ++i) {
-                    struct stat search_stat = {0};
-                    key = reshade_hash_string(key, preset_search_paths[i]);
-                    if (stat(preset_search_paths[i], &search_stat) == 0) {
-                        key = reshade_hash_bytes(key, &search_stat.st_mtime, sizeof search_stat.st_mtime);
-                        key = reshade_hash_bytes(key, &search_stat.st_ctime, sizeof search_stat.st_ctime);
-                        key = reshade_hash_bytes(key, &search_stat.st_ino, sizeof search_stat.st_ino);
-                    } else {
-                        key = reshade_hash_string(key, "unavailable-search-path");
-                    }
-                }
-                for (size_t i = 0; i < preset_count; ++i) {
-                    struct stat st = {0};
-                    if (!preset_items[i].effect_path[0] ||
-                        stat(preset_items[i].effect_path, &st) != 0 || st.st_size <= 0 ||
-                        (uint64_t)st.st_size > RESHADE_MAX_EFFECT_BYTES) {
-                        key = reshade_hash_string(key, preset_items[i].effect_path);
-                        key = reshade_hash_bytes(key, &i, sizeof i);
-                        key = reshade_hash_string(key, "missing-or-oversized");
-                        continue;
-                    }
-                    key = reshade_hash_string(key, preset_items[i].effect_path);
-                    key = reshade_hash_string(key, preset_items[i].technique_name);
-                    key = reshade_hash_bytes(key, &st.st_size, sizeof st.st_size);
-                    key = reshade_hash_bytes(key, &st.st_mtime, sizeof st.st_mtime);
-                    key = reshade_hash_bytes(key, &st.st_ctime, sizeof st.st_ctime);
-                    key = reshade_hash_bytes(key, &st.st_ino, sizeof st.st_ino);
-                }
-            } else {
-                key = reshade_hash_string(key, preset_error);
-            }
-        }
+        preset_result = mhgu_reshade_preset_resolve_runtime(
+            preset_path, root, preset_items, MHGU_RESHADE_PRESET_MAX_TECHNIQUES,
+            &preset_count, preset_search_paths, MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS,
+            &preset_search_path_count, &preset_cache_generation,
+            preset_error, sizeof preset_error);
+        for (size_t i = 0; i < preset_search_path_count; ++i)
+            preset_search_path_ptrs[i] = preset_search_paths[i];
+
+        key = reshade_hash_bytes(key, &preset_cache_generation, sizeof preset_cache_generation);
+        if (preset_result <= 0)
+            key = reshade_hash_string(key, preset_error);
     }
 
     if (g_reshade.key_valid && g_reshade.key == key) {
-        free(preset_items);
-        free(preset_search_paths);
         return;
     }
 
@@ -1265,20 +1228,14 @@ void vk_reshade_poll(TexBackend *input) {
     g_reshade.key_valid = true;
 
     if (!same_text_ci(active_system, "reshade")) {
-        free(preset_items);
-        free(preset_search_paths);
         return;
     }
     if (hdr_output) {
         LOG("[shader][reshade] HDR10 presentation is not supported by this FX executor; keeping stock HDR output\n");
-        free(preset_items);
-        free(preset_search_paths);
         return;
     }
     if (framegen_output) {
         LOG("[shader][reshade] frame generation is enabled; keeping stock presentation\n");
-        free(preset_items);
-        free(preset_search_paths);
         return;
     }
 
@@ -1287,9 +1244,7 @@ void vk_reshade_poll(TexBackend *input) {
         if (!valid_preset || !preset_ok || preset_result <= 0 || !preset_count) {
             LOG("[shader][reshade] preset '%s' could not be resolved: %s; keeping stock image\n",
                 preset_name, preset_error[0] ? preset_error : "missing or invalid .ini file");
-            free(preset_items);
-            free(preset_search_paths);
-            return;
+                    return;
         }
 
         bool compiled_effects[MHGU_RESHADE_PRESET_MAX_TECHNIQUES] = {0};
@@ -1349,22 +1304,16 @@ void vk_reshade_poll(TexBackend *input) {
             reshade_release(false);
             g_reshade.key = key;
             g_reshade.key_valid = true;
-            free(preset_items);
-            free(preset_search_paths);
-            return;
+                    return;
         }
 
         g_reshade.ready = true;
         LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets)\n",
             preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
             (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
-        free(preset_items);
-        free(preset_search_paths);
         return;
     }
 
-    free(preset_items);
-    free(preset_search_paths);
     if (!valid_effect || !source_ok) {
         LOG("[shader][reshade] selected .fx file is missing, invalid, or exceeds %u MB; keeping stock image\n",
             (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));

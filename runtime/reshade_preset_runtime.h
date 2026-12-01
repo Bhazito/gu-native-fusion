@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,7 @@ int mhgu_reshade_preset_resolve_runtime(
     char (*include_paths)[MHGU_RESHADE_PRESET_PATH_MAX],
     size_t include_capacity,
     size_t *include_count,
+    uint64_t *cache_generation,
     char *error_buffer,
     size_t error_capacity);
 

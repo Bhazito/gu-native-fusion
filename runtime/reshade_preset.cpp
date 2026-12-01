@@ -585,6 +585,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     char (*include_paths)[MHGU_RESHADE_PRESET_PATH_MAX],
     size_t include_capacity,
     size_t *include_count,
+    uint64_t *cache_generation,
     char *error_buffer,
     size_t error_capacity) {
     if (item_count) *item_count = 0;
@@ -592,7 +593,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     if (error_buffer && error_capacity) error_buffer[0] = '\0';
     if (!preset_path || !*preset_path || !shader_root || !items || !item_count ||
         !item_capacity || !include_paths || !include_capacity || !include_count ||
-        !error_buffer || error_capacity < 2) {
+        !cache_generation || !error_buffer || error_capacity < 2) {
         if (error_buffer && error_capacity)
             std::snprintf(error_buffer, error_capacity, "invalid preset resolver arguments");
         return -1;
@@ -604,6 +605,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     static std::vector<std::string> cached_include_paths;
     static std::string cached_error;
     static int cached_result = 0;
+    static uint64_t cached_generation = 0;
 
     std::lock_guard<std::mutex> lock(cache_mutex);
     auto append_metadata = [](std::string &key, const std::filesystem::path &path) {
@@ -645,13 +647,16 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         }
         if (!cached_error.empty())
             std::snprintf(error_buffer, error_capacity, "%s", cached_error.c_str());
-        if (!cached_items.empty())
-            std::copy(cached_items.begin(), cached_items.end(), items);
-        for (size_t i = 0; i < cached_include_paths.size(); ++i)
-            std::snprintf(include_paths[i], MHGU_RESHADE_PRESET_PATH_MAX, "%s",
-                          cached_include_paths[i].c_str());
+        if (*cache_generation != cached_generation) {
+            if (!cached_items.empty())
+                std::copy(cached_items.begin(), cached_items.end(), items);
+            for (size_t i = 0; i < cached_include_paths.size(); ++i)
+                std::snprintf(include_paths[i], MHGU_RESHADE_PRESET_PATH_MAX, "%s",
+                              cached_include_paths[i].c_str());
+        }
         *item_count = cached_items.size();
         *include_count = cached_include_paths.size();
+        *cache_generation = cached_generation;
         return cached_result;
     }
 
@@ -728,6 +733,8 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     cached_include_paths = search_paths;
     cached_error = error;
     cached_result = result;
+    ++cached_generation;
+    if (!cached_generation) ++cached_generation;
     cached_key = make_cache_key(cached_items, cached_include_paths);
 
     if (!cached_error.empty())
@@ -739,6 +746,8 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
                       cached_include_paths[i].c_str());
     *item_count = cached_items.size();
     *include_count = cached_include_paths.size();
+    *cache_generation = cached_generation;
     return cached_result;
 }
+
 
