@@ -41,6 +41,7 @@
 #include <ctype.h>
 #include "fsr.h"
 #include "shaders.h"
+#include "reshade.h"
 #include "bcn_gpu.h"
 #include "vk.h"
 #include "../../touch.h"
@@ -8468,7 +8469,14 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     ColourAdjust colour;
     config_live_colour(&colour);
     const bool hdr = vk_window_hdr();
-    const bool ps1 = vk_ps1_on(PS1_SCANLINES);  // ([Graphics] PS1Filter: the scanlines, below)
+    const bool ps1 = vk_ps1_on(PS1_SCANLINES);
+    const int turn = vk_window_turn();
+    // ReShade is a separate FX renderer. It may replace presentation only when its
+    // Vulkan pass was fully prepared; otherwise the stock/GLSL path below remains intact.
+    if (!hdr && vk_reshade_draw(cb, b, vx, vy, vw, vh, turn)) {
+        ss.known &= ~SS_SETS;
+        return;
+    }  // ([Graphics] PS1Filter: the scanlines, below)
     const int stock_kind = hdr ? 2 : colour_neutral(&colour) && !ps1 ? 0 : 1;
     int kind = stock_kind;
     VkPipeline p = VK_NULL_HANDLE;
@@ -8604,7 +8612,6 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     VkViewport vp = {vx, vy, vw, vh, 0, 1};
     // (the window image drawn turned for the panel, device.c MHGU_PERF_PREROTATE: the rectangle turned with it, and the
     // shader samples the picture turned back)
-    int turn = vk_window_turn();
     float W = (float)g_vk.sc_extent.width, H = (float)g_vk.sc_extent.height;
     if (turn == 1) vp = (VkViewport){H - vy - vh, vx, vh, vw, 0, 1};
     else if (turn == 3) vp = (VkViewport){vy, W - vx - vw, vh, vw, 0, 1};

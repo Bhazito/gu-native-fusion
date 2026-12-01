@@ -1893,6 +1893,8 @@ void backend_present(NvnTexture *t) {
     if (shader_needs_depth)
         vk_present_depth_resolve();  // make the paired scene depth sampleable before presentation
     vk_present_shader_poll();    // compile/switch GLSL before frame_begin opens the swapchain pass
+    extern void vk_reshade_poll(TexBackend *input, VkRenderPass render_pass);
+    vk_reshade_poll(b, sc_pass);  // compile SPIR-V and prepare the separate ReShade FX pipeline
     vk_user_shader_hud_mask_upload(b);  // rasterise/upload HUD bounds at the final image resolution
     overlay_user_textures_prepare(user_tex_view);
 #ifdef __ANDROID__
