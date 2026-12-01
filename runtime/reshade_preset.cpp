@@ -722,8 +722,10 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         }
     }
 
-    cached_items = result > 0 ? resolved : std::vector<MhguReshadePresetTechnique>();
-    cached_include_paths = result >= 0 ? search_paths : std::vector<std::string>();
+    // Keep partially resolved paths on failure too, so editing a previously
+    // unsupported enabled effect invalidates the failure cache on the next poll.
+    cached_items = resolved;
+    cached_include_paths = search_paths;
     cached_error = error;
     cached_result = result;
     cached_key = make_cache_key(cached_items, cached_include_paths);
