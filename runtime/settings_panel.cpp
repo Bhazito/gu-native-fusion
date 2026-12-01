@@ -2600,6 +2600,63 @@ static std::string selected_reshade_preset_name() {
     return shader_filename_has_extension(name, ".ini") ? name : std::string();
 }
 
+static mhgu::reshade::PresetInfo g_reshade_preset_info;
+static std::string g_reshade_preset_cache_key;
+static std::string g_reshade_preset_load_error;
+static bool g_reshade_preset_cache_ready = false;
+
+static const mhgu::reshade::PresetInfo *loaded_reshade_preset() {
+    const std::string name = selected_reshade_preset_name();
+    if (name.empty()) {
+        g_reshade_preset_cache_ready = false;
+        g_reshade_preset_cache_key.clear();
+        g_reshade_preset_load_error.clear();
+        return nullptr;
+    }
+
+    const auto preset_path = user_shader_directory() / "presets" / name;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(preset_path, ec);
+    const bool exists = !ec && std::filesystem::is_regular_file(preset_path, ec) && !ec;
+    const auto modified = exists ? std::filesystem::last_write_time(preset_path, ec) : std::filesystem::file_time_type{};
+    const std::string key = preset_path.lexically_normal().string() + "|" +
+                            (exists && !ec ? std::to_string(size) : "missing") + "|" +
+                            (exists && !ec ? std::to_string(modified.time_since_epoch().count()) : "0");
+    if (!g_reshade_preset_cache_ready || key != g_reshade_preset_cache_key) {
+        g_reshade_preset_info = {};
+        g_reshade_preset_load_error.clear();
+        g_reshade_preset_cache_key = key;
+        g_reshade_preset_cache_ready = true;
+        if (!exists || ec) {
+            g_reshade_preset_load_error = "Preset file not found: " + preset_path.string();
+            return nullptr;
+        }
+        if (!mhgu::reshade::load_preset(preset_path, user_shader_directory(),
+                                       g_reshade_preset_info, g_reshade_preset_load_error)) {
+            if (g_reshade_preset_load_error.empty())
+                g_reshade_preset_load_error = "Preset could not be parsed";
+            return nullptr;
+        }
+        LOG("[shader][reshade] parsed preset %s: %zu technique(s), %zu effect source(s), %zu missing, %zu unsupported\n",
+            name.c_str(), g_reshade_preset_info.techniques.size(), g_reshade_preset_info.source_effect_count,
+            g_reshade_preset_info.missing_dependency_count, g_reshade_preset_info.unsupported_effect_count);
+    }
+    return g_reshade_preset_load_error.empty() ? &g_reshade_preset_info : nullptr;
+}
+
+static bool save_reshade_technique(const std::filesystem::path &preset_path,
+                                   const std::string &technique, bool enabled) {
+    std::string error;
+    if (!mhgu::reshade::set_technique_enabled(preset_path, technique, enabled, error)) {
+        LOG("[shader][reshade] could not update technique %s: %s\n", technique.c_str(), error.c_str());
+        return false;
+    }
+    g_reshade_preset_cache_ready = false;
+    LOG("[shader][reshade] preset technique %s = %s\n", technique.c_str(), enabled ? "true" : "false");
+    return true;
+}
+
+
 // Renderer selection is independent of the last GLSL file and ReShade preset/effect choices.
 // Missing active_system.txt is migrated from the old format/selection markers.
 static std::string active_shader_system() {
@@ -2951,16 +3008,55 @@ void user_shader_rows(std::vector<Row> &r) {
                                    : en_es("ReShade is inactive. Selecting a preset or effect switches away from GLSL.",
                                             "ReShade está inactivo. Seleccionar un preset o efecto cambiará desde GLSL."));
         header(r, "shader.preset", en_es("ReShade preset", "Preset ReShade"));
+        const mhgu::reshade::PresetInfo *preset = nullptr;
+        std::filesystem::path preset_path;
         if (!selected_preset.empty()) {
-            const auto preset_path = user_shader_directory() / "presets" / selected_preset;
-            std::error_code ec;
-            const bool exists = std::filesystem::is_regular_file(preset_path, ec) && !ec;
+            preset_path = user_shader_directory() / "presets" / selected_preset;
+            preset = loaded_reshade_preset();
             note(r, "shader.preset.current",
-                 (exists ? en_es("Selected preset: ", "Preset seleccionado: ") : en_es("Missing preset: ", "Preset faltante: ")) +
-                     selected_preset);
-            if (!exists)
-                note(r, "shader.preset.missing", en_es("Re-import the .ini file. Shader sources are separate dependencies.",
-                                                       "Vuelve a importar el archivo .ini. Los shaders son dependencias separadas."));
+                 en_es("Selected preset: ", "Preset seleccionado: ") + selected_preset);
+            if (!preset) {
+                note(r, "shader.preset.error",
+                     en_es("Preset unavailable: ", "Preset no disponible: ") + g_reshade_preset_load_error);
+            } else {
+                char summary[180];
+                snprintf(summary, sizeof summary, "%zu technique(s), %zu effect source(s), %zu missing dependency(ies), %zu unsupported",
+                         preset->techniques.size(), preset->source_effect_count,
+                         preset->missing_dependency_count, preset->unsupported_effect_count);
+                note(r, "shader.preset.summary", summary);
+                if (renderer != "reshade") {
+                    action(r, "shader.preset.activate", en_es("Activate ReShade preset", "Activar preset ReShade"),
+                           [selected_preset]() {
+                               if (set_active_reshade_preset(selected_preset))
+                                   LOG("[shader][reshade] preset renderer selected: %s\n", selected_preset.c_str());
+                               else
+                                   LOG("[shader][reshade] could not activate preset: %s\n", selected_preset.c_str());
+                           });
+                }
+                header(r, "shader.preset.techniques", en_es("Preset techniques", "Técnicas del preset"));
+                for (size_t i = 0; i < preset->techniques.size(); ++i) {
+                    const auto technique = preset->techniques[i];
+                    Row item;
+                    item.id = "shader.technique." + technique.name;
+                    item.title = std::to_string(i + 1) + ". " + technique.name;
+                    item.value = technique.status;
+                    if (!technique.effect_file.empty()) item.value += " · " + technique.effect_file;
+                    item.warn = technique.status != "AVAILABLE";
+                    item.enabled = true;
+                    item.toggle = technique.enabled ? 1 : 0;
+                    item.adjust = [preset_path, name = technique.name](int d) {
+                        if (d != 0) save_reshade_technique(preset_path, name, d > 0);
+                    };
+                    item.activate = [preset_path, name = technique.name, enabled = technique.enabled]() {
+                        save_reshade_technique(preset_path, name, !enabled);
+                    };
+                    item.help = technique.diagnostic.empty()
+                        ? en_es("Effect source and dependencies were found and accepted by the ReShade FX compiler. The Vulkan pass executor is still pending.",
+                                "Se encontraron el efecto y sus dependencias y el compilador ReShade FX lo aceptó. El ejecutor de pases Vulkan aún está pendiente.")
+                        : technique.diagnostic;
+                    r.push_back(std::move(item));
+                }
+            }
         } else {
             note(r, "shader.preset.none", en_es("No preset imported yet. Import one .ini file to load its technique list.",
                                                  "Aún no hay un preset importado. Importa un archivo .ini para cargar su lista de técnicas."));
