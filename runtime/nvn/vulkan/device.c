@@ -913,6 +913,9 @@ static void create_device(void) {
     b->sampleRateShading = g_vk.sample_shading = h->sampleRateShading;
     b->fragmentStoresAndAtomics = h->fragmentStoresAndAtomics;
     b->vertexPipelineStoresAndAtomics = h->vertexPipelineStoresAndAtomics;
+    /* Typed ReShade storage-image formats: only request this optional feature when supported. */
+    b->shaderStorageImageExtendedFormats =
+        g_vk.shader_storage_image_extended_formats = h->shaderStorageImageExtendedFormats;
     b->robustBufferAccess = h->robustBufferAccess;  // guest shaders index cbufs freely: keep OOB reads harmless
     b->shaderClipDistance = h->shaderClipDistance;
     b->multiViewport = h->multiViewport;

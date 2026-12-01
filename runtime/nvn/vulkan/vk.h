@@ -44,6 +44,7 @@ typedef struct {
     volatile uint32_t msaa;    // samples for the 3D scene's passes (settings MSAA, as far as the GPU allows): 1 = off
     uint32_t msaa_counts;      // the sample counts MSAA can use (bits 2, 4, 8)
     bool fsr_fp16, fsr_storage_wo_format;  // FSR (fsr.c): shaderFloat16 / shaderStorageImageWriteWithoutFormat enabled
+    bool shader_storage_image_extended_formats; // typed storage-image formats for ReShade compute
     bool creation_feedback;    // VK_EXT_pipeline_creation_feedback: a pipeline build says whether the driver's cache had it
     // window
     VkSurfaceKHR surface;

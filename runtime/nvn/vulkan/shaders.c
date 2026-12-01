@@ -239,56 +239,104 @@ enum { DEC_BLOCK = 2, DEC_BUFFER_BLOCK = 3, DEC_BINDING = 33, DEC_SET = 34 };
 enum { SC_UNIFORM_CONSTANT = 0, SC_UNIFORM = 2, SC_STORAGE_BUFFER = 12 };
 
 int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
-    if (n < 5 || spv[0] != 0x07230203) return 0;
-    uint32_t bound = spv[3];
-    int32_t *binding = malloc(bound * sizeof *binding), *set = malloc(bound * sizeof *set);
+    if (!spv || n < 5 || spv[0] != 0x07230203 || !out || max < 0) return -1;
+    const uint32_t bound = spv[3];
+    if (!bound || bound > (1u << 20)) return -1;
+
+    int32_t *binding = malloc((size_t)bound * sizeof *binding);
+    int32_t *set = malloc((size_t)bound * sizeof *set);
     uint8_t *flags = calloc(bound, 1);    // 1 Block, 2 BufferBlock
-    uint32_t *op = calloc(bound, sizeof *op), *ref = calloc(bound, sizeof *ref), *sc = calloc(bound, sizeof *sc);
-    for (uint32_t i = 0; i < bound; i++) binding[i] = set[i] = -1;
+    uint32_t *op = calloc(bound, sizeof *op);
+    uint32_t *ref = calloc(bound, sizeof *ref);
+    uint32_t *sc = calloc(bound, sizeof *sc);
+    uint32_t *image_sampled = calloc(bound, sizeof *image_sampled);
+    uint32_t *image_format = calloc(bound, sizeof *image_format);
+    if (!binding || !set || !flags || !op || !ref || !sc ||
+        !image_sampled || !image_format) {
+        free(binding); free(set); free(flags); free(op); free(ref); free(sc);
+        free(image_sampled); free(image_format);
+        return -1;
+    }
+    for (uint32_t i = 0; i < bound; ++i) binding[i] = set[i] = -1;
+
+    bool malformed = false;
     for (size_t i = 5; i < n;) {
-        uint32_t wc = spv[i] >> 16, o = spv[i] & 0xFFFF;
-        if (!wc) break;
+        const uint32_t wc = spv[i] >> 16;
+        const uint32_t opcode = spv[i] & 0xFFFF;
+        if (!wc || wc > n - i) { malformed = true; break; }
         const uint32_t *w = spv + i;
-        if (o == OP_DECORATE && wc >= 3 && w[1] < bound) {
+        if (opcode == OP_DECORATE && wc >= 3 && w[1] < bound) {
             if (w[2] == DEC_BINDING && wc >= 4) binding[w[1]] = (int32_t)w[3];
             else if (w[2] == DEC_SET && wc >= 4) set[w[1]] = (int32_t)w[3];
             else if (w[2] == DEC_BLOCK) flags[w[1]] |= 1;
             else if (w[2] == DEC_BUFFER_BLOCK) flags[w[1]] |= 2;
-        } else if ((o == OP_TYPE_IMAGE || o == OP_TYPE_SAMPLER || o == OP_TYPE_SAMPLED_IMAGE || o == OP_TYPE_STRUCT) && wc >= 2 && w[1] < bound) {
-            op[w[1]] = o;
-        } else if ((o == OP_TYPE_ARRAY || o == OP_TYPE_RUNTIME_ARRAY) && wc >= 3 && w[1] < bound) {
-            op[w[1]] = o;
+        } else if ((opcode == OP_TYPE_IMAGE || opcode == OP_TYPE_SAMPLER ||
+                    opcode == OP_TYPE_SAMPLED_IMAGE || opcode == OP_TYPE_STRUCT) &&
+                   wc >= 2 && w[1] < bound) {
+            op[w[1]] = opcode;
+            /* OpTypeImage operands: Sampled is word 7 and Image Format is word 8. */
+            if (opcode == OP_TYPE_IMAGE) {
+                if (wc < 9) { malformed = true; break; }
+                image_sampled[w[1]] = w[7];
+                image_format[w[1]] = w[8];
+            }
+        } else if ((opcode == OP_TYPE_ARRAY || opcode == OP_TYPE_RUNTIME_ARRAY) &&
+                   wc >= 3 && w[1] < bound) {
+            op[w[1]] = opcode;
             ref[w[1]] = w[2];
-        } else if (o == OP_TYPE_POINTER && wc >= 4 && w[1] < bound) {
-            op[w[1]] = o;
+        } else if (opcode == OP_TYPE_POINTER && wc >= 4 && w[1] < bound) {
+            op[w[1]] = opcode;
             sc[w[1]] = w[2];
             ref[w[1]] = w[3];
-        } else if (o == OP_VARIABLE && wc >= 4 && w[2] < bound && w[1] < bound) {
-            op[w[2]] = o;
-            ref[w[2]] = w[1];  // pointer type
+        } else if (opcode == OP_VARIABLE && wc >= 4 && w[2] < bound && w[1] < bound) {
+            op[w[2]] = opcode;
+            ref[w[2]] = w[1];
             sc[w[2]] = w[3];
         }
         i += wc;
     }
-    int cnt = 0;
-    for (uint32_t id = 0; id < bound; id++) {
-        if (op[id] != OP_VARIABLE || binding[id] < 0) continue;
-        uint32_t t = ref[ref[id]];  // pointee
-        while (t < bound && (op[t] == OP_TYPE_ARRAY || op[t] == OP_TYPE_RUNTIME_ARRAY)) t = ref[t];
-        VkDescriptorType dt;
-        if (t >= bound) continue;
-        if (op[t] == OP_TYPE_SAMPLED_IMAGE) dt = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        else if (op[t] == OP_TYPE_IMAGE) dt = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        else if (op[t] == OP_TYPE_SAMPLER) dt = VK_DESCRIPTOR_TYPE_SAMPLER;
-        else if (op[t] == OP_TYPE_STRUCT && (sc[id] == SC_STORAGE_BUFFER || (flags[t] & 2))) dt = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        else if (op[t] == OP_TYPE_STRUCT && sc[id] == SC_UNIFORM) dt = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        else continue;
-        if (cnt < max)
-            out[cnt] = (VkBindingInfo){(uint32_t)(set[id] < 0 ? 0 : set[id]), (uint32_t)binding[id], dt};
-        cnt++;
+
+    int count = 0;
+    if (!malformed) {
+        for (uint32_t id = 0; id < bound; ++id) {
+            if (op[id] != OP_VARIABLE || binding[id] < 0) continue;
+            if (ref[id] >= bound || ref[ref[id]] >= bound) { malformed = true; break; }
+            uint32_t type = ref[ref[id]];
+            while (type < bound && (op[type] == OP_TYPE_ARRAY || op[type] == OP_TYPE_RUNTIME_ARRAY)) {
+                type = ref[type];
+                if (type >= bound) { malformed = true; break; }
+            }
+            if (malformed) break;
+            VkDescriptorType descriptor_type;
+            if (op[type] == OP_TYPE_SAMPLED_IMAGE) {
+                descriptor_type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            } else if (op[type] == OP_TYPE_IMAGE && image_sampled[type] == 1) {
+                descriptor_type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            } else if (op[type] == OP_TYPE_IMAGE && image_sampled[type] == 2) {
+                /* Storage images are emitted by ReShadeFX in descriptor set 2. */
+                if (image_format[type] == 0) { malformed = true; break; }
+                descriptor_type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            } else if (op[type] == OP_TYPE_SAMPLER) {
+                descriptor_type = VK_DESCRIPTOR_TYPE_SAMPLER;
+            } else if (op[type] == OP_TYPE_STRUCT &&
+                       (sc[id] == SC_STORAGE_BUFFER || (flags[type] & 2))) {
+                descriptor_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            } else if (op[type] == OP_TYPE_STRUCT && sc[id] == SC_UNIFORM && (flags[type] & 1)) {
+                descriptor_type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            } else {
+                continue;
+            }
+            if (count < max)
+                out[count] = (VkBindingInfo){(uint32_t)(set[id] < 0 ? 0 : set[id]),
+                                             (uint32_t)binding[id], descriptor_type};
+            ++count;
+        }
     }
+
     free(binding); free(set); free(flags); free(op); free(ref); free(sc);
-    return cnt > max ? max + 1 : cnt;
+    free(image_sampled); free(image_format);
+    if (malformed) return -1;
+    return count > max ? max + 1 : count;
 }
 
 VkDescriptorSetLayout vk_set_layout(const VkBindingInfo *b, int n, uint32_t set, VkShaderStageFlags stages) {
