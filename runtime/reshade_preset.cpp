@@ -518,6 +518,7 @@ bool set_technique_enabled(const std::filesystem::path &preset_path,
             continue;
         }
         if (!in_techniques) continue;
+        technique_insert_at = i + 1;
         const size_t equal = lines[i].find('=');
         if (equal == std::string::npos || lower(trim(lines[i].substr(0, equal))) != lower(technique)) continue;
         size_t comment = std::string::npos;
