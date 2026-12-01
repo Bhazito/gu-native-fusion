@@ -56,7 +56,7 @@ _Static_assert(offsetof(Cpu, _pad) == 128 && JO_RET >= offsetof(Cpu, _pad) + 16 
                "JIT fields must not overlap dispatch/hook state or Cpu registers");
 #define JF(c, o) (*(uint32_t *)((uint8_t *)(c) + (o)))
 
-#define JIT_ARENA (8u << 20)
+#define JIT_ARENA (32u << 20)  // per guest thread; larger arena reduces block-cache resets
 #define JIT_SLOTS 8192
 #define JIT_MAX 48
 #define JIT_GUARD (64u << 10)  // room a block may need (code and its ops), at most
