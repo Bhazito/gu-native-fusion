@@ -93,6 +93,14 @@ typedef struct {
     uint32_t stencil_read_mask, stencil_write_mask, stencil_reference;
     VkCompareOp stencil_compare_op;
     VkStencilOp stencil_pass_op, stencil_fail_op, stencil_depth_fail_op;
+    uint32_t blend_enable[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t source_color_blend_factor[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t dest_color_blend_factor[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t color_blend_op[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t source_alpha_blend_factor[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t dest_alpha_blend_factor[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t alpha_blend_op[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t color_write_mask[MHGU_RESHADEFX_RENDER_TARGETS];
     bool uses_uniforms;
     size_t texture_base;
     size_t texture_count;
@@ -1867,6 +1875,18 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
 
     pass->clear_output = (info->flags & 2u) != 0;
     pass->generate_mipmaps = (info->flags & 1u) != 0;
+    if (pass->generate_mipmaps && pass->srgb_write) {
+        for (uint32_t i = 0; i < pass->output_count; ++i) {
+            const int32_t texture_index = pass->output_textures[i];
+            if (texture_index >= 0 &&
+                g_reshade.textures[texture_index].backend.levels > 1) {
+                snprintf(reason, reason_capacity,
+                         "sRGB output with mipmap generation is not supported for target '%s'",
+                         info->render_targets[i]);
+                return false;
+            }
+        }
+    }
     if (pass->generate_mipmaps) {
         for (uint32_t i = 0; i < pass->output_count; ++i) {
             const int32_t texture_index = pass->output_textures[i];
@@ -2038,6 +2058,14 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     };
     VkPipelineColorBlendAttachmentState blend_attachments[MHGU_RESHADEFX_RENDER_TARGETS] = {0};
     for (uint32_t i = 0; i < pass->output_count; ++i) {
+        pass->blend_enable[i] = info->blend_enable[i];
+        pass->source_color_blend_factor[i] = info->source_color_blend_factor[i];
+        pass->dest_color_blend_factor[i] = info->dest_color_blend_factor[i];
+        pass->color_blend_op[i] = info->color_blend_op[i];
+        pass->source_alpha_blend_factor[i] = info->source_alpha_blend_factor[i];
+        pass->dest_alpha_blend_factor[i] = info->dest_alpha_blend_factor[i];
+        pass->alpha_blend_op[i] = info->alpha_blend_op[i];
+        pass->color_write_mask[i] = info->render_target_write_mask[i];
         blend_attachments[i].blendEnable = info->blend_enable[i] ? VK_TRUE : VK_FALSE;
         blend_attachments[i].srcColorBlendFactor = reshade_blend_factor(info->source_color_blend_factor[i]);
         blend_attachments[i].dstColorBlendFactor = reshade_blend_factor(info->dest_color_blend_factor[i]);
@@ -2542,8 +2570,16 @@ void vk_reshade_poll(TexBackend *input) {
                             pass->stencil_reference, pass->stencil_read_mask, pass->stencil_write_mask,
                             pass->sampler_count, pass->uniform_size, pass->topology, pass->vertex_count);
             for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index)
-                diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] output[%u]=%d\n",
-                                i, output_index, pass->output_textures[output_index]);
+                diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] output[%u]=%d blend=%u src_color=%u dst_color=%u color_op=%u src_alpha=%u dst_alpha=%u alpha_op=%u write_mask=%#x\n",
+                                i, output_index, pass->output_textures[output_index],
+                                pass->blend_enable[output_index],
+                                pass->source_color_blend_factor[output_index],
+                                pass->dest_color_blend_factor[output_index],
+                                pass->color_blend_op[output_index],
+                                pass->source_alpha_blend_factor[output_index],
+                                pass->dest_alpha_blend_factor[output_index],
+                                pass->alpha_blend_op[output_index],
+                                pass->color_write_mask[output_index]);
             for (size_t j = 0; j < pass->sampler_count; ++j) {
                 const ReshadeSampler *sampler = &pass->samplers[j];
                 diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] sampler[%zu] binding=%u texture_index=%d scene_depth=%u srgb=%u filter=%#x linear_requested=%u nearest_fallback=%u anisotropy_requested=%u anisotropy_active=%u filter_fallback_active=%u\n",
