@@ -526,7 +526,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
                 : vf == VK_FORMAT_BC6H_SFLOAT_BLOCK                                           ? BCN_BC6HS
                 : vf == VK_FORMAT_BC6H_UFLOAT_BLOCK                                           ? BCN_BC6HU
                                                                                               : BCN_NONE;
-        if (bcn && fi && fi->bw == 4 && fi->bh == 4) {  // decoded on the CPU (bcn.c) into a plain format
+        if (bcn && fi && fi->bw == 4 && fi->bh == 4) {  // BC without native sampling: decoded by compute or CPU into a plain format at upload
             bool srgb = vf == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || vf == VK_FORMAT_BC2_SRGB_BLOCK ||
                         vf == VK_FORMAT_BC3_SRGB_BLOCK || vf == VK_FORMAT_BC7_SRGB_BLOCK;
             b->bcn = (uint8_t)bcn;
@@ -819,8 +819,9 @@ static void upload_pending(TexBackend *b) {
 
 // ---- an upload's work: bands of guest memory, each hashed and then copied into staging memory
 // A texture's layers and levels are cut into bands of about BAND bytes of guest memory: whole rows of GOB blocks of a
-// block-linear level (8 << block height rows each), rows of a linear one; a 3D level, or one decoded on the CPU (BCn,
-// ASTC), is one band. Whoever runs a band hashes it, then copies it. The texture's hash is its bands' hashes in order,
+// block-linear level (8 << block height rows each), rows of a linear one; a 3D level, or a level decoded on the CPU (BCn,
+// ASTC), is one band. BC levels decoded by compute record their dispatch and image copy directly. Whoever runs a band
+// hashes it, then copies it. The texture's hash is its bands' hashes in order,
 // so the check (hash only, on the render thread) and a first upload (on the workers) hash it the same way. A band is
 // hashed right before it is copied: a write the game makes meanwhile can only make the next check see a change (one
 // upload too many), never leave a hash of data that was not copied.
