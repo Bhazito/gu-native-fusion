@@ -348,7 +348,7 @@ A test build (`MHGU_DEV=1`) reads two files in `Android/data/com.mhgu.recomp/fil
   frame's HUD layers (and each pass's targets and area, each draw's program, viewport, scissor and textures, copies and dispatches),
   `plpos` for the hunter's place, `STICK_UP 25` and the like to walk, and `crash` for the error screen. Create `control.txt` from
   the shell with `chmod 666`, or the app can't read it.
-- Another GPU's paths, for bugs only some phones show: `MHGU_VK11=1` (Vulkan 1.1), `MHGU_VK_NO_INT64=1`, `MHGU_VK_NO_BC=1` (simulate missing native BC formats), `MHGU_VK_BC_GPU=0` (force CPU BC1-BC5 decode; unset: compute shader where available). On a GPU with native BC support, combine `MHGU_VK_NO_BC=1` with `MHGU_VK_BC_GPU=0` to compare CPU against compute; BC6H/BC7 remain CPU-decoded., `MHGU_VK_NO_DIVISOR=1`, `MHGU_VK_NO_BORDER=1` (no custom border colours), `MHGU_VK_D24=0` (D32S8 depth) and
+- Another GPU's paths, for bugs only some phones show: `MHGU_VK11=1` (Vulkan 1.1), `MHGU_VK_NO_INT64=1`, `MHGU_VK_NO_BC=1` (simulate missing native BC formats), `MHGU_VK_BC_GPU=0` (force CPU BC1-BC5 decode; unset: compute shader where available). On a GPU with native BC support, combine `MHGU_VK_NO_BC=1` with `MHGU_VK_BC_GPU=0` to force the CPU baseline; unset the latter to compare compute. BC6H/BC7 remain CPU-decoded. DetailedLog records each selected CPU fallback reason, actual GPU compute timestamps where the queue supports them, and per-minute BC counts, compressed/output bytes, and average/maximum CPU and GPU timings. Timestamp reads are non-blocking and never hold a submission open. `MHGU_VK_NO_DIVISOR=1`, `MHGU_VK_NO_BORDER=1` (no custom border colours), `MHGU_VK_D24=0` (D32S8 depth) and
   `MHGU_VK_ADRENO=1` (the Adreno-only workarounds on any GPU; `0` leaves them out on an Adreno). `MHGU_ASPECT=1612:720` gives a
   4:3 screen a wide picture (letterboxed) and `MHGU_CONFIG=<file>` another ini, so a phone's own settings stay untouched.
   A GPU without custom border colours logs each border colour the game asks for and the standard one it gets instead.
@@ -458,7 +458,7 @@ Android killing the game shows in `adb logcat` as `lowmemorykiller: Kill 'com.mh
 
 ## What real devices taught us
 
-- Mali has no BC textures, so they are decoded on the CPU and take 4 to 8 times the memory. BC4 and BC5 go to R8 and RG8, and under
+- Mali has no native BC texture sampling. BC1-BC5 use Vulkan compute decoding when the pipeline and device limits allow it, with CPU fallback; BC6H/BC7 remain CPU-decoded. Expanded textures still take 4 to 8 times the compressed memory. BC4 and BC5 use R8 and RG8 where supported, and under
   5 GB of RAM textures with mipmaps lose their largest level (`mip_skip`, `nvn/vulkan/textures.c`). Without this a 4 GB phone was killed.
 - On a Mali, more than half of a hunt's frame is some 30 full-screen passes, about 0.15 ms each whatever their size. Low-end mode skips
   the bloom and depth of field chain (`lowend_skipped`, `nvn/vulkan/exec.c`), and the two draws that add it to the picture must go too.
@@ -853,7 +853,7 @@ Android killing the game shows in `adb logcat` as `lowmemorykiller: Kill 'com.mh
   its x or the phone's Back closes it; a field that takes text brings up the phone's keyboard (`textinput.c` state 4). Tested on
   the PC with the control file's `finger` lines (touch layout, row, window, x).
 - Every minute the log has a `[mem]` line: memory map entries, resident memory (own, the files mapped, shared) and VMA's blocks, what
-  is allocated in them and by what (images, of those the BC textures decoded on the CPU, the vertex cache, the staging ring).
+  is allocated in them and by what (images, including expanded BC textures, the vertex cache, the staging ring).
   `MHGU_MEM_LOG=<seconds>` writes it more often. Games on PowerVR closed after 5 to 15 minutes out of map entries; there VMA is told
   Vulkan 1.0 so images share its blocks (`MHGU_VMA_DEDICATED=1`: the old way).
 - PowerVR's shader compiler crashed building several pipelines at once (#73, #99): there the builds run on one worker and every call
@@ -1432,4 +1432,4 @@ Android killing the game shows in `adb logcat` as `lowmemorykiller: Kill 'com.mh
   a phone, 57 %, the clear and the plate, and MHGU_PERF_MENU_PRESENT 0 / 1 for 1.0's S25), and Exact size by hand.
 - Texture packs are romfs mods (they replace the game's `.tex` files): `[romfs] mod <name>: N files (X MB), T of them
   textures (Y MB as files ...)` says what each brings. No pack format of the emulators' (KTX2 and the like) applies here: the
-  game reads its own `.tex` files, and a pack's BC textures are decoded on the CPU on a Mali as the game's own are.
+  game reads its own `.tex` files, and a pack's BC textures use the same Vulkan compute decoder and CPU fallback as the game's own textures on Mali.
