@@ -13,6 +13,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * Imports GLSL shaders, ReShade FX effects, and ReShade INI presets.
@@ -55,11 +57,17 @@ public final class ShaderImportActivity extends Activity {
                 boolean glsl = lower.endsWith(".glsl");
                 boolean reshade = lower.endsWith(".fx");
                 boolean preset = lower.endsWith(".ini");
-                if (!glsl && !reshade && !preset)
-                    throw new Exception("Choose a .glsl shader, ReShade .fx effect, or ReShade .ini preset.");
+                boolean pack = lower.endsWith(".zip");
+                if (!glsl && !reshade && !preset && !pack)
+                    throw new Exception("Choose a .glsl shader, ReShade .fx effect, ReShade .ini preset, or shader-pack .zip.");
 
                 File shaderRoot = new File(AppHome.home(this), "shaders");
-                if (preset) {
+                if (pack) {
+                    importShaderPack(uri, shaderRoot);
+                    nativeShaderFilesChanged();
+                    Toast.makeText(this, "Shader pack imported. Open Settings → Shader → ReShade to review its preset and dependency statuses.",
+                            Toast.LENGTH_LONG).show();
+                } else if (preset) {
                     File presetDir = new File(shaderRoot, "presets");
                     copyDocument(uri, presetDir, name, MAX_INI_BYTES, "ReShade INI presets");
                     selectReShadePreset(shaderRoot, name);
@@ -148,6 +156,149 @@ public final class ShaderImportActivity extends Activity {
         saveMarker(root, "active_preset.txt", name);
         saveMarker(root, "active_reshade_kind.txt", "preset");
         saveMarker(root, "active_system.txt", "reshade");
+    }
+
+    private static boolean allowedPackAsset(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".fx") || lower.endsWith(".fxh") ||
+                lower.endsWith(".png") || lower.endsWith(".dds") ||
+                lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                lower.endsWith(".bmp") || lower.endsWith(".tga") ||
+                lower.endsWith(".hdr") || lower.endsWith(".tif") ||
+                lower.endsWith(".tiff");
+    }
+
+    private static String safeZipRelativePath(String raw) throws Exception {
+        String value = raw.replace('\\', '/');
+        if (value.startsWith("/") || value.indexOf(':') >= 0)
+            throw new Exception("The ZIP contains an absolute path.");
+        StringBuilder clean = new StringBuilder();
+        String[] parts = value.split("/");
+        for (String part : parts) {
+            if (part.isEmpty() || part.equals(".")) continue;
+            if (part.equals("..")) throw new Exception("The ZIP contains a path-traversal entry.");
+            if (part.indexOf('\0') >= 0) throw new Exception("The ZIP contains an invalid filename.");
+            if (clean.length() > 0) clean.append('/');
+            clean.append(part);
+        }
+        return clean.toString();
+    }
+
+    private void importShaderPack(Uri uri, File shaderRoot) throws Exception {
+        if (!shaderRoot.isDirectory() && !shaderRoot.mkdirs())
+            throw new Exception("Cannot create the shaders folder.");
+        File presetDir = new File(shaderRoot, "presets");
+        if (!presetDir.isDirectory() && !presetDir.mkdirs())
+            throw new Exception("Cannot create the presets folder.");
+
+        final String rootPath = shaderRoot.getCanonicalPath() + File.separator;
+        final long maxTotalBytes = 256L << 20;
+        final long maxEntryBytes = 32L << 20;
+        final int maxEntries = 512;
+        long totalBytes = 0;
+        int entries = 0, assets = 0;
+        String firstPreset = null, firstEffect = null;
+
+        try (InputStream raw = getContentResolver().openInputStream(uri);
+             ZipInputStream zip = new ZipInputStream(raw)) {
+            if (raw == null) throw new Exception("Cannot read the selected ZIP file.");
+            byte[] buffer = new byte[32 * 1024];
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
+                if (++entries > maxEntries) throw new Exception("The ZIP contains too many entries.");
+                String relative = safeZipRelativePath(entry.getName());
+                if (relative.isEmpty()) {
+                    zip.closeEntry();
+                    continue;
+                }
+                if (entry.isDirectory()) {
+                    File dir = new File(shaderRoot, relative);
+                    String canonical = dir.getCanonicalPath();
+                    if (!canonical.equals(shaderRoot.getCanonicalPath()) && !canonical.startsWith(rootPath))
+                        throw new Exception("The ZIP directory escapes the shaders folder.");
+                    if (!dir.isDirectory() && !dir.mkdirs())
+                        throw new Exception("Cannot create ZIP directory " + relative);
+                    zip.closeEntry();
+                    continue;
+                }
+
+                String lower = relative.toLowerCase(Locale.ROOT);
+                boolean ini = lower.endsWith(".ini");
+                if (!ini && !allowedPackAsset(relative)) {
+                    zip.closeEntry();
+                    continue; // Ignore executables, libraries, scripts, and unrelated files.
+                }
+
+                File target;
+                if (ini) {
+                    String leaf = new File(relative).getName();
+                    target = new File(presetDir, safeName(leaf));
+                } else {
+                    target = new File(shaderRoot, relative);
+                }
+                String canonical = target.getCanonicalPath();
+                String expectedRoot = ini ? presetDir.getCanonicalPath() + File.separator : rootPath;
+                if (!canonical.startsWith(expectedRoot))
+                    throw new Exception("A ZIP entry escapes the shader library.");
+
+                File parent = target.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs())
+                    throw new Exception("Cannot create folder for " + relative);
+                File tmp = new File(target.getPath() + ".importing");
+                long entryBytes = 0;
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    for (int n; (n = zip.read(buffer)) != -1; ) {
+                        if (n == 0) continue;
+                        entryBytes += n;
+                        totalBytes += n;
+                        if (entryBytes > maxEntryBytes || totalBytes > maxTotalBytes)
+                            throw new Exception("The ZIP exceeds the shader-pack extraction limit.");
+                        out.write(buffer, 0, n);
+                    }
+                    out.flush();
+                    out.getFD().sync();
+                } catch (Exception e) {
+                    tmp.delete();
+                    throw e;
+                }
+                if (entryBytes == 0) {
+                    tmp.delete();
+                    throw new Exception("The ZIP contains an empty asset: " + relative);
+                }
+                File backup = new File(target.getPath() + ".previous");
+                if (backup.exists() && !backup.delete()) {
+                    tmp.delete();
+                    throw new Exception("Cannot clear backup for " + relative);
+                }
+                boolean hadTarget = target.exists();
+                if (hadTarget && !target.renameTo(backup)) {
+                    tmp.delete();
+                    throw new Exception("Cannot replace " + relative);
+                }
+                if (!tmp.renameTo(target)) {
+                    if (hadTarget) backup.renameTo(target);
+                    tmp.delete();
+                    throw new Exception("Cannot install " + relative);
+                }
+                if (backup.exists()) backup.delete();
+
+                if (ini && firstPreset == null) firstPreset = target.getName();
+                if (lower.endsWith(".fx") && firstEffect == null) firstEffect = target.getName();
+                assets++;
+                zip.closeEntry();
+            }
+        }
+
+        if (assets == 0) throw new Exception("No supported .fx, .fxh, texture, or .ini assets were found in the ZIP.");
+        if (firstPreset != null) {
+            saveMarker(shaderRoot, "active_preset.txt", firstPreset);
+            saveMarker(shaderRoot, "active_reshade_kind.txt", "preset");
+            saveMarker(shaderRoot, "active_system.txt", "reshade");
+        } else if (firstEffect != null) {
+            saveMarker(shaderRoot, "reshade_active.txt", firstEffect);
+            saveMarker(shaderRoot, "active_reshade_kind.txt", "effect");
+            saveMarker(shaderRoot, "active_system.txt", "reshade");
+        }
+        Log.i(TAG, "shader pack extracted: " + assets + " asset(s), " + totalBytes + " bytes");
     }
 
     private void copyDocument(Uri uri, File directory, String name, long limit, String kind) throws Exception {
