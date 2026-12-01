@@ -1427,7 +1427,11 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
         size_t applied_parameters = 0, ignored_parameters = 0;
         for (size_t i = 0; i < preset_parameter_count; ++i) {
             const MhguReshadePresetParameter *parameter = &preset_parameters[i];
-            if (!same_text_ci(parameter->section, effect_filename)) continue;
+            /* Classic presets store effect controls in [Effect.fx]; newer presets
+               may store variable overrides globally in [VARIABLES]. */
+            if (!same_text_ci(parameter->section, effect_filename) &&
+                !same_text_ci(parameter->section, "VARIABLES"))
+                continue;
             const int applied = mhgu_reshade_fx_apply_uniform_value(
                 effect, parameter->name, parameter->value,
                 storage + aligned, local_uniform_size);
@@ -1436,13 +1440,13 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
             } else {
                 ++ignored_parameters;
                 if (applied < 0) {
-                    LOG("[shader][reshade] preset parameter %s.%s has an invalid value '%s'; effect default retained\\n",
+                    LOG("[shader][reshade] preset parameter %s.%s has an invalid value '%s'; effect default retained\n",
                         parameter->section, parameter->name, parameter->value);
                 }
             }
         }
         if (applied_parameters || ignored_parameters) {
-            LOG("[shader][reshade] %s: applied %zu preset parameter(s), ignored %zu non-uniform/invalid value(s)\\n",
+            LOG("[shader][reshade] %s: applied %zu preset parameter(s), ignored %zu non-uniform/invalid value(s)\n",
                 effect_filename, applied_parameters, ignored_parameters);
         }
 

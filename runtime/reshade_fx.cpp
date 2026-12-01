@@ -509,8 +509,28 @@ int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
 
         errno = 0;
         char *end = nullptr;
-        const double number = std::strtod(cursor, &end);
-        if (end == cursor || errno == ERANGE || !std::isfinite(number)) return -1;
+        double number = std::strtod(cursor, &end);
+        if (end == cursor) {
+            const char *token_end = std::strchr(cursor, ',');
+            if (!token_end) token_end = cursor + std::strlen(cursor);
+            std::string token(cursor, static_cast<size_t>(token_end - cursor));
+            token.erase(0, token.find_first_not_of(" \\t\\r\\n"));
+            const size_t last = token.find_last_not_of(" \\t\\r\\n");
+            if (last == std::string::npos) return -1;
+            token.resize(last + 1);
+            std::transform(token.begin(), token.end(), token.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (type.base != reshadefx::type::t_bool) return -1;
+            if (token == "true" || token == "on" || token == "yes" || token == "enabled")
+                number = 1.0;
+            else if (token == "false" || token == "off" || token == "no" || token == "disabled")
+                number = 0.0;
+            else
+                return -1;
+            end = const_cast<char *>(token_end);
+        } else if (errno == ERANGE || !std::isfinite(number)) {
+            return -1;
+        }
         parsed.push_back(number);
         cursor = end;
 
@@ -550,7 +570,8 @@ int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
             }
             case reshadefx::type::t_int:
             case reshadefx::type::t_min16int: {
-                if (number < static_cast<double>(INT32_MIN) ||
+                if (std::trunc(number) != number ||
+                    number < static_cast<double>(INT32_MIN) ||
                     number > static_cast<double>(INT32_MAX)) return -1;
                 const int32_t result = static_cast<int32_t>(number);
                 std::memcpy(bytes + dst, &result, sizeof result);
@@ -558,7 +579,8 @@ int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
             }
             case reshadefx::type::t_uint:
             case reshadefx::type::t_min16uint: {
-                if (number < 0.0 || number > static_cast<double>(UINT32_MAX)) return -1;
+                if (std::trunc(number) != number ||
+                    number < 0.0 || number > static_cast<double>(UINT32_MAX)) return -1;
                 const uint32_t result = static_cast<uint32_t>(number);
                 std::memcpy(bytes + dst, &result, sizeof result);
                 break;
