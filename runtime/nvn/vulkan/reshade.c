@@ -12,6 +12,7 @@
 #include "shaders.h"
 
 extern bool vk_window_hdr(void);
+extern bool vk_framegen_enabled(void);
 
 #define RESHADE_MAX_BINDINGS 96
 #define RESHADE_MAX_SAMPLERS 96
@@ -553,7 +554,9 @@ void vk_reshade_poll(TexBackend *input, VkRenderPass render_pass) {
     key = reshade_hash_bytes(key, &input->height, sizeof input->height);
     key = reshade_hash_bytes(key, &render_pass, sizeof render_pass);
     bool hdr_output = vk_window_hdr();
+    bool framegen_output = vk_framegen_enabled();
     key = reshade_hash_bytes(key, &hdr_output, sizeof hdr_output);
+    key = reshade_hash_bytes(key, &framegen_output, sizeof framegen_output);
     key = reshade_hash_bytes(key, &source_ok, sizeof source_ok);
     if (source_ok) {
         key = reshade_hash_bytes(key, &st.st_size, sizeof st.st_size);
@@ -572,6 +575,10 @@ void vk_reshade_poll(TexBackend *input, VkRenderPass render_pass) {
     if (!same_text_ci(active_system, "reshade")) return;
     if (hdr_output) {
         LOG("[shader][reshade] HDR10 presentation is not supported by the current FX pass path; keeping stock HDR output\n");
+        return;
+    }
+    if (framegen_output) {
+        LOG("[shader][reshade] frame generation is enabled; keeping stock presentation so generated frames use the same image\n");
         return;
     }
     if (same_text_ci(kind, "preset")) {
@@ -649,7 +656,8 @@ bool vk_reshade_draw(VkCommandBuffer cb, TexBackend *input,
                      float vx, float vy, float vw, float vh, int turn) {
     if (!g_reshade.ready || !g_reshade.pipeline || !input || !input->image ||
         input->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
-        !cb || !g_vk.sc_extent.width || !g_vk.sc_extent.height || turn != 0)
+        !cb || !g_vk.sc_extent.width || !g_vk.sc_extent.height || turn != 0 ||
+        vk_framegen_enabled())
         return false;
 
     VkDescriptorSet sets[3] = {
