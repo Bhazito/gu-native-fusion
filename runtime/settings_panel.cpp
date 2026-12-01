@@ -2781,6 +2781,34 @@ static bool save_user_shader_hud_mask_protection(bool enabled) {
     return true;
 }
 
+static std::vector<std::string> enumerate_reshade_presets() {
+    std::vector<std::string> names;
+    std::error_code ec;
+    const auto root = user_shader_directory() / "presets";
+    std::filesystem::recursive_directory_iterator it(
+        root, std::filesystem::directory_options::skip_permission_denied, ec), end;
+    while (!ec && it != end && names.size() < 256) {
+        if (it.depth() > 7) {
+            it.disable_recursion_pending();
+            it.increment(ec);
+            continue;
+        }
+        std::error_code file_ec;
+        if (it->is_regular_file(file_ec) && !file_ec) {
+            const std::string name = it->path().lexically_relative(root).generic_string();
+            if (user_reshade_preset_filename(name)) names.push_back(name);
+        }
+        it.increment(ec);
+    }
+    std::sort(names.begin(), names.end(), [](const std::string &a, const std::string &b) {
+        std::string x = a, y = b;
+        std::transform(x.begin(), x.end(), x.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        std::transform(y.begin(), y.end(), y.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        return x < y;
+    });
+    return names;
+}
+
 static std::vector<std::string> enumerate_user_shaders() {
     std::vector<std::string> names;
     std::error_code ec;
@@ -3093,6 +3121,29 @@ void user_shader_rows(std::vector<Row> &r) {
                                    : en_es("ReShade is inactive. Selecting a preset or effect switches away from GLSL.",
                                             "ReShade está inactivo. Seleccionar un preset o efecto cambiará desde GLSL."));
         header(r, "shader.preset", en_es("ReShade preset", "Preset ReShade"));
+        const auto presets = enumerate_reshade_presets();
+        if (!presets.empty()) {
+            header(r, "shader.preset.library", en_es("Saved presets", "Presets guardados"));
+            for (const auto &name : presets) {
+                const bool selected = selected_preset == name;
+                const bool active = selected && renderer == "reshade" && active_reshade_kind() == "preset";
+                Row preset_row;
+                preset_row.id = "shader.preset.file." + name;
+                preset_row.title = name;
+                preset_row.value = active ? en_es("ACTIVE", "ACTIVO") : selected ? en_es("SAVED", "GUARDADO") : "";
+                preset_row.current = active;
+                preset_row.action = true;
+                preset_row.activate = [name]() {
+                    if (set_active_reshade_preset(name))
+                        LOG("[shader][reshade] preset selected: %s\n", name.c_str());
+                    else
+                        LOG("[shader][reshade] could not select preset: %s\n", name.c_str());
+                };
+                preset_row.help = en_es("Select this preset. Its effect sources and dependencies are scanned separately.",
+                                        "Selecciona este preset. Sus efectos y dependencias se analizan por separado.");
+                r.push_back(std::move(preset_row));
+            }
+        }
         std::shared_ptr<const mhgu::reshade::PresetInfo> preset;
         std::filesystem::path preset_path;
         if (!selected_preset.empty()) {
