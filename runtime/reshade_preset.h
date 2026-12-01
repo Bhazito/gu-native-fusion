@@ -30,7 +30,7 @@ struct PresetInfo {
     std::vector<PresetTechnique> techniques;
     std::vector<PresetParameter> parameters;
     size_t source_effect_count = 0;
-    size_t missing_dependency_count = 0;
+    size_t missing_technique_count = 0;
     size_t unsupported_effect_count = 0;
 };
 
