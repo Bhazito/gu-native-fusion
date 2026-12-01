@@ -293,9 +293,20 @@ std::string missing_dependencies(const std::filesystem::path &effect_file,
     return {};
 }
 
-std::string compile_effect(const std::filesystem::path &path, std::vector<std::string> &techniques) {
+std::string compile_effect(const std::filesystem::path &path,
+                           const std::vector<std::filesystem::path> &include_roots,
+                           std::vector<std::string> &techniques) {
     char diagnostic[4096] = {};
+    std::vector<std::string> include_path_strings;
+    std::vector<const char *> include_path_ptrs;
+    include_path_strings.reserve(include_roots.size());
+    include_path_ptrs.reserve(include_roots.size());
+    for (const auto &root : include_roots)
+        include_path_strings.push_back(root.string());
+    for (const auto &root : include_path_strings)
+        include_path_ptrs.push_back(root.c_str());
     MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(path.string().c_str(), 1280, 720,
+                                                         include_path_ptrs.data(), include_path_ptrs.size(),
                                                          diagnostic, sizeof diagnostic);
     if (!effect) return diagnostic[0] ? diagnostic : "ReShade FX compiler rejected this effect";
     const size_t count = mhgu_reshade_fx_technique_count(effect);
@@ -439,7 +450,7 @@ bool load_preset(const std::filesystem::path &preset_path,
         EffectRecord record;
         record.path = path;
         record.missing_dependency = missing_dependencies(path, effect_roots, texture_roots);
-        record.compile_error = compile_effect(path, record.techniques);
+        record.compile_error = compile_effect(path, effect_roots, record.techniques);
         record.compiled = record.compile_error.empty();
         const size_t index = effects.size();
         for (const auto &name : record.techniques)
