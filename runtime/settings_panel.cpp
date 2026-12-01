@@ -2606,50 +2606,85 @@ static std::string active_reshade_kind() {
     return selected_reshade_effect_name().empty() ? "preset" : "effect";
 }
 
-static mhgu::reshade::PresetInfo g_reshade_preset_info;
+static std::mutex g_reshade_preset_mutex;
+static std::shared_ptr<const mhgu::reshade::PresetInfo> g_reshade_preset_info;
 static std::string g_reshade_preset_cache_key;
+static std::string g_reshade_preset_loading_key;
 static std::string g_reshade_preset_load_error;
 static bool g_reshade_preset_cache_ready = false;
 
-static const mhgu::reshade::PresetInfo *loaded_reshade_preset() {
+static std::string reshade_preset_load_error() {
+    std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
+    return g_reshade_preset_load_error;
+}
+
+// Effect scans and FX compilation run off the render/UI thread. Results are published
+// as immutable snapshots, so browsing a preset does not block gameplay or race row rendering.
+static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() {
     const std::string name = selected_reshade_preset_name();
     if (name.empty()) {
-        g_reshade_preset_cache_ready = false;
+        std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
         g_reshade_preset_cache_key.clear();
         g_reshade_preset_load_error.clear();
-        return nullptr;
+        g_reshade_preset_cache_ready = false;
+        g_reshade_preset_info.reset();
+        return {};
     }
 
     const auto preset_path = user_shader_directory() / "presets" / name;
     std::error_code ec;
     const auto size = std::filesystem::file_size(preset_path, ec);
     const bool exists = !ec && std::filesystem::is_regular_file(preset_path, ec) && !ec;
-    const auto modified = exists ? std::filesystem::last_write_time(preset_path, ec) : std::filesystem::file_time_type{};
+    const auto modified = exists ? std::filesystem::last_write_time(preset_path, ec)
+                                 : std::filesystem::file_time_type{};
     const std::string key = preset_path.lexically_normal().string() + "|" +
                             (exists && !ec ? std::to_string(size) : "missing") + "|" +
                             (exists && !ec ? std::to_string(modified.time_since_epoch().count()) : "0");
-    if (!g_reshade_preset_cache_ready || key != g_reshade_preset_cache_key) {
-        g_reshade_preset_info = {};
-        g_reshade_preset_load_error.clear();
-        g_reshade_preset_cache_key = key;
-        g_reshade_preset_cache_ready = true;
-        if (!exists || ec) {
-            g_reshade_preset_load_error = "Preset file not found: " + preset_path.string();
-            return nullptr;
-        }
-        if (!mhgu::reshade::load_preset(preset_path, user_shader_directory(),
-                                       g_reshade_preset_info, g_reshade_preset_load_error)) {
-            if (g_reshade_preset_load_error.empty())
-                g_reshade_preset_load_error = "Preset could not be parsed";
-            return nullptr;
-        }
-        LOG("[shader][reshade] parsed preset %s: %zu technique(s), %zu effect source(s), %zu missing, %zu unsupported\n",
-            name.c_str(), g_reshade_preset_info.techniques.size(), g_reshade_preset_info.source_effect_count,
-            g_reshade_preset_info.missing_dependency_count, g_reshade_preset_info.unsupported_effect_count);
-    }
-    return g_reshade_preset_load_error.empty() ? &g_reshade_preset_info : nullptr;
-}
 
+    bool launch = false;
+    {
+        std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
+        if (key != g_reshade_preset_cache_key) {
+            g_reshade_preset_cache_key = key;
+            g_reshade_preset_cache_ready = false;
+            g_reshade_preset_info.reset();
+            g_reshade_preset_load_error.clear();
+        }
+        if (!g_reshade_preset_cache_ready && g_reshade_preset_loading_key.empty()) {
+            g_reshade_preset_loading_key = key;
+            launch = true;
+        }
+        if (g_reshade_preset_cache_ready)
+            return g_reshade_preset_info;
+    }
+
+    if (launch) {
+        const auto shader_root = user_shader_directory();
+        std::thread([preset_path, shader_root, key, exists]() {
+            auto result = std::make_shared<mhgu::reshade::PresetInfo>();
+            std::string error;
+            const bool ok = exists && mhgu::reshade::load_preset(preset_path, shader_root, *result, error);
+            if (!exists && error.empty()) error = "Preset file not found: " + preset_path.string();
+            std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
+            if (g_reshade_preset_cache_key == key) {
+                if (ok) {
+                    g_reshade_preset_info = std::move(result);
+                    g_reshade_preset_load_error.clear();
+                    LOG("[shader][reshade] parsed preset %s: %zu technique(s), %zu effect source(s), %zu missing, %zu unsupported\n",
+                        preset_path.filename().string().c_str(), g_reshade_preset_info->techniques.size(),
+                        g_reshade_preset_info->source_effect_count, g_reshade_preset_info->missing_dependency_count,
+                        g_reshade_preset_info->unsupported_effect_count);
+                } else {
+                    g_reshade_preset_info.reset();
+                    g_reshade_preset_load_error = error.empty() ? "Preset could not be parsed" : error;
+                }
+                g_reshade_preset_cache_ready = true;
+            }
+            g_reshade_preset_loading_key.clear();
+        }).detach();
+    }
+    return {};
+}
 static bool save_reshade_technique(const std::filesystem::path &preset_path,
                                    const std::string &technique, bool enabled) {
     std::string error;
@@ -2657,7 +2692,11 @@ static bool save_reshade_technique(const std::filesystem::path &preset_path,
         LOG("[shader][reshade] could not update technique %s: %s\n", technique.c_str(), error.c_str());
         return false;
     }
-    g_reshade_preset_cache_ready = false;
+    {
+        std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
+        g_reshade_preset_cache_ready = false;
+        g_reshade_preset_info.reset();
+    }
     LOG("[shader][reshade] preset technique %s = %s\n", technique.c_str(), enabled ? "true" : "false");
     return true;
 }
@@ -3019,7 +3058,7 @@ void user_shader_rows(std::vector<Row> &r) {
                                    : en_es("ReShade is inactive. Selecting a preset or effect switches away from GLSL.",
                                             "ReShade está inactivo. Seleccionar un preset o efecto cambiará desde GLSL."));
         header(r, "shader.preset", en_es("ReShade preset", "Preset ReShade"));
-        const mhgu::reshade::PresetInfo *preset = nullptr;
+        std::shared_ptr<const mhgu::reshade::PresetInfo> preset;
         std::filesystem::path preset_path;
         if (!selected_preset.empty()) {
             preset_path = user_shader_directory() / "presets" / selected_preset;
@@ -3027,8 +3066,11 @@ void user_shader_rows(std::vector<Row> &r) {
             note(r, "shader.preset.current",
                  en_es("Selected preset: ", "Preset seleccionado: ") + selected_preset);
             if (!preset) {
+                const std::string error = reshade_preset_load_error();
                 note(r, "shader.preset.error",
-                     en_es("Preset unavailable: ", "Preset no disponible: ") + g_reshade_preset_load_error);
+                     error.empty() ? en_es("Scanning effect library and validating dependencies…",
+                                            "Analizando biblioteca de efectos y validando dependencias…")
+                                   : en_es("Preset unavailable: ", "Preset no disponible: ") + error);
             } else {
                 char summary[180];
                 snprintf(summary, sizeof summary, "%zu technique(s), %zu effect source(s), %zu missing dependency(ies), %zu unsupported",
