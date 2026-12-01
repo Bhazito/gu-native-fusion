@@ -228,7 +228,7 @@ void package_labels(const std::filesystem::path &shader_root,
     }
 }
 
-std::vector<std::string> declared_techniques(const std::string &source) {
+std::string source_code_only(const std::string &source) {
     std::string code;
     code.reserve(source.size());
     bool line_comment = false, block_comment = false, string_literal = false;
@@ -256,7 +256,34 @@ std::vector<std::string> declared_techniques(const std::string &source) {
         if (c == '"' || c == '\'') { quote = c; string_literal = true; code.push_back(' '); continue; }
         code.push_back(c);
     }
+    return code;
+}
 
+std::string compact_code(std::string code) {
+    code = lower(std::move(code));
+    code.erase(std::remove_if(code.begin(), code.end(),
+                              [](unsigned char c) { return std::isspace(c) != 0; }),
+               code.end());
+    return code;
+}
+
+bool contains_true_state(const std::string &code, const char *state) {
+    const std::string key = std::string(state) + "=true";
+    if (code.find(key) != std::string::npos) return true;
+    const std::string indexed = std::string(state) + "[";
+    size_t pos = 0;
+    while ((pos = code.find(indexed, pos)) != std::string::npos) {
+        const size_t equal = code.find("=true", pos + indexed.size());
+        const size_t close = code.find(']', pos + indexed.size());
+        if (equal != std::string::npos && close != std::string::npos && equal > close)
+            return true;
+        pos += indexed.size();
+    }
+    return false;
+}
+
+std::vector<std::string> declared_techniques(const std::string &source) {
+    const std::string code = source_code_only(source);
     std::vector<std::string> names;
     const std::string folded = lower(code);
     size_t pos = 0;
@@ -278,13 +305,27 @@ std::vector<std::string> declared_techniques(const std::string &source) {
 }
 
 bool uses_scene_depth(const std::string &source) {
-    const std::string code = lower(source);
+    const std::string code = lower(source_code_only(source));
     return code.find("reshade_depth_input") != std::string::npos ||
            code.find("depthbuffer") != std::string::npos ||
            code.find("depthtex") != std::string::npos ||
            code.find("getlinearizeddepth(") != std::string::npos ||
            code.find("getlineardepth(") != std::string::npos ||
            code.find("sampledepth(") != std::string::npos;
+}
+
+void inspect_source_features(const std::string &source, ShaderLibraryEffect &effect) {
+    const std::string code = compact_code(source_code_only(source));
+    effect.declares_compute = code.find("computeshader=") != std::string::npos;
+    effect.declares_stencil = contains_true_state(code, "stencilenable");
+    effect.declares_blend = contains_true_state(code, "blendenable");
+    effect.declares_srgb_write = contains_true_state(code, "srgbwriteenable");
+    for (unsigned target = 1; target < MHGU_RESHADEFX_RENDER_TARGETS; ++target) {
+        if (code.find("rendertarget" + std::to_string(target) + "=") != std::string::npos) {
+            effect.declares_mrt = true;
+            break;
+        }
+    }
 }
 
 struct DependencyWalk {
@@ -496,6 +537,12 @@ bool scan_shader_library(const std::filesystem::path &shader_root,
             if (read_source(path, source)) {
                 effect.techniques = declared_techniques(source);
                 effect.needs_depth = uses_scene_depth(source);
+                inspect_source_features(source, effect);
+                if (effect.declares_compute) ++out.compute_effect_count;
+                if (effect.declares_stencil) ++out.stencil_effect_count;
+                if (effect.declares_blend) ++out.blend_effect_count;
+                if (effect.declares_srgb_write) ++out.srgb_effect_count;
+                if (effect.declares_mrt) ++out.mrt_effect_count;
             } else {
                 effect.missing_dependencies.push_back("unreadable:" + root_relative);
             }
@@ -533,24 +580,31 @@ bool scan_shader_library(const std::filesystem::path &shader_root,
     for (const auto &entry : duplicate_techniques)
         if (entry.second.size() > 1) ++out.duplicate_technique_groups;
 
-    diag_log_detail("[shader][reshade][detail] library inventory fx=%zu include_texture_assets=%zu duplicate_fx_filename_groups=%zu duplicate_asset_filename_groups=%zu duplicate_technique_groups=%zu missing_dependencies=%zu optional_missing_dependencies=%zu depth_effects=%zu file_limit_hit=%u\n",
+    diag_log_detail("[shader][reshade][detail] library inventory fx=%zu include_texture_assets=%zu duplicate_fx_filename_groups=%zu duplicate_asset_filename_groups=%zu duplicate_technique_groups=%zu missing_dependencies=%zu optional_missing_dependencies=%zu depth_effects=%zu source_compute=%zu source_stencil=%zu source_blend=%zu source_srgb=%zu source_mrt=%zu file_limit_hit=%u\n",
                     out.effects.size(), out.assets.size(),
                     out.duplicate_effect_filename_groups, out.duplicate_asset_filename_groups,
                     out.duplicate_technique_groups, out.missing_dependency_count,
                     out.optional_missing_dependency_count, out.depth_effect_count,
+                    out.compute_effect_count, out.stencil_effect_count, out.blend_effect_count,
+                    out.srgb_effect_count, out.mrt_effect_count,
                     (unsigned)(files.size() >= MAX_LIBRARY_FILES));
     size_t noted_effects = 0;
     size_t noted_dependencies = 0;
     constexpr size_t MAX_DETAIL_DEPENDENCY_LINES = 512;
     for (const auto &effect : out.effects) {
         if ((!effect.needs_depth && effect.missing_dependencies.empty() &&
-             effect.optional_missing_dependencies.empty()) || noted_effects >= 128)
+             effect.optional_missing_dependencies.empty() && !effect.declares_compute &&
+             !effect.declares_stencil && !effect.declares_blend &&
+             !effect.declares_srgb_write && !effect.declares_mrt) || noted_effects >= 128)
             continue;
-        diag_log_detail("[shader][reshade][detail] library effect path=%s package=%s archive=%s version=%s techniques=%zu includes=%zu textures=%zu missing=%zu optional_missing=%zu needs_depth=%u\n",
+        diag_log_detail("[shader][reshade][detail] library effect path=%s package=%s archive=%s version=%s techniques=%zu includes=%zu textures=%zu missing=%zu optional_missing=%zu depth=%u source_compute=%u source_stencil=%u source_blend=%u source_srgb=%u source_mrt=%u\n",
                         effect.path.c_str(), effect.package.c_str(), effect.source_archive.c_str(),
                         effect.version.c_str(), effect.techniques.size(), effect.includes.size(),
                         effect.textures.size(), effect.missing_dependencies.size(),
-                        effect.optional_missing_dependencies.size(), (unsigned)effect.needs_depth);
+                        effect.optional_missing_dependencies.size(), (unsigned)effect.needs_depth,
+                        (unsigned)effect.declares_compute, (unsigned)effect.declares_stencil,
+                        (unsigned)effect.declares_blend, (unsigned)effect.declares_srgb_write,
+                        (unsigned)effect.declares_mrt);
         for (const auto &dependency : effect.missing_dependencies) {
             if (noted_dependencies >= MAX_DETAIL_DEPENDENCY_LINES) break;
             diag_log_detail("[shader][reshade][detail] library dependency status=missing effect=%s dependency=%s\n",
@@ -579,14 +633,19 @@ bool write_shader_library_manifest(const std::filesystem::path &manifest_path,
                                    std::string &error) {
     error.clear();
     std::ostringstream out;
-    out << "{\"schema_version\":1,\"generated_by\":\"MHGU Recomp Android ReShade Library\",";
+    out << "{\"schema_version\":2,\"generated_by\":\"MHGU Recomp Android ReShade Library\",";
     out << "\"summary\":{\"effects\":" << manifest.effects.size()
         << ",\"include_and_texture_assets\":" << manifest.assets.size()
         << ",\"duplicate_effect_filename_groups\":" << manifest.duplicate_effect_filename_groups
         << ",\"duplicate_asset_filename_groups\":" << manifest.duplicate_asset_filename_groups
         << ",\"duplicate_technique_groups\":" << manifest.duplicate_technique_groups
         << ",\"missing_dependency_count\":" << manifest.missing_dependency_count
-        << ",\"depth_effects\":" << manifest.depth_effect_count << "},";
+        << ",\"depth_effects\":" << manifest.depth_effect_count
+        << ",\"source_compute_effects\":" << manifest.compute_effect_count
+        << ",\"source_stencil_effects\":" << manifest.stencil_effect_count
+        << ",\"source_blend_effects\":" << manifest.blend_effect_count
+        << ",\"source_srgb_effects\":" << manifest.srgb_effect_count
+        << ",\"source_mrt_effects\":" << manifest.mrt_effect_count << "},";
     out << "\"effects\":[";
     for (size_t i = 0; i < manifest.effects.size(); ++i) {
         if (i) out << ',';
@@ -600,7 +659,12 @@ bool write_shader_library_manifest(const std::filesystem::path &manifest_path,
         out << ",\"textures\":"; json_array(out, effect.textures);
         out << ",\"missing_dependencies\":"; json_array(out, effect.missing_dependencies);
         out << ",\"optional_missing_dependencies\":"; json_array(out, effect.optional_missing_dependencies);
-        out << ",\"needs_depth\":" << (effect.needs_depth ? "true" : "false") << '}';
+        out << ",\"needs_depth\":" << (effect.needs_depth ? "true" : "false")
+            << ",\"declares_compute\":" << (effect.declares_compute ? "true" : "false")
+            << ",\"declares_stencil\":" << (effect.declares_stencil ? "true" : "false")
+            << ",\"declares_blend\":" << (effect.declares_blend ? "true" : "false")
+            << ",\"declares_srgb_write\":" << (effect.declares_srgb_write ? "true" : "false")
+            << ",\"declares_mrt\":" << (effect.declares_mrt ? "true" : "false") << '}';
     }
     out << "],\"assets\":[";
     for (size_t i = 0; i < manifest.assets.size(); ++i) {

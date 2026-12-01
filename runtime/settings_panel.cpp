@@ -2761,6 +2761,11 @@ static std::atomic<size_t> g_reshade_library_duplicate_techniques{0};
 static std::atomic<size_t> g_reshade_library_missing{0};
 static std::atomic<size_t> g_reshade_library_optional_missing{0};
 static std::atomic<size_t> g_reshade_library_depth{0};
+static std::atomic<size_t> g_reshade_library_compute{0};
+static std::atomic<size_t> g_reshade_library_stencil{0};
+static std::atomic<size_t> g_reshade_library_blend{0};
+static std::atomic<size_t> g_reshade_library_srgb{0};
+static std::atomic<size_t> g_reshade_library_mrt{0};
 
 static void request_reshade_library_scan() {
     static bool detailed_library_snapshot_logged = false;
@@ -2768,7 +2773,7 @@ static void request_reshade_library_scan() {
         detailed_library_snapshot_logged = false;
     } else if (!detailed_library_snapshot_logged &&
                g_reshade_library_scan_state.load(std::memory_order_acquire) == 2) {
-        diag_log_detail("[shader][reshade][detail] library snapshot manifest=shaders/library_manifest.json effects=%zu include_texture_assets=%zu duplicate_fx_filenames=%zu duplicate_asset_filenames=%zu duplicate_techniques=%zu missing_dependencies=%zu optional_missing_dependencies=%zu depth_effects=%zu\n",
+        diag_log_detail("[shader][reshade][detail] library snapshot manifest=shaders/library_manifest.json effects=%zu include_texture_assets=%zu duplicate_fx_filenames=%zu duplicate_asset_filenames=%zu duplicate_techniques=%zu missing_dependencies=%zu optional_missing_dependencies=%zu depth_effects=%zu source_compute=%zu source_stencil=%zu source_blend=%zu source_srgb=%zu source_mrt=%zu\n",
                         g_reshade_library_effect_count.load(std::memory_order_acquire),
                         g_reshade_library_asset_count.load(std::memory_order_acquire),
                         g_reshade_library_duplicate_fx.load(std::memory_order_acquire),
@@ -2776,7 +2781,12 @@ static void request_reshade_library_scan() {
                         g_reshade_library_duplicate_techniques.load(std::memory_order_acquire),
                         g_reshade_library_missing.load(std::memory_order_acquire),
                         g_reshade_library_optional_missing.load(std::memory_order_acquire),
-                        g_reshade_library_depth.load(std::memory_order_acquire));
+                        g_reshade_library_depth.load(std::memory_order_acquire),
+                        g_reshade_library_compute.load(std::memory_order_acquire),
+                        g_reshade_library_stencil.load(std::memory_order_acquire),
+                        g_reshade_library_blend.load(std::memory_order_acquire),
+                        g_reshade_library_srgb.load(std::memory_order_acquire),
+                        g_reshade_library_mrt.load(std::memory_order_acquire));
         detailed_library_snapshot_logged = true;
         /* The ordinary UI scan may have completed before Detailed Log was enabled.
            Re-run it once so the dependency walker can emit the per-effect diagnostic
@@ -2809,10 +2819,17 @@ static void request_reshade_library_scan() {
             g_reshade_library_missing.store(manifest.missing_dependency_count, std::memory_order_release);
             g_reshade_library_optional_missing.store(manifest.optional_missing_dependency_count, std::memory_order_release);
             g_reshade_library_depth.store(manifest.depth_effect_count, std::memory_order_release);
+            g_reshade_library_compute.store(manifest.compute_effect_count, std::memory_order_release);
+            g_reshade_library_stencil.store(manifest.stencil_effect_count, std::memory_order_release);
+            g_reshade_library_blend.store(manifest.blend_effect_count, std::memory_order_release);
+            g_reshade_library_srgb.store(manifest.srgb_effect_count, std::memory_order_release);
+            g_reshade_library_mrt.store(manifest.mrt_effect_count, std::memory_order_release);
             g_reshade_library_scan_state.store(2, std::memory_order_release);
-            LOG("[shader][reshade] library manifest generated: %zu FX, %zu include/texture assets, %zu duplicate filenames, %zu duplicate techniques, %zu unresolved dependencies, %zu depth effects\n",
+            LOG("[shader][reshade] library manifest generated: %zu FX, %zu include/texture assets, %zu duplicate filenames, %zu duplicate techniques, %zu unresolved dependencies, %zu depth effects, source features compute=%zu stencil=%zu blend=%zu sRGB=%zu MRT=%zu\n",
                 manifest.effects.size(), manifest.assets.size(), manifest.duplicate_effect_filename_groups,
-                manifest.duplicate_technique_groups, manifest.missing_dependency_count, manifest.depth_effect_count);
+                manifest.duplicate_technique_groups, manifest.missing_dependency_count, manifest.depth_effect_count,
+                manifest.compute_effect_count, manifest.stencil_effect_count, manifest.blend_effect_count,
+                manifest.srgb_effect_count, manifest.mrt_effect_count);
         } else {
             g_reshade_library_scan_state.store(3, std::memory_order_release);
             LOG("[shader][reshade] library manifest generation failed: %s\n",
@@ -3217,7 +3234,7 @@ void user_shader_rows(std::vector<Row> &r) {
         const int library_state = g_reshade_library_scan_state.load(std::memory_order_acquire);
         if (library_state == 2) {
             note(r, "shader.library.summary",
-                 fmt("Indexed library: %zu effects, %zu include/texture assets, %zu duplicate FX filenames, %zu duplicate asset filenames, %zu duplicate technique names, %zu unresolved dependencies, %zu optional includes unavailable, %zu depth effects. Manifest: shaders/library_manifest.json",
+                 fmt("Indexed library: %zu effects, %zu include/texture assets, duplicate FX/asset/technique groups %zu/%zu/%zu, missing/optional dependencies %zu/%zu, depth %zu, source features compute/stencil/blend/sRGB/MRT %zu/%zu/%zu/%zu/%zu. Manifest: shaders/library_manifest.json",
                      g_reshade_library_effect_count.load(std::memory_order_acquire),
                      g_reshade_library_asset_count.load(std::memory_order_acquire),
                      g_reshade_library_duplicate_fx.load(std::memory_order_acquire),
@@ -3225,7 +3242,12 @@ void user_shader_rows(std::vector<Row> &r) {
                      g_reshade_library_duplicate_techniques.load(std::memory_order_acquire),
                      g_reshade_library_missing.load(std::memory_order_acquire),
                      g_reshade_library_optional_missing.load(std::memory_order_acquire),
-                     g_reshade_library_depth.load(std::memory_order_acquire)));
+                     g_reshade_library_depth.load(std::memory_order_acquire),
+                     g_reshade_library_compute.load(std::memory_order_acquire),
+                     g_reshade_library_stencil.load(std::memory_order_acquire),
+                     g_reshade_library_blend.load(std::memory_order_acquire),
+                     g_reshade_library_srgb.load(std::memory_order_acquire),
+                     g_reshade_library_mrt.load(std::memory_order_acquire)));
         } else if (library_state == 1) {
             note(r, "shader.library.scanning", en_es("Indexing ReShade effects, include chains and external textures in the background…",
                                                     "Indexando efectos ReShade, cadenas include y texturas externas en segundo plano…"));

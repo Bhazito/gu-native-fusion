@@ -29,6 +29,11 @@ struct ShaderLibraryEffect {
     std::vector<std::string> missing_dependencies;
     std::vector<std::string> optional_missing_dependencies;
     bool needs_depth = false;
+    bool declares_compute = false;
+    bool declares_stencil = false;
+    bool declares_blend = false;
+    bool declares_srgb_write = false;
+    bool declares_mrt = false;
 };
 
 struct ShaderLibraryManifest {
@@ -40,6 +45,11 @@ struct ShaderLibraryManifest {
     size_t missing_dependency_count = 0;
     size_t optional_missing_dependency_count = 0;
     size_t depth_effect_count = 0;
+    size_t compute_effect_count = 0;
+    size_t stencil_effect_count = 0;
+    size_t blend_effect_count = 0;
+    size_t srgb_effect_count = 0;
+    size_t mrt_effect_count = 0;
 };
 
 // Scans user-installed ReShade files without compiling effects. Package roots are kept
