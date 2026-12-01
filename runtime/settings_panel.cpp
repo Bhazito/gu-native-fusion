@@ -2635,6 +2635,7 @@ static std::string g_reshade_preset_cache_key;
 static std::string g_reshade_preset_loading_key;
 static std::string g_reshade_preset_load_error;
 static bool g_reshade_preset_cache_ready = false;
+static uint64_t g_reshade_preset_generation = 0;
 
 static std::string reshade_preset_load_error() {
     std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
@@ -2647,6 +2648,7 @@ static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() 
     const std::string name = selected_reshade_preset_name();
     if (name.empty()) {
         std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
+        ++g_reshade_preset_generation;
         g_reshade_preset_cache_key.clear();
         g_reshade_preset_load_error.clear();
         g_reshade_preset_cache_ready = false;
@@ -2665,9 +2667,11 @@ static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() 
                             (exists && !ec ? std::to_string(modified.time_since_epoch().count()) : "0");
 
     bool launch = false;
+    uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
         if (key != g_reshade_preset_cache_key) {
+            ++g_reshade_preset_generation;
             g_reshade_preset_cache_key = key;
             g_reshade_preset_cache_ready = false;
             g_reshade_preset_info.reset();
@@ -2675,6 +2679,7 @@ static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() 
         }
         if (!g_reshade_preset_cache_ready && g_reshade_preset_loading_key.empty()) {
             g_reshade_preset_loading_key = key;
+            generation = g_reshade_preset_generation;
             launch = true;
         }
         if (g_reshade_preset_cache_ready)
@@ -2683,13 +2688,13 @@ static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() 
 
     if (launch) {
         const auto shader_root = user_shader_directory();
-        std::thread([preset_path, shader_root, key, exists]() {
+        std::thread([preset_path, shader_root, key, exists, generation]() {
             auto result = std::make_shared<mhgu::reshade::PresetInfo>();
             std::string error;
             const bool ok = exists && mhgu::reshade::load_preset(preset_path, shader_root, *result, error);
             if (!exists && error.empty()) error = "Preset file not found: " + preset_path.string();
             std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
-            if (g_reshade_preset_cache_key == key) {
+            if (g_reshade_preset_cache_key == key && g_reshade_preset_generation == generation) {
                 if (ok) {
                     g_reshade_preset_info = std::move(result);
                     g_reshade_preset_load_error.clear();
@@ -2703,7 +2708,8 @@ static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() 
                 }
                 g_reshade_preset_cache_ready = true;
             }
-            g_reshade_preset_loading_key.clear();
+            if (g_reshade_preset_loading_key == key)
+                g_reshade_preset_loading_key.clear();
         }).detach();
     }
     return {};
@@ -2717,6 +2723,7 @@ static bool save_reshade_technique(const std::filesystem::path &preset_path,
     }
     {
         std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
+        ++g_reshade_preset_generation;
         g_reshade_preset_cache_ready = false;
         g_reshade_preset_info.reset();
     }
@@ -7615,7 +7622,14 @@ bool settings_panel_online_ok(const char *server) {
 }
 extern "C" void settings_panel_shader_files_changed(void) {
     g_user_shader_files_refresh_requested.store(true, std::memory_order_release);
-    diag_log_detail("[shader][detail] import callback received; shader-list refresh queued\n");
+    {
+        std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
+        ++g_reshade_preset_generation;
+        g_reshade_preset_cache_ready = false;
+        g_reshade_preset_info.reset();
+        g_reshade_preset_load_error.clear();
+    }
+    diag_log_detail("[shader][detail] import callback received; shader list and ReShade dependencies refresh queued\n");
 }
 
 void settings_panel(bool *open) {
