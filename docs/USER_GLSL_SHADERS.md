@@ -81,8 +81,10 @@ Only annotated `float`, `int`, and `bool` values are exposed by this interface. 
 
 The repository includes [an MHGU World-style DoF example with 16 editable controls](../examples/glsl/mhgu_world_style_v5_3_dof_controls.glsl). It declares `hudMask`, skips masked pixels in its DoF centre and blur taps, and relies on the renderer to restore the original HUD pixels after processing. Its `DOF_FALLBACK` option is off by default: when scene depth is unavailable, the example leaves the scene sharp instead of applying a full-screen tilt-shift blur. `SCENE_EDGE_PROTECT` is an optional edge safeguard for high-contrast edges in the 3D scene.
 
-## ReShade compatibility status
+## ReShade FX integration status
 
-ReShade support is **not implemented**. A ReShade `.fx` file is effect source, while a ReShade `.ini` file is a preset that selects techniques and stores their settings; presets can also depend on referenced effect files, includes and texture assets. Correct support requires the ReShade FX parser/code generator, uniform and texture management, technique/pass scheduling, intermediate render targets, and preset loading. Simply accepting `.fx` or `.ini` extensions would not load MHGU PC shaders correctly.
+The native ReShade FX compiler front end is now vendored from the official ReShade source tree (BSD-3-Clause, pinned at `e28ef90f8179f72b4b1dc6b1512c255b0348b6dd`). The runtime wrapper can preprocess an `.fx` file and its relative `.fxh` includes, parse technique/pass declarations, expose uniforms and texture metadata, and generate Vulkan-semantics GLSL for individual shader entry points.
 
-The current user-shader path remains single-pass Vulkan GLSL. It does not parse ReShade `.fx` / `.fxh`, load ReShade `.ini` presets, or execute multi-pass techniques. In SDR, an active custom shader replaces the built-in colour/PS1 presentation filters; HDR uses the built-in HDR path.
+This is the compiler/metadata foundation, **not complete ReShade rendering support yet**. The renderer still uses the existing single-pass presentation shader. The next integration work must execute the parsed techniques and their passes, allocate and recycle intermediate render targets, bind effect textures/samplers/uniform buffers, expose technique enablement and parameter annotations, and load `.ini` presets. Add-on DLLs and Windows injector hooks are not part of the Android port.
+
+Until the Vulkan pass runtime and preset loader are complete, the existing `.glsl` workflow remains unchanged and an imported `.fx` file will not yet render on screen. In SDR, the active custom GLSL shader replaces the built-in colour/PS1 presentation filters; HDR continues to use the built-in HDR path.

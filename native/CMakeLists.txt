@@ -51,8 +51,21 @@ set(FSR_CXX ${FSR}/src/ffx_vk_fsr3_portable.cpp ${FSR}/src/ffx_fsr3_shaderblobs.
             ${FFX}/src/shared/ffx_breadcrumbs_list.cpp ${FFX}/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
             ${FFX}/src/backends/vk/ffx_vk.cpp ${FFX}/src/backends/shared/ffx_shader_blobs.cpp)
 
+# ReShade FX language front-end and GLSL code generator (BSD-3-Clause).
+# This is the compiler/metadata layer; Vulkan technique/pass execution is integrated separately.
+set(RESHADEFX_DIR ${S}/third_party/reshadefx)
+set(RESHADEFX_SRC
+  ${RESHADEFX_DIR}/source/effect_codegen_glsl.cpp
+  ${RESHADEFX_DIR}/source/effect_expression.cpp
+  ${RESHADEFX_DIR}/source/effect_lexer.cpp
+  ${RESHADEFX_DIR}/source/effect_parser_exp.cpp
+  ${RESHADEFX_DIR}/source/effect_parser_stmt.cpp
+  ${RESHADEFX_DIR}/source/effect_preprocessor.cpp
+  ${RESHADEFX_DIR}/source/effect_symbol_table.cpp
+)
 set(RT_ALL ${RT_SRC} ${S}/runtime/overlay.cpp ${S}/runtime/settings_panel.cpp ${S}/runtime/touch.cpp
-           ${S}/runtime/perfstats.cpp ${S}/runtime/hunt_overlay.cpp ${IMGUI_SRC} ${S}/runtime/nvn/vulkan/vma.cpp ${FSR_C} ${FSR_CXX})
+           ${S}/runtime/perfstats.cpp ${S}/runtime/hunt_overlay.cpp ${IMGUI_SRC} ${S}/runtime/nvn/vulkan/vma.cpp
+           ${S}/runtime/reshade_fx.cpp ${RESHADEFX_SRC} ${FSR_C} ${FSR_CXX})
 # The port's chat (runtime/chat, the same files as the MH4U port's app_native/chat; runtime/chat_port.cpp is MHGU's side of
 # it): its keys and signatures with libsecp256k1 (third_party/secp256k1, MIT), its relays through the system's TLS
 set(CHAT_DIR ${S}/runtime/chat)
@@ -93,7 +106,7 @@ if(WIN32)
   list(APPEND LIB_INC ${S}/third_party/xess/inc)
 endif()
 target_include_directories(main PRIVATE ${S}/runtime ${S}/third_party/vk_mem_alloc ${IMGUI} ${IMGUI}/imgui
-                           ${FSR}/include ${S}/third_party/ffx-api ${LIB_INC})
+                           ${FSR}/include ${S}/third_party/ffx-api ${RESHADEFX_DIR}/source ${LIB_INC})
 
 # Crossplay with the yuzu family's rooms (runtime/net/xroom.c): ENet 1.3.18 (MIT), the rooms' transport, and the decoder of
 # zstd 1.5.6 (BSD), for the game packets those rooms carry in zstd frames. Unmodified upstream files (THIRD_PARTY_NOTICES),
@@ -130,6 +143,8 @@ set_source_files_properties(${IMGUI_SRC} ${S}/runtime/overlay.cpp ${S}/runtime/s
   ${S}/runtime/perfstats.cpp ${S}/runtime/hunt_overlay.cpp PROPERTIES
   COMPILE_OPTIONS "-O2;-fvisibility=hidden;-w")
 set_source_files_properties(${S}/runtime/nvn/vulkan/vma.cpp PROPERTIES COMPILE_OPTIONS "-O2;-w")
+set_source_files_properties(${S}/runtime/reshade_fx.cpp ${RESHADEFX_SRC} PROPERTIES
+  COMPILE_OPTIONS "-O2;-w;-std=c++17")
 set_source_files_properties(${FSR_C} PROPERTIES COMPILE_OPTIONS "-O2;-w;-std=c11")
 if(WIN32)
   set(FSR_PORTABILITY ${FSR}/src/ffx_mingw_portability.hpp)

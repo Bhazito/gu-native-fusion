@@ -1,0 +1,106 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MHGU_RESHADEFX_NAME_MAX 128
+#define MHGU_RESHADEFX_RENDER_TARGETS 8
+
+typedef struct MhguReshadeFx MhguReshadeFx;
+
+typedef struct {
+    char name[MHGU_RESHADEFX_NAME_MAX];
+    uint32_t pass_count;
+} MhguReshadeFxTechniqueInfo;
+
+typedef struct {
+    char name[MHGU_RESHADEFX_NAME_MAX];
+    char vertex_entry[MHGU_RESHADEFX_NAME_MAX];
+    char pixel_entry[MHGU_RESHADEFX_NAME_MAX];
+    char compute_entry[MHGU_RESHADEFX_NAME_MAX];
+    char render_targets[MHGU_RESHADEFX_RENDER_TARGETS][MHGU_RESHADEFX_NAME_MAX];
+    uint32_t viewport_width;
+    uint32_t viewport_height;
+    uint32_t viewport_dispatch_z;
+    uint32_t num_vertices;
+    uint32_t flags;
+    uint32_t topology;
+} MhguReshadeFxPassInfo;
+
+typedef struct {
+    char name[MHGU_RESHADEFX_NAME_MAX];
+    char semantic[MHGU_RESHADEFX_NAME_MAX];
+    uint32_t width;
+    uint32_t height;
+    uint32_t depth;
+    uint32_t levels;
+    int32_t format;
+    int32_t type;
+    uint32_t render_target;
+    uint32_t storage_access;
+} MhguReshadeFxTextureInfo;
+
+typedef struct {
+    char name[MHGU_RESHADEFX_NAME_MAX];
+    uint32_t offset;
+    uint32_t size;
+    int32_t scalar_type;
+    uint32_t rows;
+    uint32_t columns;
+    uint32_t annotation_count;
+} MhguReshadeFxUniformInfo;
+
+typedef struct {
+    char name[MHGU_RESHADEFX_NAME_MAX];
+    int32_t type;
+} MhguReshadeFxEntryPointInfo;
+
+/* Parse and compile a ReShade FX effect to the GLSL backend.
+ * Includes are resolved relative to the effect file and its directory.
+ * Returns NULL on failure and writes a diagnostic into error_buffer. */
+MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
+                                            uint32_t buffer_width,
+                                            uint32_t buffer_height,
+                                            char *error_buffer,
+                                            size_t error_capacity);
+void mhgu_reshade_fx_destroy(MhguReshadeFx *effect);
+
+size_t mhgu_reshade_fx_technique_count(const MhguReshadeFx *effect);
+int mhgu_reshade_fx_get_technique(const MhguReshadeFx *effect,
+                                  size_t index,
+                                  MhguReshadeFxTechniqueInfo *out);
+int mhgu_reshade_fx_get_pass(const MhguReshadeFx *effect,
+                             size_t technique_index,
+                             size_t pass_index,
+                             MhguReshadeFxPassInfo *out);
+
+size_t mhgu_reshade_fx_texture_count(const MhguReshadeFx *effect);
+int mhgu_reshade_fx_get_texture(const MhguReshadeFx *effect,
+                                size_t index,
+                                MhguReshadeFxTextureInfo *out);
+size_t mhgu_reshade_fx_uniform_count(const MhguReshadeFx *effect);
+int mhgu_reshade_fx_get_uniform(const MhguReshadeFx *effect,
+                                size_t index,
+                                MhguReshadeFxUniformInfo *out);
+size_t mhgu_reshade_fx_entry_point_count(const MhguReshadeFx *effect);
+int mhgu_reshade_fx_get_entry_point(const MhguReshadeFx *effect,
+                                    size_t index,
+                                    MhguReshadeFxEntryPointInfo *out);
+
+/* Returns 0 on success, -1 for an unknown entry point or compile error,
+ * and -2 when output_capacity is too small. required_capacity includes NUL. */
+int mhgu_reshade_fx_get_glsl(const MhguReshadeFx *effect,
+                             const char *entry_point,
+                             char *output,
+                             size_t output_capacity,
+                             size_t *required_capacity,
+                             char *error_buffer,
+                             size_t error_capacity);
+
+#ifdef __cplusplus
+}
+#endif
