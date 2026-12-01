@@ -2545,26 +2545,54 @@ static std::filesystem::path user_shader_directory() {
     return home && *home ? std::filesystem::path(home) / "shaders" : std::filesystem::path("shaders");
 }
 
-static bool user_shader_filename(const std::string &name) {
-    if (name.size() < 5 || name.find('/') != std::string::npos || name.find('\\') != std::string::npos)
+static bool shader_filename_has_extension(const std::string &name, const char *extension) {
+    if (!extension || name.find('/') != std::string::npos || name.find('\\') != std::string::npos)
         return false;
-    std::string ext = name.substr(name.size() - 5);
-    std::transform(ext.begin(), ext.end(), ext.begin(),
+    const size_t length = std::strlen(extension);
+    if (name.size() <= length) return false;
+    std::string suffix = name.substr(name.size() - length);
+    std::transform(suffix.begin(), suffix.end(), suffix.begin(),
                    [](unsigned char c) { return (char)std::tolower(c); });
-    return ext == ".glsl";
+    return suffix == extension;
+}
+
+static bool user_glsl_filename(const std::string &name) {
+    return shader_filename_has_extension(name, ".glsl");
+}
+
+static bool user_reshade_filename(const std::string &name) {
+    return shader_filename_has_extension(name, ".fx");
+}
+
+static bool user_shader_filename(const std::string &name) {
+    return user_glsl_filename(name) || user_reshade_filename(name);
+}
+
+static std::string read_shader_marker(const char *filename) {
+    const auto marker = user_shader_directory() / filename;
+    char value[256] = {0};
+    std::FILE *f = std::fopen(marker.string().c_str(), "rb");
+    if (!f) return {};
+    size_t n = std::fread(value, 1, sizeof value - 1, f);
+    std::fclose(f);
+    value[n] = 0;
+    while (n && (value[n - 1] == '\n' || value[n - 1] == '\r' || value[n - 1] == ' ' || value[n - 1] == '\t'))
+        value[--n] = 0;
+    return std::string(value);
 }
 
 static std::string active_user_shader_name() {
-    const auto marker = user_shader_directory() / "active.txt";
-    char name[256] = {0};
-    std::FILE *f = std::fopen(marker.string().c_str(), "rb");
-    if (!f) return {};
-    size_t n = std::fread(name, 1, sizeof name - 1, f);
-    std::fclose(f);
-    name[n] = 0;
-    while (n && (name[n - 1] == '\n' || name[n - 1] == '\r' || name[n - 1] == ' ' || name[n - 1] == '\t'))
-        name[--n] = 0;
-    return user_shader_filename(name) ? std::string(name) : std::string();
+    const std::string name = read_shader_marker("active.txt");
+    return user_glsl_filename(name) ? name : std::string();
+}
+
+static std::string selected_reshade_effect_name() {
+    const std::string name = read_shader_marker("reshade_active.txt");
+    return user_reshade_filename(name) ? name : std::string();
+}
+
+static int user_shader_format() {
+    return read_shader_marker("format.txt") == "reshade" ? 1 : 0;
 }
 
 // Save the preference next to active.txt so the runtime can restore it before the first HUD draw.
@@ -2624,7 +2652,7 @@ static std::vector<std::string> enumerate_user_shaders() {
     std::sort(names.begin(), names.end(), [&](const std::string &a, const std::string &b) {
         return lower(a) < lower(b);
     });
-    diag_log_detail("[shader][detail] shader directory scan: %zu valid .glsl file(s)\n", names.size());
+    diag_log_detail("[shader][detail] shader directory scan: %zu valid .glsl/.fx file(s)\n", names.size());
     return names;
 }
 
@@ -2641,25 +2669,32 @@ static const std::vector<std::string> &user_shader_files() {
     return g_user_shader_files;
 }
 
-static bool set_active_user_shader(const std::string &name) {
+static bool save_user_shader_marker(const char *filename, const std::string &value) {
     const auto dir = user_shader_directory();
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    if (ec) return false;
-    const auto marker = dir / "active.txt";
-    if (name.empty()) {
-        if (std::remove(marker.string().c_str()) != 0 && errno != ENOENT) return false;
-        vk_user_shader_hud_capture_enable(false);
+    if (ec) {
+        LOG("[shader] could not create shader settings directory: %s\n", ec.message().c_str());
+        return false;
+    }
+    const auto marker = dir / filename;
+    if (value.empty()) {
+        if (std::remove(marker.string().c_str()) != 0 && errno != ENOENT) {
+            LOG("[shader] could not clear %s: %s\n", filename, std::strerror(errno));
+            return false;
+        }
         return true;
     }
-    if (!user_shader_filename(name)) return false;
-    const auto tmp = dir / "active.txt.tmp";
+    auto tmp = marker;
+    tmp += ".tmp";
     std::FILE *f = std::fopen(tmp.string().c_str(), "wb");
     if (!f) return false;
-    bool ok = std::fwrite(name.data(), 1, name.size(), f) == name.size();
+    bool ok = std::fwrite(value.data(), 1, value.size(), f) == value.size();
     if (std::fclose(f) != 0) ok = false;
-    if (!ok) { std::remove(tmp.string().c_str()); return false; }
-    // Replace safely on both Windows and Android.
+    if (!ok) {
+        std::remove(tmp.string().c_str());
+        return false;
+    }
     if (std::remove(marker.string().c_str()) != 0 && errno != ENOENT) {
         std::remove(tmp.string().c_str());
         return false;
@@ -2668,14 +2703,37 @@ static bool set_active_user_shader(const std::string &name) {
         std::remove(tmp.string().c_str());
         return false;
     }
-    vk_user_shader_hud_capture_enable(true);
+    return true;
+}
+
+static bool set_active_user_shader(const std::string &name) {
+    if (!name.empty() && !user_glsl_filename(name)) return false;
+    if (!save_user_shader_marker("active.txt", name)) return false;
+    if (!save_user_shader_marker("reshade_active.txt", "")) return false;
+    vk_user_shader_hud_capture_enable(!name.empty());
+    return true;
+}
+
+static bool set_active_reshade_effect(const std::string &name) {
+    if (!user_reshade_filename(name)) return false;
+    // ReShade FX is selected for future execution, not fed to the GLSL-only presentation pipeline.
+    if (!set_active_user_shader("")) return false;
+    return save_user_shader_marker("reshade_active.txt", name);
+}
+
+static bool set_user_shader_format(int format) {
+    if (format != 0 && format != 1) return false;
+    if (format == 1 && !set_active_user_shader("")) return false;
+    if (!save_user_shader_marker("format.txt", format == 1 ? "reshade" : "glsl")) return false;
+    LOG("[shader] menu format set to %s\n", format == 1 ? "ReShade FX" : "GLSL");
     return true;
 }
 
 static bool remove_user_shader_file(const std::string &name) {
     if (!user_shader_filename(name)) return false;
-    if (active_user_shader_name() == name && !set_active_user_shader("")) {
-        LOG("[shader] could not disable shader before removal: %s\n", name.c_str());
+    if ((active_user_shader_name() == name || selected_reshade_effect_name() == name) &&
+        !set_active_user_shader("")) {
+        LOG("[shader] could not clear shader selection before removal: %s\n", name.c_str());
         return false;
     }
     std::error_code ec;
@@ -2684,9 +2742,11 @@ static bool remove_user_shader_file(const std::string &name) {
         LOG("[shader] could not remove %s: %s\n", name.c_str(), ec ? ec.message().c_str() : "file not found");
         return false;
     }
-    ec.clear();
-    std::filesystem::remove(user_shader_directory() / (name + ".params"), ec);
-    if (ec) LOG("[shader] could not remove parameters for %s: %s\n", name.c_str(), ec.message().c_str());
+    if (user_glsl_filename(name)) {
+        ec.clear();
+        std::filesystem::remove(user_shader_directory() / (name + ".params"), ec);
+        if (ec) LOG("[shader] could not remove parameters for %s: %s\n", name.c_str(), ec.message().c_str());
+    }
     g_user_shader_files_ready = false;
     LOG("[shader] removed from in-game menu: %s\n", name.c_str());
     return true;
@@ -2734,86 +2794,137 @@ void user_shader_parameter_rows(std::vector<Row> &r) {
 
 // Installed shaders are shown and selectable in the monochrome in-game menu. Importing a shader uses Android's document picker.
 void user_shader_rows(std::vector<Row> &r) {
+    const int format = user_shader_format();
+    const bool reshade = format == 1;
+    const std::vector<std::string> formats = {"GLSL", "ReShade FX"};
+    add_choice(r, "shader.format", en_es("Shader format", "Formato de shader"), format, formats,
+               [](int selected) {
+                   if (!set_user_shader_format(selected))
+                       LOG("[shader] could not change shader format to %s\n", selected == 1 ? "ReShade FX" : "GLSL");
+               });
+    r.back().help = en_es(
+        "Choose which shader type the list below displays. GLSL effects can run now. ReShade FX files can be installed and selected, but their Vulkan pass renderer is still being integrated.",
+        "Elige qué tipo de shader muestra la lista. Los efectos GLSL ya funcionan. Los archivos ReShade FX se pueden instalar y seleccionar, pero su renderizador Vulkan aún está en integración.");
+
     const std::string active = active_user_shader_name();
-    note(r, "shader.active",
-         active.empty() ? en_es("Active shader: Built-in", "Shader activo: integrado")
-                        : en_es("Active shader: ", "Shader activo: ") + active);
-    header(r, "shader.installed", en_es("Installed GLSL shaders", "Shaders GLSL instalados"));
+    const std::string selected_fx = selected_reshade_effect_name();
+    if (reshade) {
+        note(r, "shader.active",
+             selected_fx.empty()
+                 ? en_es("ReShade FX mode: no effect selected.", "Modo ReShade FX: ningún efecto seleccionado.")
+                 : en_es("Selected ReShade FX (not rendered yet): ", "ReShade FX seleccionado (aún no se renderiza): ") + selected_fx);
+    } else {
+        note(r, "shader.active",
+             active.empty() ? en_es("Active shader: Built-in", "Shader activo: integrado")
+                            : en_es("Active shader: ", "Shader activo: ") + active);
+    }
+
+    header(r, "shader.installed",
+           reshade ? en_es("Installed ReShade FX effects", "Efectos ReShade FX instalados")
+                   : en_es("Installed GLSL shaders", "Shaders GLSL instalados"));
 
     const auto &shaders = user_shader_files();
-    if (shaders.empty()) {
-        note(r, "shader.none", en_es("No GLSL shaders found in the shaders folder.", "No hay shaders GLSL en la carpeta shaders."));
-    } else {
-        for (const auto &name : shaders) {
-            Row item;
-            item.id = "shader.file." + name;
-            item.title = name;
-            item.value = active == name ? en_es("ACTIVE", "ACTIVO") : "";
-            item.current = active == name;
-            item.action = true;
-            item.activate = [name]() {
-                if (set_active_user_shader(name))
-                    LOG("[shader] selected from in-game menu: %s\n", name.c_str());
+    size_t shown = 0;
+    for (const auto &name : shaders) {
+        if (reshade ? !user_reshade_filename(name) : !user_glsl_filename(name)) continue;
+        shown++;
+        const bool selected = reshade ? selected_fx == name : active == name;
+        Row item;
+        item.id = "shader.file." + name;
+        item.title = name;
+        item.value = selected ? (reshade ? "SELECTED" : en_es("ACTIVE", "ACTIVO")) : "";
+        item.current = selected;
+        item.action = true;
+        item.activate = [name, reshade]() {
+            const bool ok = reshade ? set_active_reshade_effect(name) : set_active_user_shader(name);
+            if (ok) {
+                if (reshade)
+                    LOG("[shader] ReShade FX selected in menu (not rendered yet): %s\n", name.c_str());
                 else
-                    LOG("[shader] could not select shader from in-game menu: %s\n", name.c_str());
-            };
+                    LOG("[shader] selected from in-game menu: %s\n", name.c_str());
+            } else {
+                LOG("[shader] could not select shader from in-game menu: %s\n", name.c_str());
+            }
+        };
 #ifdef __ANDROID__
-            item.help = en_es("Tap to activate. Press and hold this shader row to open its removal menu.",
-                               "Toca para activar. Mantén pulsada esta fila para abrir el menú para eliminarlo.");
-            item.long_press = [name]() {
-                s.shader_remove_name = name;
-                push(View::ShaderRemove, "dialog.cancel");
-            };
+        item.help = reshade
+            ? en_es("Select this ReShade FX file. It is stored as the chosen effect, but is not rendered by the current Vulkan pass runtime yet. Press and hold to remove it.",
+                    "Selecciona este archivo ReShade FX. Queda guardado como efecto elegido, pero el renderizador Vulkan actual aún no lo aplica. Mantén pulsado para eliminarlo.")
+            : en_es("Tap to activate. Press and hold this shader row to open its removal menu.",
+                    "Toca para activar. Mantén pulsada esta fila para abrir el menú para eliminarlo.");
+        item.long_press = [name]() {
+            s.shader_remove_name = name;
+            push(View::ShaderRemove, "dialog.cancel");
+        };
 #else
-            item.help = en_es("Tap to activate. Use Remove to delete this shader.",
-                               "Toca para activar. Usa Eliminar para borrar este shader.");
-            item.remove = [name]() {
-                if (!remove_user_shader_file(name))
-                    LOG("[shader] removal failed from desktop menu: %s\n", name.c_str());
-            };
+        item.help = reshade
+            ? en_es("Select this ReShade FX file. It is not rendered by the current Vulkan pass runtime yet. Use Remove to delete it.",
+                    "Selecciona este archivo ReShade FX. El renderizador Vulkan actual aún no lo aplica. Usa Eliminar para borrarlo.")
+            : en_es("Tap to activate. Use Remove to delete this shader.",
+                    "Toca para activar. Usa Eliminar para borrar este shader.");
+        item.remove = [name]() {
+            if (!remove_user_shader_file(name))
+                LOG("[shader] removal failed from desktop menu: %s\n", name.c_str());
+        };
 #endif
-            r.push_back(std::move(item));
-        }
+        r.push_back(std::move(item));
+    }
+    if (!shown) {
+        note(r, "shader.none",
+             reshade ? en_es("No ReShade .fx effects found in the shaders folder.", "No se encontraron efectos ReShade .fx en la carpeta shaders.")
+                     : en_es("No GLSL shaders found in the shaders folder.", "No se encontraron shaders GLSL en la carpeta shaders."));
     }
 
     Row disable;
     disable.id = "shader.disable";
-    disable.title = en_es("Use built-in shader", "Usar shader integrado");
-    disable.current = active.empty();
+    disable.title = reshade ? en_es("Clear selected ReShade effect", "Quitar efecto ReShade seleccionado")
+                            : en_es("Use built-in shader", "Usar shader integrado");
+    disable.current = reshade ? selected_fx.empty() : active.empty();
     disable.action = true;
     disable.activate = []() {
         if (set_active_user_shader(""))
-            LOG("[shader] custom shader disabled from in-game menu\n");
+            LOG("[shader] custom shader/effect selection cleared from in-game menu\n");
         else
-            LOG("[shader] could not disable custom shader from in-game menu\n");
+            LOG("[shader] could not clear custom shader/effect selection\n");
     };
     r.push_back(std::move(disable));
 
-    Row hud_mask;
-    hud_mask.id = "shader.hud_mask_protection";
-    hud_mask.title = en_es("HUD Mask Protection", "Protección de HUD");
-    const bool hud_mask_enabled = vk_user_shader_hud_mask_protection_enabled();
-    hud_mask.value = hud_mask_enabled ? tr("On") : tr("Off");
-    hud_mask.toggle = hud_mask_enabled ? 1 : 0;
-    hud_mask.adjust = [](int d) { save_user_shader_hud_mask_protection(d > 0); };
-    hud_mask.activate = []() {
-        save_user_shader_hud_mask_protection(!vk_user_shader_hud_mask_protection_enabled());
-    };
-    hud_mask.help = en_es(
-        "On: keeps HUD elements such as health and stamina bars, the minimap and touch controls clear of custom GLSL effects. "
-        "Off: custom GLSL also affects the HUD. Applied immediately and remembered.",
-        "Activado: mantiene elementos del HUD como las barras de vida y resistencia, el minimapa y los controles táctiles "
-        "fuera de los efectos GLSL personalizados. Desactivado: el GLSL también afecta al HUD. Se aplica al instante y se guarda.");
-    r.push_back(std::move(hud_mask));
+    if (!reshade) {
+        Row hud_mask;
+        hud_mask.id = "shader.hud_mask_protection";
+        hud_mask.title = en_es("HUD Mask Protection", "Protección de HUD");
+        const bool hud_mask_enabled = vk_user_shader_hud_mask_protection_enabled();
+        hud_mask.value = hud_mask_enabled ? tr("On") : tr("Off");
+        hud_mask.toggle = hud_mask_enabled ? 1 : 0;
+        hud_mask.adjust = [](int d) { save_user_shader_hud_mask_protection(d > 0); };
+        hud_mask.activate = []() {
+            save_user_shader_hud_mask_protection(!vk_user_shader_hud_mask_protection_enabled());
+        };
+        hud_mask.help = en_es(
+            "On: keeps HUD elements such as health and stamina bars, the minimap and touch controls clear of custom GLSL effects. "
+            "Off: custom GLSL also affects the HUD. Applied immediately and remembered.",
+            "Activado: mantiene elementos del HUD como las barras de vida y resistencia, el minimapa y los controles táctiles "
+            "fuera de los efectos GLSL personalizados. Desactivado: el GLSL también afecta al HUD. Se aplica al instante y se guarda.");
+        r.push_back(std::move(hud_mask));
 
-    if (!active.empty()) {
-        action(r, "shader.parameters.open", en_es("Edit shader parameters", "Editar parámetros del shader"), []() {
-            push(View::ShaderParameters, "shader.parameters.back");
-        });
-        const int parameter_count = vk_user_shader_param_count();
-        r.back().value = parameter_count > 0 ? std::to_string(parameter_count) : tr("No controls");
-        r.back().help = en_es("Open a separate page to adjust the active shader's exposed values.",
-                              "Abre una página aparte para ajustar los valores expuestos por el shader activo.");
+        if (!active.empty()) {
+            action(r, "shader.parameters.open", en_es("Edit shader parameters", "Editar parámetros del shader"), []() {
+                push(View::ShaderParameters, "shader.parameters.back");
+            });
+            const int parameter_count = vk_user_shader_param_count();
+            r.back().value = parameter_count > 0 ? std::to_string(parameter_count) : tr("No controls");
+            r.back().help = en_es("Open a separate page to adjust the active shader's exposed values.",
+                                  "Abre una página aparte para ajustar los valores expuestos por el shader activo.");
+        }
+        note(r, "shader.depth", en_es("Custom GLSL can read scene depth as depthTex (binding 1).",
+                                      "GLSL personalizado puede leer profundidad de escena en depthTex (binding 1)."));
+        note(r, "shader.parameters.help",
+             en_es("Parameter syntax: // @param name float default min max step Display name. Types: float, int, bool; up to 16.",
+                   "Sintaxis: // @param name float default min max step Nombre visible. Tipos: float, int, bool; máximo 16."));
+    } else {
+        note(r, "shader.reshade.status",
+             en_es("The ReShade FX compiler can parse effects and generate Vulkan GLSL. Technique/pass execution, effect textures, intermediate render targets and .ini preset loading are not connected yet, so selected .fx files are not applied to the game image.",
+                   "El compilador ReShade FX puede analizar efectos y generar GLSL Vulkan. La ejecución de técnicas/pases, texturas, render targets intermedios y carga de presets .ini aún no están conectadas, por lo que los .fx seleccionados todavía no se aplican a la imagen del juego."));
     }
 
 #ifdef __ANDROID__
@@ -2824,19 +2935,8 @@ void user_shader_rows(std::vector<Row> &r) {
            []() { pc_import_shader(); g_user_shader_files_ready = false; });
 #endif
     r.back().help = en_es(
-        "Opens the file picker to copy a Vulkan GLSL 450 fragment shader (.glsl) into the app. Binding 0: sampler2D t. "
-        "Optional binding 1: sampler2D depthTex. Exposed parameters use // @param declarations and can be edited here "
-        "without recompiling. ReShade .fx / .ini presets and multi-pass techniques are not supported.",
-        "Abre el selector de archivos para copiar un shader de fragmento Vulkan GLSL 450 (.glsl). Binding 0: sampler2D t. "
-        "Binding 1 opcional: sampler2D depthTex. Los parámetros expuestos con // @param se pueden editar aquí sin recompilar. "
-        "ReShade .fx / .ini y técnicas multipase aún no son compatibles.");
-    note(r, "shader.depth", en_es("Custom GLSL can read scene depth as depthTex (binding 1).",
-                                  "GLSL personalizado puede leer profundidad de escena en depthTex (binding 1)."));
-    note(r, "shader.parameters.help",
-         en_es("Parameter syntax: // @param name float default min max step Display name. Types: float, int, bool; up to 16.",
-               "Sintaxis: // @param name float default min max step Nombre visible. Tipos: float, int, bool; máximo 16."));
-    note(r, "shader.reshade", en_es("ReShade .fx / .ini presets and multi-pass techniques are not supported yet.",
-                                    "Los archivos ReShade .fx / presets .ini y técnicas multipase aún no son compatibles."));
+        "Opens the file picker to copy a .glsl or ReShade .fx file into the app's shaders folder. Imported files appear under their matching Shader format.",
+        "Abre el selector de archivos para copiar un archivo .glsl o ReShade .fx a la carpeta shaders de la app. Los archivos importados aparecen bajo su tipo correspondiente.");
 }
 MENU_ENTRY("shader", 10, user_shader_rows);
 
