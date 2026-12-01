@@ -1,4 +1,5 @@
 #include "reshade_library.h"
+#include "diag.h"
 
 #include <algorithm>
 #include <cctype>
@@ -531,6 +532,27 @@ bool scan_shader_library(const std::filesystem::path &shader_root,
         if (entry.second.size() > 1) ++out.duplicate_asset_filename_groups;
     for (const auto &entry : duplicate_techniques)
         if (entry.second.size() > 1) ++out.duplicate_technique_groups;
+
+    diag_log_detail("[shader][reshade][detail] library inventory fx=%zu include_texture_assets=%zu duplicate_fx_filename_groups=%zu duplicate_asset_filename_groups=%zu duplicate_technique_groups=%zu missing_dependencies=%zu optional_missing_dependencies=%zu depth_effects=%zu file_limit_hit=%u\n",
+                    out.effects.size(), out.assets.size(),
+                    out.duplicate_effect_filename_groups, out.duplicate_asset_filename_groups,
+                    out.duplicate_technique_groups, out.missing_dependency_count,
+                    out.optional_missing_dependency_count, out.depth_effect_count,
+                    (unsigned)(files.size() >= MAX_LIBRARY_FILES));
+    size_t noted_effects = 0;
+    for (const auto &effect : out.effects) {
+        if ((!effect.needs_depth && effect.missing_dependencies.empty() &&
+             effect.optional_missing_dependencies.empty()) || noted_effects >= 128)
+            continue;
+        diag_log_detail("[shader][reshade][detail] library effect path=%s package=%s archive=%s version=%s techniques=%zu includes=%zu textures=%zu missing=%zu optional_missing=%zu needs_depth=%u\n",
+                        effect.path.c_str(), effect.package.c_str(), effect.source_archive.c_str(),
+                        effect.version.c_str(), effect.techniques.size(), effect.includes.size(),
+                        effect.textures.size(), effect.missing_dependencies.size(),
+                        effect.optional_missing_dependencies.size(), (unsigned)effect.needs_depth);
+        ++noted_effects;
+    }
+    if (noted_effects >= 128)
+        diag_log_detail("[shader][reshade][detail] library effect diagnostic list capped at 128 noteworthy effects\n");
     return true;
 }
 

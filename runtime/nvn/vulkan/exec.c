@@ -8403,7 +8403,8 @@ void vk_present_depth_resolve(void) {
         last_width != depth->width || last_height != depth->height || last_format != (int)depth->format) {
         diag_log_detail("[shader][detail] paired scene depth status=%s extent=%ux%u vk_format=%d samples=%u aspect=%#x mip=%u layer=%u msaa_dirty=%u msaa_pending=%u\n",
                         user_depth_reason ? user_depth_reason : "unknown",
-                        depth->width, depth->height, depth->format, depth->samples, depth->aspect,
+                        depth->width, depth->height, depth->format, (unsigned)depth->samples,
+                        (unsigned)depth->aspect,
                         user_depth_level, user_depth_layer, (unsigned)depth->ms_dirty,
                         (unsigned)user_depth_msaa_pending);
         snprintf(last_status, sizeof last_status, "%s", user_depth_reason ? user_depth_reason : "unknown");

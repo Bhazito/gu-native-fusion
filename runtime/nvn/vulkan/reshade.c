@@ -2543,8 +2543,8 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
         }
         if (!depth_ready_reported) {
             diag_log_detail("[shader][reshade][detail] depth input ready extent=%ux%u vk_format=%d samples=%u aspect=%#x levels=%u layers=%u view_mip=%u view_layer=%u msaa_dirty=%u\n",
-                            depth->width, depth->height, depth->format, depth->samples,
-                            depth->aspect, depth->levels, depth->layers,
+                            depth->width, depth->height, depth->format, (unsigned)depth->samples,
+                            (unsigned)depth->aspect, depth->levels, depth->layers,
                             vk_present_depth_level(), vk_present_depth_layer(),
                             (unsigned)depth->ms_dirty);
             depth_ready_reported = true;
