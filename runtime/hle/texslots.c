@@ -24,6 +24,8 @@
 #include "../hle.h"
 #include "../kernel.h"
 #include "../nvn/nvn.h"
+#include "../diag.h"
+#include "../platform.h"
 
 #define FN_TEX_ALLOC  0xa6c41cu  // r0 the slot object, r1 the NVNtexture: returns the slot (0: none free)
 #define FN_SMP_ALLOC  0xa6c4fcu  // the same for samplers
@@ -34,7 +36,9 @@ static pthread_mutex_t g_slot_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_keep = true;   // keep_live_slots (MHGU_TEXSLOT_KEEP=0: off, to compare)
 static bool g_free_stats;    // (debug) MHGU_TEXSLOT_STATS=1
 static _Atomic uint32_t g_inside_fn, g_inside_thread;  // who holds it (for the log)
-static atomic_int g_met;                               // times two threads met here
+static atomic_int g_met;
+static uint64_t g_diag_calls[4], g_diag_contended, g_diag_wait_ns, g_diag_wait_max_ns;
+static uint64_t g_diag_kept, g_diag_live_free, g_diag_dead_free, g_diag_next_ns;                               // times two threads met here
 
 static const char *fn_name(uint32_t fn) {
     return fn == FN_TEX_ALLOC ? "texture slot taken" : fn == FN_SMP_ALLOC ? "sampler slot taken"
@@ -52,22 +56,25 @@ NvnTexture *nvn_texture_slot(uint32_t guest_pool, int id);  // (nvn/objects.c)
 // take, if a living texture is still registered there, is a bit the bitmap lost: the bit is set again (the slot
 // stays its texture's) and the search looked at once more. Whatever lost it (two threads, or a slot freed twice),
 // a texture in use never loses its slot to a new one.
-static void keep_live_slots(Cpu *c) {
+static uint64_t keep_live_slots(Cpu *c) {
     uint32_t obj = c->r[0], first = LD32(obj + SLOT_FIRST), cur = LD32(obj + SLOT_TEXLAST) & 255;
+    uint64_t kept = 0;
     for (int guard = 0; guard < 64; guard++) {
         uint32_t w = (cur + 1) & 255;
         while (w != cur && LD32(obj + SLOT_TEXBITS + 4 * w) == 0xffffffffu) w = (w + 1) & 255;
-        if (w == cur) return;  // (none free: the game's own answer)
+        if (w == cur) return kept;  // (none free: the game's own answer)
         uint32_t word = LD32(obj + SLOT_TEXBITS + 4 * w), bit = (uint32_t)__builtin_ctz(~word);
         int slot = (int)(first + w * 32 + bit);
         NvnTexture *t = nvn_texture_slot(obj + SLOT_POOL, slot);
-        if (!t) return;
+        if (!t) return kept;
         static int nlogged;
         if (nlogged++ < 8)
             LOG("[texslots] slot %d shows free but its %ux%u texture (format %#x) is still registered: kept it, the new "
                 "texture gets another slot\n", slot, t->width, t->height, t->format);
         ST32(obj + SLOT_TEXBITS + 4 * w, word | 1u << bit);
+        kept++;
     }
+    return kept;
 }
 
 static void run_locked(Cpu *c, uint32_t fn) {
@@ -87,7 +94,10 @@ static void run_locked(Cpu *c, uint32_t fn) {
             }
         }
     }
-    if (pthread_mutex_trylock(&g_slot_lock) != 0) {
+    bool detail = diag_detailed_log_enabled();
+    uint64_t wait_t0 = detail ? plat_now_ns() : 0;
+    int lock_result = pthread_mutex_trylock(&g_slot_lock);
+    if (lock_result != 0) {
         uint32_t other_fn = atomic_load(&g_inside_fn), other = atomic_load(&g_inside_thread);
         int n = atomic_fetch_add(&g_met, 1) + 1;
         if (n <= 8 || (n & (n - 1)) == 0)  // (the first few, then 16, 32, 64...)
@@ -95,18 +105,61 @@ static void run_locked(Cpu *c, uint32_t fn) {
                 "waits for thread %x (%s)\n", n, me, fn_name(fn), c->r[1], other, other_fn ? fn_name(other_fn) : "?");
         pthread_mutex_lock(&g_slot_lock);
     }
+    uint64_t wait_ns = detail ? plat_now_ns() - wait_t0 : 0;
+    int op = fn == FN_TEX_ALLOC ? 0 : fn == FN_SMP_ALLOC ? 1 : fn == FN_TEX_FREE ? 2 : 3;
+    if (detail) {
+        __atomic_fetch_add(&g_diag_calls[op], 1, __ATOMIC_RELAXED);
+        if (lock_result != 0) __atomic_fetch_add(&g_diag_contended, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_diag_wait_ns, wait_ns, __ATOMIC_RELAXED);
+        uint64_t old = __atomic_load_n(&g_diag_wait_max_ns, __ATOMIC_RELAXED);
+        while (wait_ns > old && !__atomic_compare_exchange_n(&g_diag_wait_max_ns, &old, wait_ns, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    }
     atomic_store(&g_inside_fn, fn);
     atomic_store(&g_inside_thread, me);
-    if (fn == FN_TEX_ALLOC && g_keep) keep_live_slots(c);
-    if (fn == FN_TEX_FREE && c->r[1] && g_free_stats) {  // (debug) is the texture still registered when its slot is freed?
+    if (fn == FN_TEX_ALLOC && g_keep) {
+        uint64_t kept = keep_live_slots(c);
+        if (detail && kept) __atomic_fetch_add(&g_diag_kept, kept, __ATOMIC_RELAXED);
+    }
+    if (fn == FN_TEX_FREE && c->r[1] && (g_free_stats || detail)) {  // is the texture still registered when its slot is freed?
         static int live, dead;
         NvnTexture *t = nvn_texture_slot(c->r[0] + SLOT_POOL, (int)c->r[1]);
-        if (t) live++; else dead++;
-        if ((live + dead) % 200 == 0) LOG("[texslots] slots freed: %d with their texture registered, %d after it was finalized\n", live, dead);
+        if (t) {
+            live++;
+            if (detail) __atomic_fetch_add(&g_diag_live_free, 1, __ATOMIC_RELAXED);
+        } else {
+            dead++;
+            if (detail) __atomic_fetch_add(&g_diag_dead_free, 1, __ATOMIC_RELAXED);
+        }
+        if (g_free_stats && (live + dead) % 200 == 0)
+            LOG("[texslots] slots freed: %d with their texture registered, %d after it was finalized\n", live, dead);
     }
     fnhook_call_original(c, fn);
     atomic_store(&g_inside_fn, 0);
     pthread_mutex_unlock(&g_slot_lock);
+    if (detail) {
+        uint64_t now = plat_now_ns(), due = __atomic_load_n(&g_diag_next_ns, __ATOMIC_RELAXED);
+        if (!due) {
+            uint64_t first = now + 10000000000ull;
+            __atomic_compare_exchange_n(&g_diag_next_ns, &due, first, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        } else if (now >= due && __atomic_compare_exchange_n(&g_diag_next_ns, &due, now + 10000000000ull,
+                                                               false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            uint64_t ta = __atomic_exchange_n(&g_diag_calls[0], 0, __ATOMIC_RELAXED);
+            uint64_t sa = __atomic_exchange_n(&g_diag_calls[1], 0, __ATOMIC_RELAXED);
+            uint64_t tf = __atomic_exchange_n(&g_diag_calls[2], 0, __ATOMIC_RELAXED);
+            uint64_t sf = __atomic_exchange_n(&g_diag_calls[3], 0, __ATOMIC_RELAXED);
+            uint64_t contended = __atomic_exchange_n(&g_diag_contended, 0, __ATOMIC_RELAXED);
+            uint64_t waited = __atomic_exchange_n(&g_diag_wait_ns, 0, __ATOMIC_RELAXED);
+            uint64_t max_wait = __atomic_exchange_n(&g_diag_wait_max_ns, 0, __ATOMIC_RELAXED);
+            uint64_t kept = __atomic_exchange_n(&g_diag_kept, 0, __ATOMIC_RELAXED);
+            uint64_t live = __atomic_exchange_n(&g_diag_live_free, 0, __ATOMIC_RELAXED);
+            uint64_t dead = __atomic_exchange_n(&g_diag_dead_free, 0, __ATOMIC_RELAXED);
+            diag_log_detail("[texslots] 10 s: texture alloc/free %llu/%llu, sampler alloc/free %llu/%llu; lock contention %llu, "
+                            "wait total/avg/max %.2f/%.2f/%.2f ms; live slots preserved %llu; freed slots still registered/finalized %llu/%llu\n",
+                            (unsigned long long)ta, (unsigned long long)tf, (unsigned long long)sa, (unsigned long long)sf,
+                            (unsigned long long)contended, waited / 1e6, contended ? waited / (double)contended / 1e6 : 0.0,
+                            max_wait / 1e6, (unsigned long long)kept, (unsigned long long)live, (unsigned long long)dead);
+        }
+    }
 }
 
 // (debug) MHGU_TEXSLOT_DROP=<slot>@<n>: at the n-th texture slot taken, that slot's bit is cleared while its texture
@@ -133,9 +186,15 @@ void texslots_init(void) {
     g_keep = !(k && !strcmp(k, "0"));
     g_free_stats = getenv("MHGU_TEXSLOT_STATS") != NULL;
     const char *e = getenv("MHGU_TEXSLOT_LOCK");
-    if (e && !strcmp(e, "0")) { LOG("[texslots] the game's descriptor slots without a lock (MHGU_TEXSLOT_LOCK=0)\n"); return; }
+    if (e && !strcmp(e, "0")) {
+        LOG("[texslots] the game's descriptor slots without a lock (MHGU_TEXSLOT_LOCK=0)\n");
+        diag_log_detail("[texslots] descriptor-slot lock disabled by MHGU_TEXSLOT_LOCK=0; slot diagnostics are unavailable\n");
+        return;
+    }
     fnhook_set(FN_TEX_ALLOC, hle_register("texslots:tex_alloc", tex_alloc));
     fnhook_set(FN_SMP_ALLOC, hle_register("texslots:smp_alloc", smp_alloc));
     fnhook_set(FN_TEX_FREE, hle_register("texslots:tex_free", tex_free));
     fnhook_set(FN_SMP_FREE, hle_register("texslots:smp_free", smp_free));
+    diag_log_detail("[texslots] descriptor-slot lock active; preserve-live-slots=%s; 10 s lock/slot summaries enabled\n",
+                    g_keep ? "on" : "off");
 }
