@@ -10,6 +10,7 @@ The renderer is selected independently from each system's remembered files:
 - `shaders/reshade_active.txt` remembers the last selected `.fx` effect.
 - `shaders/active_preset.txt` remembers the last imported `.ini` preset.
 - `shaders/active_system.txt` selects the live renderer: `builtin`, `glsl`, or `reshade`.
+- `shaders/active_reshade_kind.txt` records whether the active ReShade choice is a direct FX effect or an INI preset.
 
 Selecting a GLSL shader activates GLSL and disables ReShade. Selecting a ReShade effect or preset activates ReShade and disables GLSL. **Use built-in renderer** disables both custom renderers without deleting their remembered selections. Merely switching between the two UI subtabs does not change the active renderer.
 
@@ -21,7 +22,7 @@ The GLSL subtab imports `.glsl` files. The ReShade subtab's primary import actio
 - **MISSING** — the effect source or a dependency such as an include or external texture was not found.
 - **UNSUPPORTED** — the discovered source could not be parsed/compiled by the current ReShade FX compiler.
 
-Technique toggles update the matching entry in `[TECHNIQUES]` in the imported INI. The original preset is retained in `shaders/presets/`. Search-path values are resolved relative to the preset and shader library, plus any usable paths configured in the INI.
+Technique toggles update the matching entry in `[TECHNIQUES]` in the imported INI. The original preset is retained in `shaders/presets/`; the ReShade page lists saved presets so they can be switched without importing them again. Installed effects are grouped by their library subfolder. Importing or changing shader assets invalidates the dependency cache and triggers a new scan. Search-path values are resolved relative to the preset and shader library, plus any usable paths configured in the INI.
 
 ## Current ReShade runtime status
 
