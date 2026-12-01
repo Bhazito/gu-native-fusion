@@ -925,11 +925,20 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
 
 static bool compile_effect_runtime(const char *source_path, const char *root,
                                    TexBackend *input,
+                                   const char *const *extra_include_paths,
+                                   size_t extra_include_count,
                                    const char *const *selected_techniques,
                                    size_t selected_count,
                                    char *reason, size_t reason_capacity) {
     char effect_directory[1600] = {0};
-    const char *include_paths[2] = {root, NULL};
+    const char *include_paths[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS + 2];
+    size_t include_count = 0;
+    if (root && *root) include_paths[include_count++] = root;
+    if (extra_include_count > MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS ||
+        (extra_include_count && !extra_include_paths)) {
+        snprintf(reason, reason_capacity, "preset has too many include search paths");
+        return false;
+    }
     snprintf(effect_directory, sizeof effect_directory, "%s", source_path ? source_path : "");
     char *separator = strrchr(effect_directory, '/');
     char *back_separator = strrchr(effect_directory, '\\');
@@ -937,11 +946,27 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     if (separator) {
         if (separator == effect_directory) separator[1] = '\0';
         else *separator = '\0';
-        include_paths[1] = effect_directory;
+        bool duplicate = false;
+        for (size_t i = 0; i < include_count; ++i)
+            if (same_text_ci(include_paths[i], effect_directory)) { duplicate = true; break; }
+        if (!duplicate) include_paths[include_count++] = effect_directory;
+    }
+    for (size_t i = 0; i < extra_include_count; ++i) {
+        if (!extra_include_paths[i] || !*extra_include_paths[i]) continue;
+        bool duplicate = false;
+        for (size_t j = 0; j < include_count; ++j)
+            if (same_text_ci(include_paths[j], extra_include_paths[i])) { duplicate = true; break; }
+        if (!duplicate) {
+            if (include_count >= sizeof(include_paths) / sizeof(include_paths[0])) {
+                snprintf(reason, reason_capacity, "too many combined effect include search paths");
+                return false;
+            }
+            include_paths[include_count++] = extra_include_paths[i];
+        }
     }
     char diagnostic[4096] = {0};
     MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(source_path, input->width, input->height,
-                                                         include_paths, include_paths[1] ? 2 : 1,
+                                                         include_paths, include_count,
                                                          diagnostic, sizeof diagnostic);
     if (!effect) {
         snprintf(reason, reason_capacity, "FX compiler: %.3800s",
@@ -1162,19 +1187,26 @@ void vk_reshade_poll(TexBackend *input) {
     }
 
     MhguReshadePresetTechnique *preset_items = NULL;
-    size_t preset_count = 0;
+    char (*preset_search_paths)[MHGU_RESHADE_PRESET_PATH_MAX] = NULL;
+    const char *preset_search_path_ptrs[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS];
+    size_t preset_count = 0, preset_search_path_count = 0;
     char preset_error[2048] = {0};
     int preset_result = 0;
     if (valid_preset && preset_ok) {
         preset_items = (MhguReshadePresetTechnique *)calloc(
             MHGU_RESHADE_PRESET_MAX_TECHNIQUES, sizeof(*preset_items));
-        if (!preset_items) {
-            snprintf(preset_error, sizeof preset_error, "could not allocate preset technique table");
+        preset_search_paths = (char (*)[MHGU_RESHADE_PRESET_PATH_MAX])calloc(
+            MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS, sizeof(*preset_search_paths));
+        if (!preset_items || !preset_search_paths) {
+            snprintf(preset_error, sizeof preset_error, "could not allocate preset runtime metadata");
             preset_result = -1;
         } else {
             preset_result = mhgu_reshade_preset_resolve_runtime(
                 preset_path, root, preset_items, MHGU_RESHADE_PRESET_MAX_TECHNIQUES,
-                &preset_count, preset_error, sizeof preset_error);
+                &preset_count, preset_search_paths, MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS,
+                &preset_search_path_count, preset_error, sizeof preset_error);
+            for (size_t i = 0; i < preset_search_path_count; ++i)
+                preset_search_path_ptrs[i] = preset_search_paths[i];
             if (preset_result > 0) {
                 for (size_t i = 0; i < preset_count; ++i) {
                     struct stat st = {0};
@@ -1201,6 +1233,7 @@ void vk_reshade_poll(TexBackend *input) {
 
     if (g_reshade.key_valid && g_reshade.key == key) {
         free(preset_items);
+        free(preset_search_paths);
         return;
     }
 
@@ -1213,16 +1246,19 @@ void vk_reshade_poll(TexBackend *input) {
 
     if (!same_text_ci(active_system, "reshade")) {
         free(preset_items);
+        free(preset_search_paths);
         return;
     }
     if (hdr_output) {
         LOG("[shader][reshade] HDR10 presentation is not supported by this FX executor; keeping stock HDR output\n");
         free(preset_items);
+        free(preset_search_paths);
         return;
     }
     if (framegen_output) {
         LOG("[shader][reshade] frame generation is enabled; keeping stock presentation\n");
         free(preset_items);
+        free(preset_search_paths);
         return;
     }
 
@@ -1232,6 +1268,7 @@ void vk_reshade_poll(TexBackend *input) {
             LOG("[shader][reshade] preset '%s' could not be resolved: %s; keeping stock image\n",
                 preset_name, preset_error[0] ? preset_error : "missing or invalid .ini file");
             free(preset_items);
+            free(preset_search_paths);
             return;
         }
 
@@ -1254,6 +1291,7 @@ void vk_reshade_poll(TexBackend *input) {
                 break;
             }
             if (!compile_effect_runtime(preset_items[first].effect_path, root, input,
+                                        preset_search_path_ptrs, preset_search_path_count,
                                         selected_names, end - first, reason, sizeof reason))
                 break;
             first = end;
@@ -1265,6 +1303,7 @@ void vk_reshade_poll(TexBackend *input) {
             g_reshade.key = key;
             g_reshade.key_valid = true;
             free(preset_items);
+            free(preset_search_paths);
             return;
         }
 
@@ -1273,17 +1312,19 @@ void vk_reshade_poll(TexBackend *input) {
             preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
             (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
         free(preset_items);
+        free(preset_search_paths);
         return;
     }
 
     free(preset_items);
+    free(preset_search_paths);
     if (!valid_effect || !source_ok) {
         LOG("[shader][reshade] selected .fx file is missing, invalid, or exceeds %u MB; keeping stock image\n",
             (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
         return;
     }
 
-    if (!compile_effect_runtime(source_path, root, input, NULL, 0, reason, sizeof reason)) {
+    if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, 0, reason, sizeof reason)) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
             relative, reason[0] ? reason : "unsupported effect");
         reshade_release(false);
