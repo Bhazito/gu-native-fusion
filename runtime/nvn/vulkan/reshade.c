@@ -6,10 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef __ANDROID__
 #include <fcntl.h>
 #include <unistd.h>
 #include <dlfcn.h>
-#ifdef __ANDROID__
 #include <android/bitmap.h>
 #include <android/imagedecoder.h>
 #endif
@@ -581,7 +581,7 @@ static bool resolve_external_texture_path(const char *source, const char *effect
         int n = snprintf(resolved, resolved_capacity, "%s/%s", directory, relative);
         if (n <= 0 || (size_t)n >= resolved_capacity) continue;
         struct stat st = {0};
-        if (stat(resolved, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+        if (stat(resolved, &st) == 0 && st.st_size > 0 &&
             (uint64_t)st.st_size <= (64u << 20))
             return true;
     }
