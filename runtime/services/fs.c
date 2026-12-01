@@ -106,15 +106,13 @@ static void host_path(HostFs *fs, const char *p, char *out, size_t n) {
 // Escape control characters so an unexpected filename cannot inject extra log lines.
 static void path_for_log(const char *src, char *out, size_t size) {
     if (!size) return;
-    size_t n = 0;
+    size_t n = 0, limit = size > 4 ? size - 4 : size - 1;
     const unsigned char *p = (const unsigned char *)src;
-    bool truncated = false;
-    while (p && *p) {
-        if (n + 4 >= size) { truncated = true; break; }  // leave room for an ellipsis and NUL
+    while (p && *p && n < limit) {
         out[n++] = (*p < 0x20 || *p == 0x7F) ? '?' : (char)*p;
         p++;
     }
-    if (truncated) out[n++] = '.', out[n++] = '.', out[n++] = '.';
+    if (p && *p && size > 4) out[n++] = '.', out[n++] = '.', out[n++] = '.';
     out[n] = 0;
 }
 
