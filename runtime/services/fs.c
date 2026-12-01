@@ -102,6 +102,17 @@ static void host_path(HostFs *fs, const char *p, char *out, size_t n) {
     snprintf(out, n, "%s%s%s", fs->root, p[0] == '/' ? "" : "/", p);
 }
 
+// For diagnostics, keep the virtual path the guest supplied; never expose the app's private host directory.
+// Escape control characters so an unexpected filename cannot inject extra log lines.
+static void path_for_log(const char *src, char *out, size_t size) {
+    size_t n = 0;
+    if (!size) return;
+    for (const unsigned char *p = (const unsigned char *)src; p && *p && n + 1 < size; p++)
+        out[n++] = (*p < 0x20 || *p == 0x7F) ? '?' : (char)*p;
+    if (src && src[n] && n + 4 < size) out[n++] = '.', out[n++] = '.', out[n++] = '.';
+    out[n] = 0;
+}
+
 static uint32_t errno_result(void) {
     if (errno == ENOENT || errno == ENOTDIR) return FS_PATH_NOT_FOUND;
     if (errno == EEXIST) return FS_PATH_EXISTS;
@@ -418,7 +429,8 @@ static int rm_rf(const char *p, bool keep_root) {
 static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048];
-    host_path(fs, in_path(req, 0), p, sizeof p);
+    const char *guest_path = in_path(req, 0);
+    host_path(fs, guest_path, p, sizeof p);
     if (ENV("MHGU_LOG_FILES")) LOG("[fs] IFileSystem cmd %u %s\n", req->cmd, p);
     Pending *q = fs->journal ? pending(fs, p) : NULL;  // (save mounts: changes not committed yet)
     struct stat sb;
@@ -501,7 +513,10 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         if (!fresh && strstr(fs->root, "/save_")) { void bonus_fill(const char *); bonus_fill(p); }  // (bonus.c)
         int fd = open(fresh ? tmp : p, ((mode & 2) ? O_RDWR : O_RDONLY) | O_BINARY);
         if (fd < 0) {
-            diag_log_detail("[fs] open-file failed: mode=%u, errno=%d\n", mode, errno);
+            char shown_path[512];
+            path_for_log(guest_path, shown_path, sizeof shown_path);
+            diag_log_detail("[fs] open-file failed: path=%s, mode=%u, errno=%d (%s)\n",
+                            shown_path, mode, errno, strerror(errno));
             resp->result = errno_result();
             break;
         }
