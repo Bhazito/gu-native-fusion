@@ -63,11 +63,24 @@ uint64_t input_npad_state(int32_t sticks[4]) {
     if (rx > 16000) b |= 1ull << 22;
     if (ry < -16000) b |= 1ull << 23;
     if (diag_detailed_log_enabled()) {
-        static uint64_t last_buttons = UINT64_MAX;
-        if (b != last_buttons) {
-            diag_log_detail("[input] emulated HID button state changed: mask=%016llx, menu-held-back=%016llx\n",
-                            (unsigned long long)b, (unsigned long long)held_back);
-            last_buttons = b;
+        // Aggregate HID transitions instead of writing one line for every button/analog threshold change.
+        static uint64_t last_buttons = UINT64_MAX, last_held_back = UINT64_MAX;
+        static uint64_t window_start, changes;
+        uint64_t previous = __atomic_exchange_n(&last_buttons, b, __ATOMIC_RELAXED);
+        uint64_t previous_held = __atomic_exchange_n(&last_held_back, held_back, __ATOMIC_RELAXED);
+        if (previous != UINT64_MAX && (previous != b || previous_held != held_back))
+            __atomic_fetch_add(&changes, 1, __ATOMIC_RELAXED);
+
+        uint64_t now = plat_now_ns();
+        uint64_t start = __atomic_load_n(&window_start, __ATOMIC_RELAXED);
+        if (!start) {
+            __atomic_compare_exchange_n(&window_start, &start, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        } else if (now - start >= 1000000000ull &&
+                   __atomic_compare_exchange_n(&window_start, &start, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            uint64_t n = __atomic_exchange_n(&changes, 0, __ATOMIC_RELAXED);
+            if (n)
+                diag_log_detail("[input] 1 s: %llu emulated HID state changes; latest mask=%016llx, menu-held-back=%016llx\n",
+                                (unsigned long long)n, (unsigned long long)b, (unsigned long long)held_back);
         }
     }
     sticks[0] = lx, sticks[1] = ly, sticks[2] = rx, sticks[3] = ry;
