@@ -804,7 +804,7 @@ static void SDLCALL shader_picked(void *ud, const char *const *list, int filter)
         return;
     }
 
-    g_user_shader_files_ready = false;
+    settings_panel_shader_files_changed();
     if (preset)
         snprintf(message, sizeof message,
                  "%s imported and selected. The preset only stores configuration; its .fx/.fxh files and textures must also be installed.",
