@@ -158,6 +158,13 @@ typedef struct {
 
 static ReshadeRuntime g_reshade;
 
+static size_t reshade_compute_pass_count(void) {
+    size_t count = 0;
+    for (size_t i = 0; i < g_reshade.pass_count; ++i)
+        if (g_reshade.passes[i].is_compute) ++count;
+    return count;
+}
+
 static uint64_t reshade_hash_bytes(uint64_t h, const void *data, size_t size) {
     const uint8_t *p = (const uint8_t *)data;
     for (size_t i = 0; i < size; ++i) {
@@ -2918,9 +2925,12 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
 
 done:
     if (ok) {
-        diag_log_detail("[shader][reshade][detail] FX compile complete source=%s added_passes=%zu total_passes=%zu textures=%zu target_bytes=%llu needs_depth=%u\n",
-                        source_path, g_reshade.pass_count - passes_before,
-                        g_reshade.pass_count, g_reshade.texture_count,
+        size_t compute_passes_added = 0;
+        for (size_t i = passes_before; i < g_reshade.pass_count; ++i)
+            if (g_reshade.passes[i].is_compute) ++compute_passes_added;
+        diag_log_detail("[shader][reshade][detail] FX compile complete source=%s added_passes=%zu added_compute_passes=%zu total_passes=%zu total_compute_passes=%zu textures=%zu target_bytes=%llu needs_depth=%u\n",
+                        source_path, g_reshade.pass_count - passes_before, compute_passes_added,
+                        g_reshade.pass_count, reshade_compute_pass_count(), g_reshade.texture_count,
                         (unsigned long long)g_reshade.estimated_target_bytes,
                         (unsigned)g_reshade.needs_depth);
     } else {
@@ -3246,9 +3256,10 @@ void vk_reshade_poll(TexBackend *input) {
         LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets)\n",
             preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
             (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
-        diag_log_detail("[shader][reshade][detail] runtime ready mode=preset name=%s enabled_techniques=%zu passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u\n",
-                        preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
-                        g_reshade.uniform_size, (unsigned long long)g_reshade.estimated_target_bytes,
+        diag_log_detail("[shader][reshade][detail] runtime ready mode=preset name=%s enabled_techniques=%zu passes=%zu compute_passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u\n",
+                        preset_name, preset_count, g_reshade.pass_count, reshade_compute_pass_count(),
+                        g_reshade.texture_count, g_reshade.uniform_size,
+                        (unsigned long long)g_reshade.estimated_target_bytes,
                         (unsigned)g_reshade.needs_depth);
         return;
     }
@@ -3281,8 +3292,8 @@ void vk_reshade_poll(TexBackend *input) {
     LOG("[shader][reshade] Vulkan multipass effect ready: %s (%zu pass(es), %zu texture(s), %llu KB targets)\n",
         relative, g_reshade.pass_count, g_reshade.texture_count,
         (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
-    diag_log_detail("[shader][reshade][detail] runtime ready mode=single-effect name=%s passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u\n",
-                    relative, g_reshade.pass_count, g_reshade.texture_count,
+    diag_log_detail("[shader][reshade][detail] runtime ready mode=single-effect name=%s passes=%zu compute_passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u\n",
+                    relative, g_reshade.pass_count, reshade_compute_pass_count(), g_reshade.texture_count,
                     g_reshade.uniform_size, (unsigned long long)g_reshade.estimated_target_bytes,
                     (unsigned)g_reshade.needs_depth);
 }
