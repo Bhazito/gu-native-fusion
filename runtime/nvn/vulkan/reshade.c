@@ -420,7 +420,7 @@ static bool add_reflected_bindings(VkBindingInfo *all, int *all_count,
             return false;
         if (item.set == 1 && item.type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
             return false;
-        if (item.set == 2) return false; /* storage images/buffers are not yet implemented */
+        if (item.set == 2) continue; /* storage is rejected by pass metadata before pipeline creation */
         bool found = false;
         for (int j = 0; j < *all_count; ++j) {
             if (all[j].set != item.set || all[j].binding != item.binding) continue;
@@ -664,6 +664,10 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         snprintf(reason, reason_capacity, "sRGB output, blending, or stencil state is not supported");
         return false;
     }
+    if (mhgu_reshade_fx_pass_storage_binding_count(effect, technique_index, pass_index) != 0) {
+        snprintf(reason, reason_capacity, "storage image bindings require the storage/compute executor");
+        return false;
+    }
     for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
         if (info->render_target_write_mask[i] != 0x0F) {
             snprintf(reason, reason_capacity, "partial render-target channel masks are not supported");
@@ -740,6 +744,28 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     free(fs_words);
     if (!reflected) {
         snprintf(reason, reason_capacity, "SPIR-V reflection found unsupported descriptor sets or resource types");
+        return false;
+    }
+
+    /* Keep only pass-local sampled-image bindings. The compiler assigns unique,
+       non-overlapping indices to module-global samplers not used by this entry point. */
+    int kept_bindings = 0;
+    for (int i = 0; i < binding_count; ++i) {
+        bool keep = bindings[i].set == 0;
+        if (bindings[i].set == 1) {
+            for (size_t j = 0; j < pass->sampler_count; ++j)
+                if (pass->samplers[j].binding == bindings[i].binding) { keep = true; break; }
+        }
+        if (keep) bindings[kept_bindings++] = bindings[i];
+    }
+    binding_count = kept_bindings;
+
+    size_t reflected_sampled = 0;
+    for (int i = 0; i < binding_count; ++i)
+        if (bindings[i].set == 1) reflected_sampled++;
+    if (reflected_sampled != pass->sampler_count) {
+        snprintf(reason, reason_capacity, "SPIR-V sampled-image binding count (%zu) differs from pass metadata (%zu)",
+                 reflected_sampled, pass->sampler_count);
         return false;
     }
 

@@ -410,18 +410,6 @@ private:
 			}
 		}
 
-		// Keep only descriptors reachable from this entry point. ReShade FX declares
-		// samplers/storages at module scope, but Vulkan descriptor bindings must be unique
-		// and only resources referenced by this entry point should appear in its SPIR-V.
-		for (const sampler &sampler_info : _module.samplers)
-			if (std::find(entry_point->referenced_samplers.begin(), entry_point->referenced_samplers.end(), sampler_info.id) ==
-				entry_point->referenced_samplers.end())
-				variables_to_remove.push_back(sampler_info.id);
-		for (const storage &storage_info : _module.storages)
-			if (std::find(entry_point->referenced_storages.begin(), entry_point->referenced_storages.end(), storage_info.id) ==
-				entry_point->referenced_storages.end())
-				variables_to_remove.push_back(storage_info.id);
-
 		for (const spirv_instruction &inst : _execution_modes.instructions)
 		{
 			assert(inst.op == spv::OpExecutionMode);
@@ -460,10 +448,19 @@ private:
 					if (const auto referenced_sampler_it = std::find(entry_point->referenced_samplers.begin(), entry_point->referenced_samplers.end(), inst.operands[0]);
 						referenced_sampler_it != entry_point->referenced_samplers.end())
 						inst.operands[2] = static_cast<uint32_t>(referenced_sampler_it - entry_point->referenced_samplers.begin());
-					else
-					if (const auto referenced_storage_it = std::find(entry_point->referenced_storages.begin(), entry_point->referenced_storages.end(), inst.operands[0]);
+					else if (const auto sampler_it = std::find_if(_module.samplers.begin(), _module.samplers.end(),
+						[sampler_id = inst.operands[0]](const sampler &entry) { return entry.id == sampler_id; });
+						sampler_it != _module.samplers.end())
+						inst.operands[2] = static_cast<uint32_t>(entry_point->referenced_samplers.size() +
+							static_cast<size_t>(sampler_it - _module.samplers.begin()));
+					else if (const auto referenced_storage_it = std::find(entry_point->referenced_storages.begin(), entry_point->referenced_storages.end(), inst.operands[0]);
 						referenced_storage_it != entry_point->referenced_storages.end())
 						inst.operands[2] = static_cast<uint32_t>(referenced_storage_it - entry_point->referenced_storages.begin());
+					else if (const auto storage_it = std::find_if(_module.storages.begin(), _module.storages.end(),
+						[storage_id = inst.operands[0]](const storage &entry) { return entry.id == storage_id; });
+						storage_it != _module.storages.end())
+						inst.operands[2] = static_cast<uint32_t>(entry_point->referenced_storages.size() +
+							static_cast<size_t>(storage_it - _module.storages.begin()));
 				}
 			}
 
