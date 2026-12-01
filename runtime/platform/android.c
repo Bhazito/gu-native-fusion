@@ -420,17 +420,21 @@ static void wt_spin(int i) {
     else atomic_thread_fence(memory_order_acquire);
 }
 
-// Out of map entries where a write needed its block writable: every backed chunk read-write again (that only joins
-// mappings: it can't run out itself), and from now on every query answers "all written". Signal-safe.
+// Out of map entries where a write needed its block writable: every backed block read-write again, except
+// blocks whose protection belongs to plat_protect (WT_OFF). From now on every query answers "all written". Signal-safe.
+static bool wt_give_up_block(uint64_t b) {
+    return atomic_load(&g_chunk[b * WT_BLOCK / COMMIT_CHUNK]) == CHUNK_READY &&
+           atomic_load(&wt_state[b]) != WT_OFF;
+}
 static void wt_give_up(void) {
     atomic_store(&g_wt_dead, 1);
-    uint64_t n = (g_hi - g_lo) / COMMIT_CHUNK;
-    if (n > MAX_CHUNKS) n = MAX_CHUNKS;
-    for (uint64_t c = 0; c < n;) {
-        uint64_t e = c;
-        while (e < n && atomic_load(&g_chunk[e]) == CHUNK_READY) e++;
-        if (e > c) mprotect((void *)(uintptr_t)(g_lo + c * COMMIT_CHUNK), (e - c) * COMMIT_CHUNK, PROT_READ | PROT_WRITE);
-        c = e + 1;
+    uint64_t n = (g_hi - g_lo) / WT_BLOCK;
+    if (n > WT_BLOCKS) n = WT_BLOCKS;
+    for (uint64_t b = 0; b < n;) {
+        uint64_t e = b;
+        while (e < n && wt_give_up_block(e)) e++;
+        if (e > b) mprotect((void *)(uintptr_t)(g_lo + b * WT_BLOCK), (e - b) * WT_BLOCK, PROT_READ | PROT_WRITE);
+        b = e + 1;
     }
 }
 
@@ -536,6 +540,13 @@ static void wt_disarm(uint64_t addr, uint64_t size) {
 static void wt_forget(uint64_t addr, uint64_t size) {
     uint64_t b0, b1;
     if (wt_range(addr, size, &b0, &b1)) wt_open(b0, b1, WT_OFF, true);
+}
+
+// A fault in a backed block whose protection belongs to plat_protect is a real protection fault, not a lazy commit.
+// Signal-safe; also used when write tracking is otherwise disabled.
+static bool wt_protected(uint64_t a) {
+    if (a < g_lo || a >= g_hi || !wt_backed(a - g_lo)) return false;
+    return atomic_load(&wt_state[(a - g_lo) / WT_BLOCK]) == WT_OFF;
 }
 
 static unsigned wt_in(uint64_t base, uint64_t lo, uint64_t hi) {  // the pages of the block at base inside [lo, hi)
@@ -1438,7 +1449,7 @@ static void fault_handler(int sig, siginfo_t *si, void *uc) {
     // A write to a block the renderer watches. Before lazy_commit: that one resumes any fault in a backed chunk, and a
     // read-only page would fault again forever.
     if (sig == SIGSEGV && wt_fault(fa)) { errno = saved_errno; return; }
-    if ((sig == SIGSEGV || sig == SIGBUS) && lazy_commit(fa)) {  // (a guest page first touched: back it, resume)
+    if ((sig == SIGSEGV || sig == SIGBUS) && !wt_protected(fa) && lazy_commit(fa)) {  // (a guest page first touched: back it, resume)
         if (plat_touch_hook) plat_touch_hook(fa - g_lo, fault_is_write(ctx));
         errno = saved_errno;
         return;
