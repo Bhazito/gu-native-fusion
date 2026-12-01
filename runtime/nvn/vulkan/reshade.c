@@ -951,14 +951,14 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
         else *separator = '\0';
         bool duplicate = false;
         for (size_t i = 0; i < include_count; ++i)
-            if (same_text_ci(include_paths[i], effect_directory)) { duplicate = true; break; }
+            if (strcmp(include_paths[i], effect_directory) == 0) { duplicate = true; break; }
         if (!duplicate) include_paths[include_count++] = effect_directory;
     }
     for (size_t i = 0; i < extra_include_count; ++i) {
         if (!extra_include_paths[i] || !*extra_include_paths[i]) continue;
         bool duplicate = false;
         for (size_t j = 0; j < include_count; ++j)
-            if (same_text_ci(include_paths[j], extra_include_paths[i])) { duplicate = true; break; }
+            if (strcmp(include_paths[j], extra_include_paths[i]) == 0) { duplicate = true; break; }
         if (!duplicate) {
             if (include_count >= sizeof(include_paths) / sizeof(include_paths[0])) {
                 snprintf(reason, reason_capacity, "too many combined effect include search paths");
@@ -1288,7 +1288,7 @@ void vk_reshade_poll(TexBackend *input) {
             size_t selected_count = 0;
             for (size_t i = first; i < preset_count; ++i) {
                 if (!compiled_effects[i] &&
-                    same_text_ci(preset_items[first].effect_path, preset_items[i].effect_path)) {
+                    strcmp(preset_items[first].effect_path, preset_items[i].effect_path) == 0) {
                     compiled_effects[i] = true;
                     selected_names[selected_count] = preset_items[i].technique_name;
                     selected_orders[selected_count] = (uint32_t)i;
