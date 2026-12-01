@@ -156,13 +156,17 @@ static bool backbuffer_semantic(const MhguReshadeFxTextureInfo *texture) {
         return true;
     return !texture->semantic[0] &&
            (same_text_ci(texture->name, "BackBuffer") ||
-            same_text_ci(texture->name, "BackBufferTex"));
+            same_text_ci(texture->name, "BackBufferTex") ||
+            same_text_ci(texture->unique_name, "BackBuffer") ||
+            same_text_ci(texture->unique_name, "BackBufferTex"));
 }
 
 static int find_texture_index(const char *name) {
-    for (size_t i = 0; i < g_reshade.texture_count; ++i)
-        if (same_text_ci(g_reshade.textures[i].info.name, name))
+    for (size_t i = 0; i < g_reshade.texture_count; ++i) {
+        const MhguReshadeFxTextureInfo *texture = &g_reshade.textures[i].info;
+        if (same_text_ci(texture->name, name) || same_text_ci(texture->unique_name, name))
             return (int)i;
+    }
     return -1;
 }
 
@@ -652,8 +656,8 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         snprintf(reason, reason_capacity, "only three-vertex fullscreen triangle passes are supported");
         return false;
     }
-    if (info->viewport_width || info->viewport_height || info->viewport_dispatch_z > 1) {
-        snprintf(reason, reason_capacity, "custom viewport/dispatch dimensions are not supported");
+    if (info->viewport_dispatch_z > 1) {
+        snprintf(reason, reason_capacity, "custom dispatch dimensions are not supported");
         return false;
     }
     if (info->flags & (4u | 8u | 16u)) {
@@ -682,6 +686,15 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
             snprintf(reason, reason_capacity, "multiple simultaneous render targets are not supported");
             return false;
         }
+    }
+
+    TexBackend *output_backend = pass->output_texture >= 0
+        ? &g_reshade.textures[pass->output_texture].backend
+        : &g_reshade.backbuffers[0].backend;
+    if ((info->viewport_width && info->viewport_width != output_backend->width) ||
+        (info->viewport_height && info->viewport_height != output_backend->height)) {
+        snprintf(reason, reason_capacity, "pass viewport dimensions do not match its selected output target");
+        return false;
     }
 
     pass->clear_output = (info->flags & 2u) != 0;

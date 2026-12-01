@@ -34,6 +34,7 @@ typedef struct {
 
 typedef struct {
     char name[MHGU_RESHADEFX_NAME_MAX];
+    char unique_name[MHGU_RESHADEFX_NAME_MAX];
     char semantic[MHGU_RESHADEFX_NAME_MAX];
     uint32_t width;
     uint32_t height;

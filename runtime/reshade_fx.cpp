@@ -180,6 +180,7 @@ int mhgu_reshade_fx_get_texture(const MhguReshadeFx *effect,
     const auto &texture = textures[index];
     std::memset(out, 0, sizeof(*out));
     copy_text(out->name, texture.name);
+    copy_text(out->unique_name, texture.unique_name);
     copy_text(out->semantic, texture.semantic);
     out->width = texture.width;
     out->height = texture.height;

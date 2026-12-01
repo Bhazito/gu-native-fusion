@@ -1897,7 +1897,7 @@ void backend_present(NvnTexture *t) {
     extern TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input);
     vk_reshade_poll(b);  // compile SPIR-V and prepare every ReShade technique/pass
     vk_user_shader_hud_mask_upload(b);  // keep HUD capture paired with the original game image
-    b = vk_reshade_execute(vk_cmd(), b);  // execute multipass effects before the swapchain render pass  // rasterise/upload HUD bounds at the final image resolution
+    b = vk_reshade_execute(vk_cmd(), b);  // execute multipass effects before the swapchain render pass
     overlay_user_textures_prepare(user_tex_view);
 #ifdef __ANDROID__
     if (vk_framegen_enabled()) present_made(b, (double)t->width / t->height);  // FRAMEGEN: (framegen.c)
