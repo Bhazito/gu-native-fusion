@@ -16,6 +16,7 @@
 #include <SDL3/SDL_cpuinfo.h>  // (no sysconf)
 #endif
 #include "../bcn.h"
+#include "bcn_gpu.h"
 
 // ================================================================== formats
 typedef struct { VkFormat vf; uint8_t expand_rgb, alpha_one; } VkFmt;
@@ -1093,16 +1094,36 @@ static uint64_t plan(NvnTexture *t, TexBackend *b, const uint8_t *mem, int mode,
             VkSpan s = {0};
             uint64_t out_row = 0;
             VkBufferImageCopy rg = {0};
-            if (b->bcn || b->astc_bw) {  // blocks -> rows of blocks -> texels (bcn.c, astc.c): the level in one band
+            bool gpu_bcn = false;
+            if (b->bcn || b->astc_bw) {  // blocks -> rows of blocks -> texels (bcn.c, bcn_gpu.c, astc.c)
                 j.conv = b->bcn ? CV_BCN : CV_ASTC;
                 j.bpb = b->bcn ? bcn_block_bytes(b->bcn) : 16, j.d = 1;
                 j.bcn = b->bcn, j.tb = b->bcn_tb, j.abw = b->astc_bw, j.abh = b->astc_bh, j.srgb = b->astc_srgb;
                 if (cb) {
-                    s = vk_transient((uint64_t)l.w * l.h * (b->bcn ? b->bcn_tb : 4), 64);
-                    rg = (VkBufferImageCopy){.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
-                                             .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, b->bcn ? lv - b->mip_skip : lv, layer, 1},
-                                             .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv),
-                                                             l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
+                    if (b->bcn && l.d == 1) {
+                        uint32_t row_length = 0;
+                        VkSpan decoded = {0};
+                        gpu_bcn = vk_bcn_gpu_decode(cb, b->bcn, src, l.w, l.h, l.wb, l.hb, b->bcn_tb,
+                                                    linear, stride, l.block_height_log2, l.block_depth_log2,
+                                                    &decoded, &row_length);
+                        if (gpu_bcn) {
+                            s = decoded;
+                            out_row = (uint64_t)row_length * b->bcn_tb;
+                            rg = (VkBufferImageCopy){
+                                .bufferOffset = s.off, .bufferRowLength = row_length, .bufferImageHeight = l.h,
+                                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv - b->mip_skip, layer, 1},
+                                .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv),
+                                                l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}
+                            };
+                        }
+                    }
+                    if (!gpu_bcn) {
+                        s = vk_transient((uint64_t)l.w * l.h * (b->bcn ? b->bcn_tb : 4), 64);
+                        rg = (VkBufferImageCopy){.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
+                                                 .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, b->bcn ? lv - b->mip_skip : lv, layer, 1},
+                                                 .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv),
+                                                                 l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
+                    }
                 }
             } else {
                 bool expand = mf.expand_rgb && fi->bpb == 3;  // RGB8 -> RGBA8
@@ -1129,14 +1150,18 @@ static uint64_t plan(NvnTexture *t, TexBackend *b, const uint8_t *mem, int mode,
                 else j.src = src + (uint64_t)(y0 / gr) * brow, j.len = step == l.hb ? level_bytes : (rows + gr - 1) / gr * brow;
                 if (mode == P_HASH) { acc = band_mix(acc, hash_full(j.src, j.len)); continue; }
                 j.rec = rec, j.band = nb;
-                j.dst = s.ptr ? (uint8_t *)s.ptr + y0 * out_row : NULL;
-                if (!j.rec && !j.dst) continue;
-                if (async && j.len >= UP_BAND_MIN) {
-                    up_push(&j);
-                    uintptr_t a = (uintptr_t)j.src;
-                    if (!qhi || a < qlo) qlo = a;
-                    if (a + j.len > qhi) qhi = a + j.len;
-                } else run_job(&j);
+                if (gpu_bcn) {
+                    if (j.rec) j.rec->h[j.band] = hash_full(j.src, j.len);
+                } else {
+                    j.dst = s.ptr ? (uint8_t *)s.ptr + y0 * out_row : NULL;
+                    if (!j.rec && !j.dst) continue;
+                    if (async && j.len >= UP_BAND_MIN) {
+                        up_push(&j);
+                        uintptr_t a = (uintptr_t)j.src;
+                        if (!qhi || a < qlo) qlo = a;
+                        if (a + j.len > qhi) qhi = a + j.len;
+                    } else run_job(&j);
+                }
             }
             if (s.ptr) {
                 vkCmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);

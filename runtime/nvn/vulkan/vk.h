@@ -135,7 +135,7 @@ typedef struct TexBackend {
     uint32_t pending_w, pending_h, pending_stride;
     uint8_t astc_bw, astc_bh;  // ASTC without GPU support: decoded to RGBA8 on upload (runtime/nvn/astc.c)
     bool astc_srgb;
-    uint8_t bcn;               // BCn without GPU support (phones): decoded on upload (runtime/nvn/bcn.c), BCN_* kind
+    uint8_t bcn;               // BCn without native sampling: BC1-BC5 compute when available, otherwise CPU (bcn.c); BCN_* kind
     uint8_t bcn_tb;            // the bytes of its decoded texels
     uint8_t mip_skip;          // top levels not kept (low_memory_textures): width, height and levels stay the game's
     struct TexBackend *ms;  // MSAA: the multisampled image this one is rendered through (textures.c vk_tex_ms)
