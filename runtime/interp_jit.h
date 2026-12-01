@@ -31,6 +31,8 @@
 #define HAVE_JIT 1
 #include <pthread.h>
 #include <stddef.h>
+#include "diag.h"
+#include "platform.h"
 
 void *jit_mem_alloc(size_t n);
 int jit_mem_register(void *base, void *rf);
@@ -74,6 +76,25 @@ typedef struct JitTls {
 static __thread JitTls *t_jit;
 static __thread int t_jit_failed;
 static int jit_mode = -1;  // 0 off, 1 on
+static uint64_t jit_diag_next, jit_diag_blocks, jit_diag_insns, jit_diag_bytes, jit_diag_flushes, jit_diag_fallbacks;
+static void jit_diag_summary(void) {
+    if (!diag_detailed_log_enabled()) return;
+    uint64_t now = plat_now_ns(), due = __atomic_load_n(&jit_diag_next, __ATOMIC_RELAXED);
+    if (!due) {
+        uint64_t first = now + 10000000000ull;
+        __atomic_compare_exchange_n(&jit_diag_next, &due, first, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        return;
+    }
+    if (now < due || !__atomic_compare_exchange_n(&jit_diag_next, &due, now + 10000000000ull,
+                                                   false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    diag_log_detail("[jit] 10 s: built %llu blocks (%llu guest instructions, %llu host bytes), arena resets %llu, "
+                    "interpreter fallbacks %llu\n",
+                    (unsigned long long)__atomic_exchange_n(&jit_diag_blocks, 0, __ATOMIC_RELAXED),
+                    (unsigned long long)__atomic_exchange_n(&jit_diag_insns, 0, __ATOMIC_RELAXED),
+                    (unsigned long long)__atomic_exchange_n(&jit_diag_bytes, 0, __ATOMIC_RELAXED),
+                    (unsigned long long)__atomic_exchange_n(&jit_diag_flushes, 0, __ATOMIC_RELAXED),
+                    (unsigned long long)__atomic_exchange_n(&jit_diag_fallbacks, 0, __ATOMIC_RELAXED));
+}
 // (debug) MHGU_JIT_DUMP=<file>: every block made, as {u64 host address, u32 guest pc, u32 instructions, u32 bytes,
 // the code} records, for a disassembler (with a sampling profile: where JIT code spends its time)
 static FILE *jit_dump;
@@ -106,6 +127,7 @@ typedef struct {
 
 // ================================================================ arena
 static void jit_flush(JitTls *t) {
+    if (diag_detailed_log_enabled()) __atomic_fetch_add(&jit_diag_flushes, 1, __ATOMIC_RELAXED);
     t->cur = t->code0;
     t->dcur = t->base + JIT_ARENA;
     memset(t->slot, 0, sizeof t->slot);
@@ -132,6 +154,10 @@ static JitTls *jit_tls(void) {
         free(t);
         t_jit_failed = 1;
         LOG("[interp] JIT: no executable memory for this thread: the interpreter runs its code\n");
+        if (diag_detailed_log_enabled()) {
+            __atomic_fetch_add(&jit_diag_fallbacks, 1, __ATOMIC_RELAXED);
+            diag_log_detail("[jit] executable arena unavailable for one guest thread; that thread continues in the interpreter\n");
+        }
         return NULL;
     }
     t->ptrs[0] = (void *)&g_ip_pc;
@@ -194,6 +220,11 @@ static uint8_t *jit_build(JitTls *t, uint32_t pc, uint32_t stop, int test, uint3
         if (!test) {
             uint32_t k = (pc >> 2) & (JIT_SLOTS - 1);
             t->slot[k].pc = pc, t->slot[k].end = pc + 4 * n, t->slot[k].code = entry;
+        }
+        if (!test && diag_detailed_log_enabled()) {
+            __atomic_fetch_add(&jit_diag_blocks, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&jit_diag_insns, n, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&jit_diag_bytes, (uint64_t)(e->p - entry), __ATOMIC_RELAXED);
         }
         return entry;
     }
@@ -272,6 +303,7 @@ static void jit_run(Cpu *c, JitTls *t) {
             retpc = JF(c, JO_RETPC);
             site = JF(c, JO_SITE);
         } else {
+            if (diag_detailed_log_enabled()) __atomic_fetch_add(&jit_diag_fallbacks, 1, __ATOMIC_RELAXED);
             uint32_t last;
             next = interp_block_once(c, pc, ret, &link, &last, &n);
             retpc = last + 4;
@@ -302,6 +334,7 @@ static void jit_run(Cpu *c, JitTls *t) {
     }
     memcpy((uint8_t *)c + JO_RET, save, sizeof save);
     if (stats_on > 0) t_insns += n;
+    jit_diag_summary();
 }
 
 static int jit_enabled(void) {
@@ -313,6 +346,9 @@ static int jit_enabled(void) {
         if (jit_mode && d && *d) jit_dump = fopen(d, "wb");
         LOG("[interp] JIT %s\n", jit_mode ? "on (" JIT_ARCH "): interpreted code runs as host code"
                                            : env_off ? "off (MHGU_JIT override)" : "off ([Performance] JIT setting)");
+        diag_log_detail("[jit] effective state: %s%s; block build and fallback counters enabled\n",
+                        jit_mode ? "on, " JIT_ARCH : "off",
+                        jit_mode && jit_dump ? ", instruction dump open" : "");
     }
     return jit_mode;
 }
