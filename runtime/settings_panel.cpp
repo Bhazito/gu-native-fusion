@@ -2563,7 +2563,17 @@ static bool user_glsl_filename(const std::string &name) {
 }
 
 static bool user_reshade_filename(const std::string &name) {
-    return shader_filename_has_extension(name, ".fx");
+    if (name.empty() || name.size() > 480 || !shader_filename_has_extension(name.substr(name.find_last_of("/\\\\") == std::string::npos
+                                                                                           ? 0 : name.find_last_of("/\\\\") + 1),
+                                                                                 ".fx"))
+        return false;
+    std::string portable = name;
+    std::replace(portable.begin(), portable.end(), '\\\\', '/');
+    if (portable.front() == '/' || portable.find(':') != std::string::npos) return false;
+    const std::filesystem::path relative = std::filesystem::u8path(portable);
+    for (const auto &part : relative)
+        if (part == ".." || part == "." || part.empty()) return false;
+    return true;
 }
 
 static bool user_shader_filename(const std::string &name) {
@@ -2572,7 +2582,7 @@ static bool user_shader_filename(const std::string &name) {
 
 static std::string read_shader_marker(const char *filename) {
     const auto marker = user_shader_directory() / filename;
-    char value[256] = {0};
+    char value[512] = {0};
     std::FILE *f = std::fopen(marker.string().c_str(), "rb");
     if (!f) return {};
     size_t n = std::fread(value, 1, sizeof value - 1, f);
@@ -2758,11 +2768,20 @@ static std::vector<std::string> enumerate_user_shaders() {
     std::vector<std::string> names;
     std::error_code ec;
     const auto dir = user_shader_directory();
-    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    std::filesystem::recursive_directory_iterator it(
+        dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+    while (!ec && it != end && names.size() < 1024) {
+        if (it.depth() > 7) {
+            it.disable_recursion_pending();
+            it.increment(ec);
+            continue;
+        }
         std::error_code file_ec;
-        if (!it->is_regular_file(file_ec) || file_ec) continue;
-        std::string name = it->path().filename().string();
-        if (user_shader_filename(name)) names.push_back(std::move(name));
+        if (it->is_regular_file(file_ec) && !file_ec) {
+            const std::string name = it->path().lexically_relative(dir).generic_string();
+            if (user_shader_filename(name)) names.push_back(name);
+        }
+        it.increment(ec);
     }
     auto lower = [](std::string s) {
         std::transform(s.begin(), s.end(), s.begin(),
