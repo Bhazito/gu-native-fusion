@@ -684,12 +684,36 @@ void plat_commit(uint64_t addr, uint64_t size) {
     wt_disarm(addr, size);  // (the host writes there next, maybe through the kernel: no read-only pages)
 }
 
+// DetailedLog's backend-independent view of guest-memory write tracking. This is sampled from the normal
+// renderer query path, never from the SIGSEGV handler or the UFFD fault handler.
+static uint64_t ww_diag_next_ns, ww_diag_queries, ww_diag_pages;
+static void ww_diag_record(int reported) {
+    if (!diag_detailed_log_enabled()) return;
+    __atomic_fetch_add(&ww_diag_queries, 1, __ATOMIC_RELAXED);
+    if (reported > 0) __atomic_fetch_add(&ww_diag_pages, (uint64_t)reported, __ATOMIC_RELAXED);
+    uint64_t now = plat_now_ns(), due = __atomic_load_n(&ww_diag_next_ns, __ATOMIC_RELAXED);
+    if (!due) {
+        uint64_t first = now + 10000000000ull;
+        __atomic_compare_exchange_n(&ww_diag_next_ns, &due, first, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        return;
+    }
+    if (now < due || !__atomic_compare_exchange_n(&ww_diag_next_ns, &due, now + 10000000000ull,
+                                                   false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    diag_log_detail("[write-watch] 10 s: backend=%s, queries=%llu, changed pages returned=%llu, cumulative write faults=%llu\n",
+                    plat_write_watch_mode(),
+                    (unsigned long long)__atomic_exchange_n(&ww_diag_queries, 0, __ATOMIC_RELAXED),
+                    (unsigned long long)__atomic_exchange_n(&ww_diag_pages, 0, __ATOMIC_RELAXED),
+                    (unsigned long long)plat_write_watch_faults());
+}
+
 // Reports what GetWriteWatch would, in 4 KB pages, and arms what it reports (see "page write tracking" above).
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page) {
 #ifdef HAVE_UFFD_WP
     if (atomic_load_explicit(&g_ww, memory_order_acquire) == 1) {
         *page = g_pg;
-        return ww_written_sync(addr, size, pages, max);
+        int n = ww_written_sync(addr, size, pages, max);
+        ww_diag_record(n);
+        return n;
     }
     if (atomic_load(&g_ww) == -2) return -1;
 #endif
@@ -703,6 +727,7 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
     int n = 0;
     if (atomic_load(&g_wt_dead)) {  // (the tracking ended: all of it written)
         for (uint64_t p = lo; p < hi && n < max; p += PLAT_PAGE) pages[n++] = p;
+        ww_diag_record(n);
         return n;
     }
     atomic_fetch_add_explicit(&wt_n_query, 1, memory_order_relaxed);
@@ -766,6 +791,7 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
         fprintf(stderr, "[plat] write tracking: budget of %d read-only runs (vm.max_map_count) reached: more blocks are "
                         "armed only as others are written or go idle\n", wt_max_runs);
     }
+    ww_diag_record(n);
     return n;
 }
 
@@ -917,6 +943,8 @@ void plat_init(void) {
         fprintf(stderr, "[plat] userfaultfd unavailable (reason %d); mprotect is the fallback\n", atomic_load(&g_ww));
 #endif
     fprintf(stderr, "[plat] page write tracking mode: %s\n", plat_write_watch_mode());
+    diag_log_detail("[write-watch] backend initialized: %s; cumulative protection faults=%llu; renderer query summaries enabled\n",
+                    plat_write_watch_mode(), (unsigned long long)plat_write_watch_faults());
 }
 
 // (platform.h) The kernel keeps 15 characters of it: a longer name is cut, never refused.
