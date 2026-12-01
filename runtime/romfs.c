@@ -30,6 +30,7 @@ typedef struct {
     uint32_t off;
     Dir *parent;
     char *rpath;        // path inside the RomFS
+    _Atomic uint64_t asset_reads, asset_bytes, asset_read_ns, asset_open_ns, asset_max_read_ns;
 } File;
 struct Dir {
     char *name;
@@ -40,6 +41,14 @@ struct Dir {
     uint32_t off;
     bool gone;  // (scan_par) it could not be listed: taken out of its parent once the scan is over
 };
+
+static void file_asset_profile_init(File *f) {
+    atomic_init(&f->asset_reads, 0);
+    atomic_init(&f->asset_bytes, 0);
+    atomic_init(&f->asset_read_ns, 0);
+    atomic_init(&f->asset_open_ns, 0);
+    atomic_init(&f->asset_max_read_ns, 0);
+}
 
 static int by_name_dir(const void *a, const void *b) { return strcmp((*(Dir *const *)a)->name, (*(Dir *const *)b)->name); }
 static int by_name_file(const void *a, const void *b) { return strcmp((*(File *const *)a)->name, (*(File *const *)b)->name); }
@@ -74,6 +83,7 @@ static void scan_entry(Dir *dir, char *p, const char *name, bool is_dir, bool is
     } else if (is_file) {
         File *f = calloc(1, sizeof *f);
         f->name = strdup(name), f->path = p, f->size = size;
+        file_asset_profile_init(f);
         add_file(dir, f);
     } else {
         free(p);
@@ -296,6 +306,7 @@ static int merge(Dir *dst, Dir *src) {
         } else {
             File *n = calloc(1, sizeof *n);
             n->name = strdup(f->name), n->path = strdup(f->path), n->size = f->size;
+            file_asset_profile_init(n);
             add_file(dst, n);
         }
         changed++;
@@ -360,6 +371,63 @@ struct RomfsImage {
     int nfiles;
 };
 static RomfsImage g_main;
+
+typedef struct { File *file; uint64_t reads, bytes, read_ns, open_ns, max_read_ns; } AssetProfileTop;
+static _Atomic uint64_t asset_profile_next_ns;
+
+static void asset_profile_source(const File *f, char *out, size_t size) {
+    const char *p = f->path;
+    while (p && *p) {
+        if (!strncmp(p, "/mods/", 6) || !strncmp(p, "\\mods\\", 6)) {
+            const char *name = p + 6;
+            const char *end = strpbrk(name, "/\\");
+            size_t n = end ? (size_t)(end - name) : strlen(name);
+            snprintf(out, size, "mod:%.*s", (int)(n < 48 ? n : 48), name);
+            return;
+        }
+        p++;
+    }
+    snprintf(out, size, "base");
+}
+
+static void asset_profile_maybe_log(void) {
+    if (!diag_detailed_log_enabled()) return;
+    uint64_t now = plat_now_ns(), due = atomic_load_explicit(&asset_profile_next_ns, memory_order_relaxed);
+    if (now < due || !atomic_compare_exchange_strong_explicit(&asset_profile_next_ns, &due, now + 10000000000ull,
+                                                               memory_order_relaxed, memory_order_relaxed)) return;
+    AssetProfileTop top[8] = {0};
+    for (int i = 0; i < g_main.nfiles; i++) {
+        File *f = g_main.files[i];
+        AssetProfileTop v = {.file = f,
+                             .reads = atomic_exchange_explicit(&f->asset_reads, 0, memory_order_relaxed),
+                             .bytes = atomic_exchange_explicit(&f->asset_bytes, 0, memory_order_relaxed),
+                             .read_ns = atomic_exchange_explicit(&f->asset_read_ns, 0, memory_order_relaxed),
+                             .open_ns = atomic_exchange_explicit(&f->asset_open_ns, 0, memory_order_relaxed),
+                             .max_read_ns = atomic_exchange_explicit(&f->asset_max_read_ns, 0, memory_order_relaxed)};
+        if (!v.reads) continue;
+        uint64_t cost = v.read_ns + v.open_ns;
+        for (int k = 0; k < 8; k++) {
+            uint64_t old = top[k].read_ns + top[k].open_ns;
+            if (cost > old) {
+                for (int j = 7; j > k; j--) top[j] = top[j - 1];
+                top[k] = v;
+                break;
+            }
+        }
+    }
+    bool any = false;
+    for (int i = 0; i < 8; i++) any |= top[i].file != NULL;
+    if (!any) return;
+    diag_log_detail("[asset] 10 s ROMFS reads, top 8 by open+read time:\n");
+    for (int i = 0; i < 8 && top[i].file; i++) {
+        char source[64];
+        asset_profile_source(top[i].file, source, sizeof source);
+        diag_log_detail("[asset] %s %s: reads=%llu bytes=%.2f MiB open=%.2f ms read=%.2f ms max-read=%.2f ms\n",
+                        source, top[i].file->rpath ? top[i].file->rpath : top[i].file->name,
+                        (unsigned long long)top[i].reads, top[i].bytes / 1048576.0,
+                        top[i].open_ns / 1e6, top[i].read_ns / 1e6, top[i].max_read_ns / 1e6);
+    }
+}
 
 static char *rel_path(File *f) {
     char *parts[40];
@@ -658,10 +726,13 @@ static int64_t read_file(File *f, uint8_t *dst, uint64_t off, uint64_t n) {
         // (opened with the lock let go: on a hard disk an open takes 20-30 ms, and every other file read - another game
         // thread's, the music's - waited that long for it; MHGU_HITCHLOG saw one wait 61 ms)
         pthread_mutex_unlock(&fdc_lock);
-        uint64_t t0 = HITCH_ON ? plat_now_ns() : 0;
+        bool profile = diag_detailed_log_enabled();
+        uint64_t t0 = (HITCH_ON || profile) ? plat_now_ns() : 0;
         int mine = open(f->path, O_RDONLY | O_BINARY);
+        uint64_t open_ns = (HITCH_ON || profile) ? plat_now_ns() - t0 : 0;
         if (mine < 0) LOG("[romfs] cannot open %s\n", f->path);
-        if (HITCH_ON) hitch_add_label(HC_FILE_OPEN, plat_now_ns() - t0, 0, f->rpath, -1);
+        if (HITCH_ON) hitch_add_label(HC_FILE_OPEN, open_ns, 0, f->rpath, -1);
+        if (profile && mine >= 0) atomic_fetch_add_explicit(&f->asset_open_ns, open_ns, memory_order_relaxed);
         fdc_take();
         slot = fdc_find(f, &oldest);
         if (slot >= 0) {  // (another thread opened it meanwhile: its descriptor, ours closed)
@@ -678,10 +749,20 @@ static int64_t read_file(File *f, uint8_t *dst, uint64_t off, uint64_t n) {
         }
     }
     if (fd < 0) return -1;
-    if (!HITCH_ON) return plat_pread(fd, dst, n, (off_t)off);  // (dst: an IPC buffer in guest memory, platform.h)
-    uint64_t t0 = plat_now_ns();
+    bool profile = diag_detailed_log_enabled();
+    uint64_t t0 = (HITCH_ON || profile) ? plat_now_ns() : 0;
     int64_t r = plat_pread(fd, dst, n, (off_t)off);
-    hitch_add_label(HC_FILE_READ, plat_now_ns() - t0, n, f->rpath, -1);
+    uint64_t elapsed = (HITCH_ON || profile) ? plat_now_ns() - t0 : 0;
+    if (HITCH_ON) hitch_add_label(HC_FILE_READ, elapsed, n, f->rpath, -1);
+    if (profile) {
+        atomic_fetch_add_explicit(&f->asset_reads, 1, memory_order_relaxed);
+        if (r > 0) atomic_fetch_add_explicit(&f->asset_bytes, (uint64_t)r, memory_order_relaxed);
+        atomic_fetch_add_explicit(&f->asset_read_ns, elapsed, memory_order_relaxed);
+        uint64_t old = atomic_load_explicit(&f->asset_max_read_ns, memory_order_relaxed);
+        while (elapsed > old && !atomic_compare_exchange_weak_explicit(&f->asset_max_read_ns, &old, elapsed,
+                                                                         memory_order_relaxed, memory_order_relaxed)) {}
+        asset_profile_maybe_log();
+    }
     return r;
 }
 
