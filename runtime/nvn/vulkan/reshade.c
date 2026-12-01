@@ -86,6 +86,8 @@ typedef struct {
     size_t uniform_size;
     uint32_t technique_order;
     uint32_t pass_order;
+    char technique_name[MHGU_RESHADEFX_NAME_MAX];
+    char pass_name[MHGU_RESHADEFX_NAME_MAX];
 } ReshadePass;
 
 typedef struct {
@@ -1754,8 +1756,10 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     pass->vertex_count = info->num_vertices;
     MhguReshadeFxTechniqueInfo detail_technique = {0};
     (void)mhgu_reshade_fx_get_technique(effect, technique_index, &detail_technique);
-    diag_log_detail("[shader][reshade][detail] pass ready technique=%s index=%zu pass=%zu vertex=%s pixel=%s topology=%u vertices=%u output=%s clear=%u mipmaps=%u samplers=%zu uniforms=%u\n",
-                    detail_technique.name, technique_index, pass_index,
+    snprintf(pass->technique_name, sizeof pass->technique_name, "%s", detail_technique.name);
+    snprintf(pass->pass_name, sizeof pass->pass_name, "%s", info->name);
+    diag_log_detail("[shader][reshade][detail] pass ready technique=%s index=%zu pass=%s pass_index=%zu vertex=%s pixel=%s topology=%u vertices=%u output=%s clear=%u mipmaps=%u samplers=%zu uniforms=%u\n",
+                    detail_technique.name, technique_index, info->name, pass_index,
                     info->vertex_entry, info->pixel_entry, info->topology, info->num_vertices,
                     info->render_targets[0][0] ? info->render_targets[0] : "BackBuffer",
                     (unsigned)pass->clear_output, (unsigned)pass->generate_mipmaps, pass->sampler_count,
@@ -2169,14 +2173,16 @@ void vk_reshade_poll(TexBackend *input) {
         }
         for (size_t i = 0; i < g_reshade.pass_count; ++i) {
             const ReshadePass *pass = &g_reshade.passes[i];
-            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique_order=%u pass_order=%u output_texture=%d samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
-                            i, pass->technique_order, pass->pass_order, pass->output_texture,
+            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u output_texture=%d samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
+                            i, pass->technique_name, pass->technique_order,
+                            pass->pass_name, pass->pass_order, pass->output_texture,
                             pass->sampler_count, pass->uniform_size, pass->topology, pass->vertex_count);
             for (size_t j = 0; j < pass->sampler_count; ++j) {
                 const ReshadeSampler *sampler = &pass->samplers[j];
-                diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] sampler[%zu] binding=%u texture_index=%d scene_depth=%u srgb=%u\n",
+                diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] sampler[%zu] binding=%u texture_index=%d scene_depth=%u srgb=%u anisotropy_requested=%u anisotropy_active=%u\n",
                                 i, j, sampler->binding, sampler->texture_index,
-                                (unsigned)sampler->scene_depth, (unsigned)sampler->srgb);
+                                (unsigned)sampler->scene_depth, (unsigned)sampler->srgb,
+                                (unsigned)sampler->anisotropy_requested, (unsigned)sampler->anisotropy_active);
             }
         }
     }
