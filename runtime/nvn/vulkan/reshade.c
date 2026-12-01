@@ -1515,6 +1515,9 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
                      sampler_info.address_u, sampler_info.address_v, sampler_info.address_w);
             return false;
         }
+        /* Count the sampler as soon as its first Vulkan handle exists so a later
+           fallback-allocation error is covered by reshade_release(). */
+        pass->sampler_count++;
         if (sampler->linear_filter_requested) {
             sampler->nearest_sampler = create_reshade_sampler(&sampler_info, source_levels, true, NULL);
             if (!sampler->nearest_sampler) {
@@ -1532,7 +1535,6 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
                         sampler_info.address_w, sampler_info.min_lod, sampler_info.max_lod,
                         !sampler->anisotropy_requested ? "not-requested" :
                             sampler->anisotropy_active ? "enabled" : "requested-but-unavailable");
-        pass->sampler_count++;
     }
     return true;
 }
