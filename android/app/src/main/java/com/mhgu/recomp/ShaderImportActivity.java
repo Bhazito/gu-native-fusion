@@ -13,6 +13,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.Locale;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -27,6 +29,11 @@ public final class ShaderImportActivity extends Activity {
     private static final long MAX_GLSL_BYTES = 2L << 20;
     private static final long MAX_FX_BYTES = 8L << 20;
     private static final long MAX_INI_BYTES = 4L << 20;
+    // The supplied GShade/ReShade libraries exceed 512 entries after nested ZIP expansion.
+    private static final long MAX_PACK_TOTAL_BYTES = 512L << 20;
+    private static final long MAX_PACK_ENTRY_BYTES = 32L << 20;
+    private static final int MAX_PACK_ENTRIES = 8192;
+    private static final int MAX_NESTED_ZIP_DEPTH = 3;
 
     private static native void nativeShaderFilesChanged();
 
@@ -64,9 +71,6 @@ public final class ShaderImportActivity extends Activity {
                 File shaderRoot = new File(AppHome.home(this), "shaders");
                 if (pack) {
                     importShaderPack(uri, shaderRoot);
-                    nativeShaderFilesChanged();
-                    Toast.makeText(this, "Shader pack imported. Open Settings → Shader → ReShade to review its preset and dependency statuses.",
-                            Toast.LENGTH_LONG).show();
                 } else if (preset) {
                     File presetDir = new File(shaderRoot, "presets");
                     copyDocument(uri, presetDir, name, MAX_INI_BYTES, "ReShade INI presets");
@@ -165,154 +169,278 @@ public final class ShaderImportActivity extends Activity {
         saveMarker(root, "active_system.txt", "reshade");
     }
 
+    private static final class PackImportStats {
+        int entries;
+        int assets;
+        int effects;
+        int includes;
+        int textures;
+        long totalBytes;
+        final Set<String> installedPaths = new HashSet<>();
+    }
+
     private static boolean allowedPackAsset(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
+        String leaf = lower.substring(lower.lastIndexOf('/') + 1);
+        if (leaf.equals("readme") || leaf.startsWith("readme.") ||
+                leaf.equals("license") || leaf.startsWith("license.") ||
+                leaf.equals("licence") || leaf.startsWith("licence.") ||
+                leaf.startsWith("copying") || leaf.startsWith("notice"))
+            return true;
         return lower.endsWith(".fx") || lower.endsWith(".fxh") ||
                 lower.endsWith(".png") || lower.endsWith(".dds") ||
                 lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
                 lower.endsWith(".bmp") || lower.endsWith(".tga") ||
                 lower.endsWith(".hdr") || lower.endsWith(".tif") ||
-                lower.endsWith(".tiff");
+                lower.endsWith(".tiff") || lower.endsWith(".h") ||
+                lower.endsWith(".hpp") || lower.endsWith(".inc") ||
+                lower.endsWith(".hlsl") || lower.endsWith(".glslinc") ||
+                lower.endsWith(".ini") ||
+                lower.endsWith(".md") || lower.endsWith(".txt") ||
+                lower.endsWith(".yml") || lower.endsWith(".yaml");
     }
 
     private static String safeZipRelativePath(String raw) throws Exception {
-        String value = raw.replace('\\', '/');
-        if (value.length() > 360) throw new Exception("The ZIP contains an overlong path.");
-        if (value.startsWith("/") || value.indexOf(':') >= 0)
-            throw new Exception("The ZIP contains an absolute path.");
+        if (raw == null || raw.length() > 360)
+            throw new Exception("The ZIP contains an overlong or invalid path.");
+        String value = raw.replace('\\\\', '/');
+        if (value.startsWith("/") || value.indexOf(':') >= 0 || value.indexOf('\\0') >= 0)
+            throw new Exception("The ZIP contains an absolute or invalid path.");
         StringBuilder clean = new StringBuilder();
         String[] parts = value.split("/");
         for (String part : parts) {
             if (part.isEmpty() || part.equals(".")) continue;
-            if (part.equals("..")) throw new Exception("The ZIP contains a path-traversal entry.");
-            if (part.indexOf('\0') >= 0) throw new Exception("The ZIP contains an invalid filename.");
+            if (part.equals(".."))
+                throw new Exception("The ZIP contains a path-traversal entry.");
             for (int i = 0; i < part.length(); i++) {
                 char ch = part.charAt(i);
                 if (ch < 0x20 || ch == 0x7f)
                     throw new Exception("The ZIP contains a control character in a filename.");
             }
+            if (part.length() > 180)
+                throw new Exception("The ZIP contains an overlong path component.");
             if (clean.length() > 0) clean.append('/');
             clean.append(part);
         }
         return clean.toString();
     }
 
-    private void importShaderPack(Uri uri, File shaderRoot) throws Exception {
-        if (!shaderRoot.isDirectory() && !shaderRoot.mkdirs())
-            throw new Exception("Cannot create the shaders folder.");
-        File presetDir = new File(shaderRoot, "presets");
-        if (!presetDir.isDirectory() && !presetDir.mkdirs())
-            throw new Exception("Cannot create the presets folder.");
-        String archiveName = safeName(new File(displayName(uri)).getName());
-        if (archiveName.toLowerCase(Locale.ROOT).endsWith(".zip"))
-            archiveName = archiveName.substring(0, archiveName.length() - 4);
-        if (archiveName.isEmpty()) archiveName = "ImportedPack";
-        if (archiveName.length() > 80) archiveName = archiveName.substring(0, 80);
-        File packRoot = new File(presetDir, archiveName);
-        if (!packRoot.isDirectory() && !packRoot.mkdirs())
-            throw new Exception("Cannot create the shader-pack folder.");
-        final String rootPath = packRoot.getCanonicalPath() + File.separator;
-        final long maxTotalBytes = 256L << 20;
-        final long maxEntryBytes = 32L << 20;
-        final int maxEntries = 512;
-        long totalBytes = 0;
-        int entries = 0, assets = 0;
-        String firstPreset = null, firstEffect = null;
+    private static void ensureInside(File root, File candidate) throws Exception {
+        String rootPath = root.getCanonicalPath();
+        String candidatePath = candidate.getCanonicalPath();
+        if (!candidatePath.equals(rootPath) &&
+                !candidatePath.startsWith(rootPath + File.separator))
+            throw new Exception("A ZIP entry escapes its staging directory.");
+    }
 
-        InputStream raw = getContentResolver().openInputStream(uri);
-        if (raw == null) throw new Exception("Cannot read the selected ZIP file.");
-        try (InputStream input = raw; ZipInputStream zip = new ZipInputStream(input)) {
-            byte[] buffer = new byte[32 * 1024];
+    private static void ensureDirectory(File root, File directory) throws Exception {
+        ensureInside(root, directory);
+        if (!directory.isDirectory() && !directory.mkdirs())
+            throw new Exception("Cannot create ZIP directory " + directory.getName());
+        ensureInside(root, directory);
+    }
+
+    private static void accountEntry(PackImportStats stats) throws Exception {
+        if (++stats.entries > MAX_PACK_ENTRIES)
+            throw new Exception("The expanded ZIP library exceeds the " + MAX_PACK_ENTRIES + " entry limit.");
+    }
+
+    private static long copyEntry(ZipInputStream zip, File output, PackImportStats stats) throws Exception {
+        File parent = output.getParentFile();
+        if (parent != null) ensureDirectory(parent.getParentFile(), parent);
+        File tmp = new File(output.getPath() + ".importing");
+        if (tmp.exists() && !tmp.delete())
+            throw new Exception("Cannot clear temporary ZIP entry " + output.getName());
+        long entryBytes = 0;
+        byte[] buffer = new byte[32 * 1024];
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            for (int n; (n = zip.read(buffer)) != -1; ) {
+                if (n == 0) continue;
+                entryBytes += n;
+                stats.totalBytes += n;
+                if (entryBytes > MAX_PACK_ENTRY_BYTES || stats.totalBytes > MAX_PACK_TOTAL_BYTES)
+                    throw new Exception("The expanded ZIP library exceeds its safety size limits.");
+                out.write(buffer, 0, n);
+            }
+            out.flush();
+            out.getFD().sync();
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+        if (entryBytes <= 0) {
+            tmp.delete();
+            throw new Exception("The ZIP contains an empty asset: " + output.getName());
+        }
+        if (output.exists()) {
+            tmp.delete();
+            throw new Exception("The ZIP contains a duplicate path: " + output.getName());
+        }
+        if (!tmp.renameTo(output)) {
+            tmp.delete();
+            throw new Exception("Cannot install ZIP entry " + output.getName());
+        }
+        return entryBytes;
+    }
+
+    private static void drainEntry(ZipInputStream zip, PackImportStats stats) throws Exception {
+        long entryBytes = 0;
+        byte[] buffer = new byte[32 * 1024];
+        for (int n; (n = zip.read(buffer)) != -1; ) {
+            if (n == 0) continue;
+            entryBytes += n;
+            stats.totalBytes += n;
+            if (entryBytes > MAX_PACK_ENTRY_BYTES || stats.totalBytes > MAX_PACK_TOTAL_BYTES)
+                throw new Exception("The ZIP contains an oversized ignored entry.");
+        }
+    }
+
+    private static void removeTree(File file) {
+        if (file == null || !file.exists()) return;
+        try {
+            // Never recurse through a symlink when cleaning a staging or backup tree.
+            if (!file.getAbsolutePath().equals(file.getCanonicalPath())) {
+                if (!file.delete()) Log.w(TAG, "could not remove symlink " + file);
+                return;
+            }
+        } catch (Exception e) {
+            if (!file.delete()) Log.w(TAG, "could not remove path after canonicalization failure " + file);
+            return;
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) removeTree(child);
+            }
+        }
+        // Staging trees are created by this importer and contain no symlinks.
+        if (!file.delete()) Log.w(TAG, "could not remove temporary shader import path " + file);
+    }
+
+    private static void extractZip(InputStream source, File destinationRoot, File scratch,
+                                   int depth, PackImportStats stats) throws Exception {
+        ensureDirectory(destinationRoot, destinationRoot);
+        int archiveEntries = 0;
+        try (ZipInputStream zip = new ZipInputStream(source)) {
             for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
-                if (++entries > maxEntries) throw new Exception("The ZIP contains too many entries.");
+                archiveEntries++;
+                accountEntry(stats);
                 String relative = safeZipRelativePath(entry.getName());
                 if (relative.isEmpty()) {
                     zip.closeEntry();
                     continue;
                 }
+                File target = new File(destinationRoot, relative);
+                ensureInside(destinationRoot, target);
+                String key = target.getCanonicalPath().toLowerCase(Locale.ROOT);
+                if (!stats.installedPaths.add(key))
+                    throw new Exception("The ZIP library repeats a path (case-insensitive): " + relative);
+
                 if (entry.isDirectory()) {
-                    File dir = new File(packRoot, relative);
-                    String canonical = dir.getCanonicalPath();
-                    if (!canonical.equals(packRoot.getCanonicalPath()) && !canonical.startsWith(rootPath))
-                        throw new Exception("The ZIP directory escapes the shaders folder.");
-                    if (!dir.isDirectory() && !dir.mkdirs())
-                        throw new Exception("Cannot create ZIP directory " + relative);
+                    ensureDirectory(destinationRoot, target);
                     zip.closeEntry();
                     continue;
                 }
 
                 String lower = relative.toLowerCase(Locale.ROOT);
-                boolean ini = lower.endsWith(".ini");
-                if (!ini && !allowedPackAsset(relative)) {
-                    zip.closeEntry();
-                    continue; // Ignore executables, libraries, scripts, and unrelated files.
+                if (lower.endsWith(".zip")) {
+                    if (depth >= MAX_NESTED_ZIP_DEPTH)
+                        throw new Exception("Nested ZIP depth exceeds the supported limit at " + relative);
+                    File nestedArchive = new File(scratch, "nested-" + stats.entries + ".zip");
+                    try {
+                        copyEntry(zip, nestedArchive, stats);
+                        zip.closeEntry();
+                        String nestedName = relative.substring(0, relative.length() - 4);
+                        File nestedRoot = new File(destinationRoot, nestedName);
+                        ensureDirectory(destinationRoot, nestedRoot);
+                        try (InputStream nestedInput = new java.io.FileInputStream(nestedArchive)) {
+                            extractZip(nestedInput, nestedRoot, scratch, depth + 1, stats);
+                        }
+                    } finally {
+                        if (nestedArchive.exists() && !nestedArchive.delete())
+                            Log.w(TAG, "could not remove nested ZIP staging file " + nestedArchive);
+                    }
+                    continue;
                 }
 
-                File target = new File(packRoot, relative);
-                String canonical = target.getCanonicalPath();
-                if (!canonical.startsWith(rootPath))
-                    throw new Exception("A ZIP entry escapes the shader library.");
+                if (!allowedPackAsset(relative)) {
+                    drainEntry(zip, stats);
+                    zip.closeEntry();
+                    continue; // Executables, shared libraries, fonts, audio, and unrelated files are not installed.
+                }
 
                 File parent = target.getParentFile();
-                if (parent != null && !parent.isDirectory() && !parent.mkdirs())
-                    throw new Exception("Cannot create folder for " + relative);
-                File tmp = new File(target.getPath() + ".importing");
-                long entryBytes = 0;
-                try (FileOutputStream out = new FileOutputStream(tmp)) {
-                    for (int n; (n = zip.read(buffer)) != -1; ) {
-                        if (n == 0) continue;
-                        entryBytes += n;
-                        totalBytes += n;
-                        if (entryBytes > maxEntryBytes || totalBytes > maxTotalBytes)
-                            throw new Exception("The ZIP exceeds the shader-pack extraction limit.");
-                        out.write(buffer, 0, n);
-                    }
-                    out.flush();
-                    out.getFD().sync();
-                } catch (Exception e) {
-                    tmp.delete();
-                    throw e;
-                }
-                if (entryBytes == 0) {
-                    tmp.delete();
-                    throw new Exception("The ZIP contains an empty asset: " + relative);
-                }
-                File backup = new File(target.getPath() + ".previous");
-                if (backup.exists() && !backup.delete()) {
-                    tmp.delete();
-                    throw new Exception("Cannot clear backup for " + relative);
-                }
-                boolean hadTarget = target.exists();
-                if (hadTarget && !target.renameTo(backup)) {
-                    tmp.delete();
-                    throw new Exception("Cannot replace " + relative);
-                }
-                if (!tmp.renameTo(target)) {
-                    if (hadTarget) backup.renameTo(target);
-                    tmp.delete();
-                    throw new Exception("Cannot install " + relative);
-                }
-                if (backup.exists()) backup.delete();
-
-                if (ini && firstPreset == null) firstPreset = archiveName + "/" + relative;
-                if (lower.endsWith(".fx") && firstEffect == null)
-                    firstEffect = "presets/" + archiveName + "/" + relative;
-                assets++;
+                if (parent != null) ensureDirectory(destinationRoot, parent);
+                copyEntry(zip, target, stats);
+                if (lower.endsWith(".fx")) stats.effects++;
+                else if (lower.endsWith(".fxh") || lower.endsWith(".h") ||
+                        lower.endsWith(".hpp") || lower.endsWith(".inc") ||
+                        lower.endsWith(".hlsl") || lower.endsWith(".glslinc")) stats.includes++;
+                else if (lower.endsWith(".png") || lower.endsWith(".jpg") ||
+                        lower.endsWith(".jpeg") || lower.endsWith(".dds") ||
+                        lower.endsWith(".bmp") || lower.endsWith(".tga") ||
+                        lower.endsWith(".hdr") || lower.endsWith(".tif") || lower.endsWith(".tiff"))
+                    stats.textures++;
+                stats.assets++;
                 zip.closeEntry();
             }
         }
+        if (archiveEntries == 0)
+            throw new Exception("A ZIP archive is empty or unreadable.");
+    }
 
-        if (assets == 0) throw new Exception("No supported .fx, .fxh, texture, or .ini assets were found in the ZIP.");
-        if (firstPreset != null) {
-            saveMarker(shaderRoot, "active_preset.txt", firstPreset);
-            saveMarker(shaderRoot, "active_reshade_kind.txt", "preset");
-            saveMarker(shaderRoot, "active_system.txt", "reshade");
-        } else if (firstEffect != null) {
-            saveMarker(shaderRoot, "reshade_active.txt", firstEffect);
-            saveMarker(shaderRoot, "active_reshade_kind.txt", "effect");
-            saveMarker(shaderRoot, "active_system.txt", "reshade");
+    private void importShaderPack(Uri uri, File shaderRoot) throws Exception {
+        if (!shaderRoot.isDirectory() && !shaderRoot.mkdirs())
+            throw new Exception("Cannot create the shaders folder.");
+
+        String archiveName = safeName(new File(displayName(uri)).getName());
+        if (archiveName.toLowerCase(Locale.ROOT).endsWith(".zip"))
+            archiveName = archiveName.substring(0, archiveName.length() - 4);
+        if (archiveName.isEmpty()) archiveName = "ImportedPack";
+        if (archiveName.length() > 80) archiveName = archiveName.substring(0, 80);
+
+        File libraryRoot = new File(shaderRoot, "library");
+        if (!libraryRoot.isDirectory() && !libraryRoot.mkdirs())
+            throw new Exception("Cannot create the ReShade library folder.");
+        File staging = new File(libraryRoot, "." + archiveName + ".importing-" + System.currentTimeMillis());
+        File scratch = new File(staging, ".nested-archives");
+        if (staging.exists()) removeTree(staging);
+        if (!staging.mkdirs() || !scratch.mkdirs())
+            throw new Exception("Cannot create a temporary shader library staging directory.");
+
+        PackImportStats stats = new PackImportStats();
+        boolean installed = false;
+        try {
+            InputStream raw = getContentResolver().openInputStream(uri);
+            if (raw == null) throw new Exception("Cannot read the selected ZIP file.");
+            extractZip(raw, staging, scratch, 0, stats);
+            removeTree(scratch);
+            if (stats.assets == 0 || stats.effects == 0)
+                throw new Exception("The archive contains no supported ReShade FX effects.");
+
+            File target = new File(libraryRoot, archiveName);
+            File backup = new File(libraryRoot, "." + archiveName + ".previous");
+            if (backup.exists()) removeTree(backup);
+            boolean hadTarget = target.exists();
+            if (hadTarget && !target.renameTo(backup))
+                throw new Exception("Cannot preserve the previous library package.");
+            if (!staging.renameTo(target)) {
+                if (hadTarget && !backup.renameTo(target))
+                    Log.e(TAG, "failed to restore previous shader library package " + target);
+                throw new Exception("Cannot atomically install the expanded shader library.");
+            }
+            installed = true;
+            if (backup.exists()) removeTree(backup);
+            nativeShaderFilesChanged();
+            Log.i(TAG, "ReShade library installed: " + archiveName + ", " + stats.effects +
+                    " FX, " + stats.includes + " FXH, " + stats.textures + " textures, " +
+                    stats.assets + " assets, " + stats.totalBytes + " bytes");
+            Toast.makeText(this, "Library installed: " + stats.effects + " effects, " +
+                    stats.includes + " includes, " + stats.textures +
+                    " textures. Your active shader selection was not changed.", Toast.LENGTH_LONG).show();
+        } finally {
+            if (!installed && staging.exists()) removeTree(staging);
         }
-        Log.i(TAG, "shader pack extracted: " + assets + " asset(s), " + totalBytes + " bytes");
     }
 
     private void copyDocument(Uri uri, File directory, String name, long limit, String kind) throws Exception {

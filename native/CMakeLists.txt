@@ -65,7 +65,7 @@ set(RESHADEFX_SRC
 )
 set(RT_ALL ${RT_SRC} ${S}/runtime/overlay.cpp ${S}/runtime/settings_panel.cpp ${S}/runtime/touch.cpp
            ${S}/runtime/perfstats.cpp ${S}/runtime/hunt_overlay.cpp ${IMGUI_SRC} ${S}/runtime/nvn/vulkan/vma.cpp
-           ${S}/runtime/reshade_fx.cpp ${S}/runtime/reshade_preset.cpp ${RESHADEFX_SRC} ${FSR_C} ${FSR_CXX})
+           ${S}/runtime/reshade_fx.cpp ${S}/runtime/reshade_preset.cpp ${S}/runtime/reshade_library.cpp ${RESHADEFX_SRC} ${FSR_C} ${FSR_CXX})
 # The port's chat (runtime/chat, the same files as the MH4U port's app_native/chat; runtime/chat_port.cpp is MHGU's side of
 # it): its keys and signatures with libsecp256k1 (third_party/secp256k1, MIT), its relays through the system's TLS
 set(CHAT_DIR ${S}/runtime/chat)
@@ -151,7 +151,7 @@ set_source_files_properties(${IMGUI_SRC} ${S}/runtime/overlay.cpp ${S}/runtime/s
   ${S}/runtime/perfstats.cpp ${S}/runtime/hunt_overlay.cpp PROPERTIES
   COMPILE_OPTIONS "-O2;-fvisibility=hidden;-w")
 set_source_files_properties(${S}/runtime/nvn/vulkan/vma.cpp PROPERTIES COMPILE_OPTIONS "-O2;-w")
-set_source_files_properties(${S}/runtime/reshade_fx.cpp ${S}/runtime/reshade_preset.cpp ${RESHADEFX_SRC} PROPERTIES
+set_source_files_properties(${S}/runtime/reshade_fx.cpp ${S}/runtime/reshade_preset.cpp ${S}/runtime/reshade_library.cpp ${RESHADEFX_SRC} PROPERTIES
   COMPILE_OPTIONS "-O2;-w;-std=c++17")
 set_source_files_properties(${FSR_C} PROPERTIES COMPILE_OPTIONS "-O2;-w;-std=c11")
 if(WIN32)

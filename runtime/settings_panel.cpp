@@ -1,6 +1,7 @@
 #include "settings_panel.h"
 #include "user_shader_params.h"
 #include "reshade_preset.h"
+#include "reshade_library.h"
 #include "config.h"
 #include "colour_filter.h"
 #include "menu_confirm.h"
@@ -2746,6 +2747,54 @@ static std::string active_shader_system() {
 }
 
 static int g_shader_settings_tab = 0;
+static std::string g_reshade_library_query;
+
+// The full library audit runs off the render thread and writes a versioned manifest for
+// both the renderer and Shader UI. Import notifications invalidate the generation.
+static std::atomic<int> g_reshade_library_scan_state{0}; // 0 idle, 1 scanning, 2 ready, 3 failed
+static std::atomic<unsigned> g_reshade_library_scan_generation{0};
+static std::atomic<size_t> g_reshade_library_effect_count{0};
+static std::atomic<size_t> g_reshade_library_asset_count{0};
+static std::atomic<size_t> g_reshade_library_duplicate_fx{0};
+static std::atomic<size_t> g_reshade_library_duplicate_assets{0};
+static std::atomic<size_t> g_reshade_library_duplicate_techniques{0};
+static std::atomic<size_t> g_reshade_library_missing{0};
+static std::atomic<size_t> g_reshade_library_optional_missing{0};
+static std::atomic<size_t> g_reshade_library_depth{0};
+
+static void request_reshade_library_scan() {
+    int expected = 0;
+    if (!g_reshade_library_scan_state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel))
+        return;
+    const unsigned generation = g_reshade_library_scan_generation.load(std::memory_order_acquire);
+    const auto root = user_shader_directory();
+    std::thread([root, generation]() {
+        mhgu::reshade::ShaderLibraryManifest manifest;
+        std::string error;
+        bool ok = mhgu::reshade::scan_shader_library(root, manifest, error);
+        if (ok)
+            ok = mhgu::reshade::write_shader_library_manifest(root / "library_manifest.json", manifest, error);
+        if (generation != g_reshade_library_scan_generation.load(std::memory_order_acquire)) return;
+        if (ok) {
+            g_reshade_library_effect_count.store(manifest.effects.size(), std::memory_order_release);
+            g_reshade_library_asset_count.store(manifest.assets.size(), std::memory_order_release);
+            g_reshade_library_duplicate_fx.store(manifest.duplicate_effect_filename_groups, std::memory_order_release);
+            g_reshade_library_duplicate_assets.store(manifest.duplicate_asset_filename_groups, std::memory_order_release);
+            g_reshade_library_duplicate_techniques.store(manifest.duplicate_technique_groups, std::memory_order_release);
+            g_reshade_library_missing.store(manifest.missing_dependency_count, std::memory_order_release);
+            g_reshade_library_optional_missing.store(manifest.optional_missing_dependency_count, std::memory_order_release);
+            g_reshade_library_depth.store(manifest.depth_effect_count, std::memory_order_release);
+            g_reshade_library_scan_state.store(2, std::memory_order_release);
+            LOG("[shader][reshade] library manifest generated: %zu FX, %zu include/texture assets, %zu duplicate filenames, %zu duplicate techniques, %zu unresolved dependencies, %zu depth effects\n",
+                manifest.effects.size(), manifest.assets.size(), manifest.duplicate_effect_filename_groups,
+                manifest.duplicate_technique_groups, manifest.missing_dependency_count, manifest.depth_effect_count);
+        } else {
+            g_reshade_library_scan_state.store(3, std::memory_order_release);
+            LOG("[shader][reshade] library manifest generation failed: %s\n",
+                error.empty() ? "unknown error" : error.c_str());
+        }
+    }).detach();
+}
 
 // Save the preference next to active.txt so the runtime can restore it before the first HUD draw.
 static bool save_user_shader_hud_mask_protection(bool enabled) {
@@ -2793,7 +2842,7 @@ static std::vector<std::string> enumerate_reshade_presets() {
     std::filesystem::recursive_directory_iterator it(
         root, std::filesystem::directory_options::skip_permission_denied, ec), end;
     while (!ec && it != end && names.size() < 256) {
-        if (it.depth() > 7) {
+        if (it.depth() > 12) {
             it.disable_recursion_pending();
             it.increment(ec);
             continue;
@@ -2821,6 +2870,17 @@ static std::vector<std::string> enumerate_user_shaders() {
     std::filesystem::recursive_directory_iterator it(
         dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
     while (!ec && it != end && names.size() < 1024) {
+        const std::string directory_name = it->path().filename().string();
+        std::error_code directory_error;
+        if (it->is_directory(directory_error) && !directory_error && !directory_name.empty() &&
+            directory_name[0] == '.' &&
+            (directory_name.find(".importing-") != std::string::npos ||
+             directory_name.find(".previous") != std::string::npos ||
+             directory_name == ".nested-archives")) {
+            it.disable_recursion_pending();
+            it.increment(ec);
+            continue;
+        }
         if (it.depth() > 7) {
             it.disable_recursion_pending();
             it.increment(ec);
@@ -3021,6 +3081,7 @@ void user_shader_rows(std::vector<Row> &r) {
     r.push_back(std::move(reshade_tab));
 
     const bool reshade = g_shader_settings_tab == 1;
+    if (reshade) request_reshade_library_scan();
     const std::string renderer = active_shader_system();
     const std::string selected_glsl = active_user_shader_name();
     const std::string selected_fx = selected_reshade_effect_name();
@@ -3128,6 +3189,25 @@ void user_shader_rows(std::vector<Row> &r) {
                                                           "ReShade seleccionado, pero no hay preset ni efecto FX seleccionado."))
                                    : en_es("ReShade is inactive. Selecting a preset or effect switches away from GLSL.",
                                             "ReShade está inactivo. Seleccionar un preset o efecto cambiará desde GLSL."));
+        const int library_state = g_reshade_library_scan_state.load(std::memory_order_acquire);
+        if (library_state == 2) {
+            note(r, "shader.library.summary",
+                 fmt("Indexed library: %zu effects, %zu include/texture assets, %zu duplicate FX filenames, %zu duplicate asset filenames, %zu duplicate technique names, %zu unresolved dependencies, %zu optional includes unavailable, %zu depth effects. Manifest: shaders/library_manifest.json",
+                     g_reshade_library_effect_count.load(std::memory_order_acquire),
+                     g_reshade_library_asset_count.load(std::memory_order_acquire),
+                     g_reshade_library_duplicate_fx.load(std::memory_order_acquire),
+                     g_reshade_library_duplicate_assets.load(std::memory_order_acquire),
+                     g_reshade_library_duplicate_techniques.load(std::memory_order_acquire),
+                     g_reshade_library_missing.load(std::memory_order_acquire),
+                     g_reshade_library_optional_missing.load(std::memory_order_acquire),
+                     g_reshade_library_depth.load(std::memory_order_acquire)));
+        } else if (library_state == 1) {
+            note(r, "shader.library.scanning", en_es("Indexing ReShade effects, include chains and external textures in the background…",
+                                                    "Indexando efectos ReShade, cadenas include y texturas externas en segundo plano…"));
+        } else if (library_state == 3) {
+            note(r, "shader.library.failed", en_es("The library manifest could not be generated. See the detailed log.",
+                                                   "No se pudo generar el manifiesto de la biblioteca. Consulta el registro detallado."));
+        }
         header(r, "shader.preset", en_es("ReShade preset", "Preset ReShade"));
         const auto presets = enumerate_reshade_presets();
         if (!presets.empty()) {
@@ -3215,9 +3295,12 @@ void user_shader_rows(std::vector<Row> &r) {
                         save_reshade_technique(preset_path, name, !enabled);
                     };
                     item.help = technique.diagnostic.empty()
-                        ? en_es("Effect source and dependencies were found and accepted by the ReShade FX compiler. The Vulkan pass executor is still pending.",
-                                "Se encontraron el efecto y sus dependencias y el compilador ReShade FX lo aceptó. El ejecutor de pases Vulkan aún está pendiente.")
+                        ? en_es("Effect source and dependencies were found and accepted by the ReShade FX compiler. Runtime execution still needs an Android device test.",
+                                "Se encontraron el efecto y sus dependencias y el compilador ReShade FX lo aceptó. La ejecución aún necesita una prueba en Android.")
                         : technique.diagnostic;
+                    if (!technique.source_path.empty())
+                        item.help = en_es("Source: ", "Origen: ") + technique.source_path.generic_string() +
+                                    "\\n" + item.help;
                     r.push_back(std::move(item));
                 }
             }
@@ -3236,12 +3319,35 @@ void user_shader_rows(std::vector<Row> &r) {
                               "Extrae de forma segura archivos .fx, .fxh, texturas e .ini de un ZIP conservando las carpetas relativas. Los ejecutables y archivos no relacionados se ignoran.");
 #endif
 
+        action(r, "shader.library.search", en_es("Search shader library", "Buscar en la biblioteca de shaders"), []() {
+            keyboard(en_es("Search ReShade effects", "Buscar efectos ReShade"), g_reshade_library_query, 120,
+                     [](const std::string &value, std::string &) {
+                         g_reshade_library_query = value;
+                         return true;
+                     });
+        });
+        r.back().value = g_reshade_library_query.empty()
+            ? en_es("All effects", "Todos los efectos") : g_reshade_library_query;
+        r.back().help = en_es("Search by effect filename, technique-related path, or package folder.",
+                              "Busca por nombre del efecto, ruta relacionada con la técnica o carpeta del paquete.");
+        if (!g_reshade_library_query.empty()) {
+            action(r, "shader.library.search.clear", en_es("Clear search", "Borrar búsqueda"), []() {
+                g_reshade_library_query.clear();
+            });
+        }
         header(r, "shader.reshade.effects", en_es("Installed ReShade FX effects", "Efectos ReShade FX instalados"));
         const auto &shaders = user_shader_files();
+        std::string folded_query = g_reshade_library_query;
+        std::transform(folded_query.begin(), folded_query.end(), folded_query.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
         size_t shown = 0;
         std::string last_effect_group;
         for (const auto &name : shaders) {
             if (!user_reshade_filename(name)) continue;
+            std::string folded_name = name;
+            std::transform(folded_name.begin(), folded_name.end(), folded_name.begin(),
+                           [](unsigned char c) { return (char)std::tolower(c); });
+            if (!folded_query.empty() && folded_name.find(folded_query) == std::string::npos) continue;
             shown++;
             const std::filesystem::path effect_path = std::filesystem::u8path(name);
             const std::string group = effect_path.has_parent_path()
@@ -3280,8 +3386,12 @@ void user_shader_rows(std::vector<Row> &r) {
 #endif
             r.push_back(std::move(item));
         }
-        if (!shown) note(r, "shader.reshade.none", en_es("No ReShade .fx effects found. Import an effect file or a preset pack.",
-                                                          "No se encontraron efectos ReShade .fx. Importa un efecto o un paquete de presets."));
+        if (!shown) note(r, "shader.reshade.none",
+                         folded_query.empty()
+                             ? en_es("No ReShade .fx effects found. Import a shader library ZIP or an effect file.",
+                                     "No se encontraron efectos ReShade .fx. Importa un ZIP de biblioteca o un archivo de efecto.")
+                             : en_es("No effects match this search. Clear the search to show the full library.",
+                                     "Ningún efecto coincide con esta búsqueda. Borra la búsqueda para mostrar toda la biblioteca."));
 
         Row builtin;
         builtin.id = "shader.disable.reshade";
@@ -7633,6 +7743,8 @@ bool settings_panel_online_ok(const char *server) {
 }
 extern "C" void settings_panel_shader_files_changed(void) {
     g_user_shader_files_refresh_requested.store(true, std::memory_order_release);
+    g_reshade_library_scan_generation.fetch_add(1, std::memory_order_acq_rel);
+    g_reshade_library_scan_state.store(0, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
         ++g_reshade_preset_generation;

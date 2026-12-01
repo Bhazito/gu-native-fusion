@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -22,10 +23,10 @@ namespace {
 
 constexpr size_t MAX_PRESET_BYTES = 4u * 1024u * 1024u;
 constexpr size_t MAX_EFFECT_BYTES = 8u * 1024u * 1024u;
-constexpr size_t MAX_EFFECT_FILES = 256;
+constexpr size_t MAX_EFFECT_FILES = 4096;
 constexpr size_t MAX_TECHNIQUES = 2048;
 constexpr size_t MAX_INI_ITEMS = 8192;
-constexpr size_t MAX_SEARCH_DEPTH = 7;
+constexpr size_t MAX_SEARCH_DEPTH = 12;
 
 struct IniItem {
     std::string section;
@@ -227,6 +228,17 @@ void enumerate_fx_files(const std::vector<std::filesystem::path> &roots,
         std::filesystem::recursive_directory_iterator it(
             root, std::filesystem::directory_options::skip_permission_denied, ec), end;
         while (!ec && it != end && files.size() < MAX_EFFECT_FILES) {
+            const std::string directory_name = it->path().filename().string();
+            std::error_code directory_error;
+            if (it->is_directory(directory_error) && !directory_error && !directory_name.empty() &&
+                directory_name[0] == '.' &&
+                (directory_name.find(".importing-") != std::string::npos ||
+                 directory_name.find(".previous") != std::string::npos ||
+                 directory_name == ".nested-archives")) {
+                it.disable_recursion_pending();
+                it.increment(ec);
+                continue;
+            }
             const auto depth = it.depth();
             if (depth > static_cast<int>(MAX_SEARCH_DEPTH)) {
                 it.disable_recursion_pending();
@@ -241,65 +253,272 @@ void enumerate_fx_files(const std::vector<std::filesystem::path> &roots,
             it.increment(ec);
         }
     }
+    std::sort(files.begin(), files.end(), [](const auto &a, const auto &b) {
+        return lower(a.lexically_normal().generic_string()) <
+               lower(b.lexically_normal().generic_string());
+    });
+}
+
+bool has_child_directory_ci(const std::filesystem::path &parent, const std::string &wanted) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code type_error;
+        if (it->is_directory(type_error) && !type_error &&
+            lower(it->path().filename().string()) == wanted) return true;
+    }
+    return false;
+}
+
+std::filesystem::path package_root_for_effect(const std::filesystem::path &effect_file,
+                                              const std::filesystem::path &shader_root) {
+    std::filesystem::path cursor = effect_file.parent_path();
+    for (size_t i = 0; i < MAX_SEARCH_DEPTH + 4 && !cursor.empty(); ++i) {
+        if (cursor.lexically_normal() == shader_root.lexically_normal())
+            return shader_root.lexically_normal();
+        const std::string directory = lower(cursor.filename().string());
+        if (directory == "shaders" || directory == "textures" || directory == "computeshaders")
+            return cursor.parent_path().lexically_normal();
+        if (has_child_directory_ci(cursor, "shaders") && has_child_directory_ci(cursor, "textures"))
+            return cursor.lexically_normal();
+        if (cursor == cursor.parent_path()) break;
+        cursor = cursor.parent_path();
+    }
+    return effect_file.parent_path().lexically_normal();
+}
+
+bool path_within(const std::filesystem::path &root, const std::filesystem::path &candidate) {
+    const auto relative = candidate.lexically_normal().lexically_relative(root.lexically_normal());
+    if (relative.empty()) return candidate.lexically_normal() == root.lexically_normal();
+    for (const auto &part : relative) if (part == "..") return false;
+    return !relative.is_absolute();
+}
+
+bool canonical_within(const std::filesystem::path &root, const std::filesystem::path &candidate) {
+    std::error_code root_error, candidate_error;
+    const auto canonical_root = std::filesystem::weakly_canonical(root, root_error);
+    const auto canonical_candidate = std::filesystem::weakly_canonical(candidate, candidate_error);
+    if (root_error || candidate_error) return false;
+    return path_within(canonical_root, canonical_candidate);
+}
+
+bool resolve_case_path(const std::filesystem::path &base,
+                       const std::filesystem::path &relative,
+                       const std::filesystem::path &package_root,
+                       std::filesystem::path &resolved) {
+    if (relative.is_absolute()) return false;
+    std::filesystem::path current = base;
+    for (const auto &part : relative.lexically_normal()) {
+        if (part.empty() || part == ".") continue;
+        if (part == "..") {
+            current = current.parent_path();
+        } else {
+            std::error_code ec;
+            if (!std::filesystem::is_directory(current, ec) || ec ||
+                !canonical_within(package_root, current)) return false;
+            std::filesystem::path match;
+            const std::string wanted = lower(part.string());
+            for (std::filesystem::directory_iterator it(current, ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code link_error;
+                if (it->is_symlink(link_error) || link_error) continue;
+                if (lower(it->path().filename().string()) == wanted) {
+                    if (!match.empty()) return false;
+                    match = it->path();
+                }
+            }
+            if (ec || match.empty()) return false;
+            current = match;
+        }
+        if (!path_within(package_root, current) || !canonical_within(package_root, current)) return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(current, ec) || ec ||
+        !canonical_within(package_root, current)) return false;
+    resolved = current.lexically_normal();
+    return true;
 }
 
 bool resolve_dependency(const std::filesystem::path &effect_file,
                         const std::string &dependency,
-                        const std::vector<std::filesystem::path> &roots) {
-    if (dependency.empty()) return true;
-    const auto relative = normalise_path(dependency);
-    if (is_absolute_any(relative)) {
-        std::error_code ec;
-        return std::filesystem::is_regular_file(relative, ec) && !ec;
+                        const std::filesystem::path &package_root,
+                        const std::vector<std::filesystem::path> &extra_roots,
+                        std::filesystem::path &resolved) {
+    std::string portable = dependency;
+    std::replace(portable.begin(), portable.end(), '\\\\', '/');
+    while (portable.rfind("./", 0) == 0) portable.erase(0, 2);
+    const auto relative = std::filesystem::u8path(portable).lexically_normal();
+    if (relative.empty() || relative.is_absolute()) return false;
+
+    std::vector<std::filesystem::path> bases = {
+        effect_file.parent_path(), package_root,
+        package_root / "Shaders", package_root / "Textures", package_root / "Include"
+    };
+    std::set<std::string> seen;
+    for (const auto &base : bases) {
+        const auto key = base.lexically_normal().generic_string();
+        if (!seen.insert(key).second) continue;
+        if (resolve_case_path(base, relative, package_root, resolved)) return true;
     }
-    std::vector<std::filesystem::path> candidates;
-    add_unique_path(candidates, effect_file.parent_path() / relative);
-    for (const auto &root : roots) add_unique_path(candidates, root / relative);
-    for (const auto &candidate : candidates) {
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(candidate, ec) && !ec) return true;
+    // Explicit INI search paths remain supported, but never treat the common shader root
+    // as a recursive package pool. That would bind same-named includes from other packs.
+    for (const auto &base : extra_roots) {
+        const auto key = base.lexically_normal().generic_string();
+        if (!seen.insert(key).second || path_within(base, package_root)) continue;
+        if (resolve_case_path(base, relative, base, resolved)) return true;
+    }
+
+    const std::string wanted = lower(relative.filename().string());
+    std::filesystem::path match;
+    std::error_code ec;
+    std::filesystem::recursive_directory_iterator it(
+        package_root, std::filesystem::directory_options::skip_permission_denied, ec), end;
+    while (!ec && it != end) {
+        std::error_code link_error;
+        if (it->is_symlink(link_error) || link_error) {
+            it.disable_recursion_pending();
+            it.increment(ec);
+            continue;
+        }
+        if (it.depth() > static_cast<int>(MAX_SEARCH_DEPTH + 4)) {
+            it.disable_recursion_pending();
+            it.increment(ec);
+            continue;
+        }
+        std::error_code file_ec;
+        if (it->is_regular_file(file_ec) && !file_ec &&
+            lower(it->path().filename().string()) == wanted &&
+            canonical_within(package_root, it->path())) {
+            if (!match.empty()) return false; // Do not guess between duplicate basenames.
+            match = it->path();
+        }
+        it.increment(ec);
+    }
+    if (!ec && !match.empty()) {
+        resolved = match.lexically_normal();
+        return true;
     }
     return false;
 }
 
 std::string missing_dependencies(const std::filesystem::path &effect_file,
+                                 const std::filesystem::path &preset_path,
+                                 const std::filesystem::path &shader_root,
                                  const std::vector<std::filesystem::path> &effect_roots,
                                  const std::vector<std::filesystem::path> &texture_roots) {
-    std::string source, error;
-    if (!read_text(effect_file, MAX_EFFECT_BYTES, source, error)) return error;
-    std::istringstream lines(source);
-    std::string line;
-    while (std::getline(lines, line)) {
-        const std::string folded = lower(line);
-        const size_t include = folded.find("#include");
-        if (include != std::string::npos) {
-            const size_t first = line.find_first_of("\"<", include + 8);
-            if (first != std::string::npos) {
-                const char close = line[first] == '<' ? '>' : '"';
-                const size_t last = line.find(close, first + 1);
-                if (last != std::string::npos) {
-                    const std::string dep = trim(line.substr(first + 1, last - first - 1));
-                    if (!resolve_dependency(effect_file, dep, effect_roots))
-                        return "missing include: " + dep;
+    const auto package_root = package_root_for_effect(effect_file, shader_root);
+    std::vector<std::filesystem::path> extra_effect_roots, extra_texture_roots;
+    for (const auto &root : effect_roots)
+        if (root != shader_root && root != preset_path.parent_path()) extra_effect_roots.push_back(root);
+    for (const auto &root : texture_roots)
+        if (root != shader_root && root != preset_path.parent_path()) extra_texture_roots.push_back(root);
+    std::set<std::string> visited;
+    std::vector<std::string> missing;
+    bool scan_limited = false;
+
+    std::function<void(const std::filesystem::path &, size_t)> visit;
+    visit = [&](const std::filesystem::path &path, size_t depth) {
+        const std::string key = path.lexically_normal().generic_string();
+        if (visited.count(key)) return;
+        if (depth > MAX_SEARCH_DEPTH + 8 || visited.size() >= 128) {
+            scan_limited = true;
+            return;
+        }
+        visited.insert(key);
+
+        std::string source, read_error;
+        if (!read_text(path, MAX_EFFECT_BYTES, source, read_error)) {
+            missing.push_back("unreadable dependency: " + path.filename().string());
+            return;
+        }
+        std::istringstream lines(source);
+        std::string line;
+        std::vector<bool> optional_conditions;
+        while (std::getline(lines, line)) {
+            const std::string folded = lower(line);
+            const size_t first_non_space = line.find_first_not_of(" \\t");
+            const bool directive_line = first_non_space != std::string::npos && line[first_non_space] == '#';
+            const std::string directive = directive_line ? trim(folded.substr(first_non_space + 1)) : std::string();
+            if (directive.rfind("if", 0) == 0 &&
+                (directive.size() == 2 || std::isspace(static_cast<unsigned char>(directive[2])))) {
+                optional_conditions.push_back(directive.find("exists") != std::string::npos);
+            } else if ((directive.rfind("else", 0) == 0 || directive.rfind("elif", 0) == 0) &&
+                       !optional_conditions.empty()) {
+                optional_conditions.back() = false;
+            } else if (directive.rfind("endif", 0) == 0 && !optional_conditions.empty()) {
+                optional_conditions.pop_back();
+            }
+            const bool optional_include = std::find(optional_conditions.begin(), optional_conditions.end(), true) != optional_conditions.end();
+            const size_t include = directive.rfind("include", 0) == 0 ? first_non_space + 1 +
+                directive.find("include") : std::string::npos;
+            if (include != std::string::npos) {
+                const size_t first = line.find_first_of("\"<", include + 8);
+                if (first != std::string::npos) {
+                    const char close = line[first] == '<' ? '>' : '"';
+                    const size_t last = line.find(close, first + 1);
+                    if (last != std::string::npos) {
+                        const std::string dep = trim(line.substr(first + 1, last - first - 1));
+                        std::filesystem::path resolved;
+                        if (!resolve_dependency(path, dep, package_root, extra_effect_roots, resolved)) {
+                            if (!optional_include) missing.push_back("missing include: " + dep);
+                        } else
+                            visit(resolved, depth + 1);
+                    }
+                }
+            }
+
+            const size_t first_text = line.find_first_not_of(" \\t");
+            const bool comment_line = first_text == std::string::npos ||
+                line.compare(first_text, 2, "//") == 0 || line.compare(first_text, 2, "/*") == 0 ||
+                line.compare(first_text, 1, "*") == 0;
+            const size_t source_key = comment_line ? std::string::npos : folded.find("source");
+            const size_t source_equal = source_key == std::string::npos ? std::string::npos : folded.find('=', source_key + 6);
+            if (source_equal != std::string::npos) {
+                for (size_t quote = line.find('"', source_equal + 1); quote != std::string::npos;) {
+                    const size_t last = line.find('"', quote + 1);
+                    if (last == std::string::npos) break;
+                    const std::string value = trim(line.substr(quote + 1, last - quote - 1));
+                    if (has_extension(std::filesystem::u8path(value), ".png") ||
+                        has_extension(std::filesystem::u8path(value), ".dds") ||
+                        has_extension(std::filesystem::u8path(value), ".jpg") ||
+                        has_extension(std::filesystem::u8path(value), ".jpeg") ||
+                        has_extension(std::filesystem::u8path(value), ".bmp") ||
+                        has_extension(std::filesystem::u8path(value), ".tga") ||
+                        has_extension(std::filesystem::u8path(value), ".hdr") ||
+                        has_extension(std::filesystem::u8path(value), ".tif") ||
+                        has_extension(std::filesystem::u8path(value), ".tiff")) {
+                        std::filesystem::path resolved;
+                        if (!resolve_dependency(path, value, package_root, extra_texture_roots, resolved))
+                            missing.push_back("missing texture: " + value);
+                    }
+                    quote = line.find('"', last + 1);
                 }
             }
         }
-        // ReShade texture declarations normally reference external images by quoted filename.
-        for (size_t pos = 0; (pos = line.find('"', pos)) != std::string::npos;) {
-            const size_t end = line.find('"', pos + 1);
-            if (end == std::string::npos) break;
-            const std::string value = trim(line.substr(pos + 1, end - pos - 1));
-            const std::string ext = lower(std::filesystem::u8path(value).extension().string());
-            if (ext == ".png" || ext == ".dds" || ext == ".jpg" || ext == ".jpeg" ||
-                ext == ".bmp" || ext == ".tga" || ext == ".hdr" || ext == ".tif" || ext == ".tiff") {
-                if (!resolve_dependency(effect_file, value, texture_roots) &&
-                    !resolve_dependency(effect_file, value, effect_roots))
-                    return "missing texture: " + value;
-            }
-            pos = end + 1;
-        }
+    };
+    visit(effect_file, 0);
+    if (scan_limited) missing.push_back("dependency scan limit exceeded");
+    if (missing.empty()) return {};
+    std::string result = missing.front();
+    if (missing.size() > 1) result += " (and " + std::to_string(missing.size() - 1) + " more)";
+    return result;
+}
+
+std::vector<std::filesystem::path> effect_include_roots(
+    const std::filesystem::path &effect_file,
+    const std::filesystem::path &preset_path,
+    const std::filesystem::path &shader_root,
+    const std::vector<std::filesystem::path> &configured_roots) {
+    const auto package_root = package_root_for_effect(effect_file, shader_root);
+    std::vector<std::filesystem::path> roots;
+    add_unique_path(roots, effect_file.parent_path());
+    add_unique_path(roots, package_root);
+    add_unique_path(roots, package_root / "Shaders");
+    add_unique_path(roots, package_root / "Textures");
+    add_unique_path(roots, package_root / "Include");
+    for (const auto &root : configured_roots) {
+        if (root == shader_root || root == preset_path.parent_path()) continue;
+        add_unique_path(roots, root);
     }
-    return {};
+    return roots;
 }
 
 std::string compile_effect(const std::filesystem::path &path,
@@ -465,15 +684,33 @@ bool load_preset(const std::filesystem::path &preset_path,
     enumerate_fx_files(effect_roots, effect_files);
     out.source_effect_count = effect_files.size();
 
+    // Most classic presets refer to effect filenames explicitly. Enumerate the whole
+    // library for diagnostics, but compile only candidate files named by the preset.
+    std::set<std::string> requested_effects;
+    for (const auto &name : technique_names) {
+        const size_t separator = name.rfind('@');
+        if (separator != std::string::npos) {
+            const std::string requested = trim(name.substr(separator + 1));
+            if (!requested.empty()) requested_effects.insert(lower(std::filesystem::u8path(requested).filename().string()));
+        }
+    }
+
     std::vector<EffectRecord> effects;
     effects.reserve(effect_files.size());
     std::map<std::string, size_t> technique_sources;
     for (const auto &path : effect_files) {
         EffectRecord record;
         record.path = path;
-        record.missing_dependency = missing_dependencies(path, effect_roots, texture_roots);
-        record.compile_error = compile_effect(path, effect_roots, record.techniques);
-        record.compiled = record.compile_error.empty();
+        const bool candidate = requested_effects.empty() ||
+                               requested_effects.count(lower(path.filename().string())) != 0;
+        if (candidate) {
+            record.missing_dependency = missing_dependencies(path, preset_path, shader_root, effect_roots, texture_roots);
+            const auto include_roots = effect_include_roots(path, preset_path, shader_root, effect_roots);
+            record.compile_error = compile_effect(path, include_roots, record.techniques);
+            record.compiled = record.compile_error.empty();
+        } else {
+            record.compile_error = "not compiled during preset scan (not referenced by this preset)";
+        }
         const size_t index = effects.size();
         const std::string effect_filename = path.filename().string();
         for (const auto &name : record.techniques) {
@@ -502,14 +739,20 @@ bool load_preset(const std::filesystem::path &preset_path,
         if (source_it == technique_sources.end()) {
             const std::string wanted = lower(technique.runtime_name);
             for (const auto &effect : effects) {
-                if (lower(effect.path.stem().string()) == wanted &&
-                    (requested_effect.empty() ||
-                     lower(effect.path.filename().string()) == lower(requested_effect))) {
+                const bool requested_file_found = !requested_effect.empty() &&
+                    lower(effect.path.filename().string()) == lower(requested_effect);
+                const bool stem_found = lower(effect.path.stem().string()) == wanted;
+                if (requested_file_found || (requested_effect.empty() && stem_found)) {
                     technique.effect_file = effect.path.filename().string();
                     technique.source_path = effect.path;
                     technique.status = effect.missing_dependency.empty() ? "UNSUPPORTED" : "MISSING";
-                    technique.diagnostic = effect.missing_dependency.empty()
-                        ? effect.compile_error : effect.missing_dependency;
+                    technique.diagnostic = effect.missing_dependency;
+                    const std::string not_declared = "effect file '" + effect.path.filename().string() +
+                        "' does not declare technique '" + technique.runtime_name + "'";
+                    if (!technique.diagnostic.empty()) technique.diagnostic += "; " + not_declared;
+                    else technique.diagnostic = not_declared;
+                    if (effect.compiled && !effect.compile_error.empty())
+                        technique.diagnostic += "; " + effect.compile_error;
                     break;
                 }
             }
