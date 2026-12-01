@@ -871,7 +871,7 @@ typedef struct DecodedCacheEntry {
 static pthread_once_t decoded_cache_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t decoded_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static DecodedCacheEntry *decoded_cache;
-static uint64_t decoded_cache_bytes, decoded_cache_clock, decoded_cache_budget = 64ull << 20;
+static uint64_t decoded_cache_bytes, decoded_cache_budget = 64ull << 20;
 static uint32_t decoded_cache_entries;
 static _Atomic uint64_t decoded_cache_hits, decoded_cache_misses, decoded_cache_evictions;
 static _Atomic uint64_t decoded_cache_bytes_reused, decoded_cache_ns_saved, decoded_cache_skipped_large;
@@ -919,7 +919,6 @@ static bool decoded_cache_get(const UpJob *j, uint64_t key) {
                 e->next = decoded_cache;
                 decoded_cache = e;
             }
-            decoded_cache_clock++;
             memcpy(j->dst, e->pixels, (size_t)e->bytes);
             atomic_fetch_add_explicit(&decoded_cache_hits, 1, memory_order_relaxed);
             atomic_fetch_add_explicit(&decoded_cache_bytes_reused, e->bytes, memory_order_relaxed);
@@ -968,7 +967,6 @@ static void decoded_cache_put(const UpJob *j, uint64_t key, uint64_t decode_ns) 
     fresh->next = decoded_cache, decoded_cache = fresh;
     decoded_cache_bytes += bytes;
     decoded_cache_entries++;
-    decoded_cache_clock++;
     pthread_mutex_unlock(&decoded_cache_lock);
 }
 
@@ -994,22 +992,25 @@ static void decoded_cache_report(void) {
 
 static void run_job(const UpJob *j) {
     bool software_decode = j->conv == CV_BCN || j->conv == CV_ASTC;
+    if (!j->dst) {
+        if (j->rec) j->rec->h[j->band] = hash_full(j->src, j->len);
+        return;
+    }
+    bool detail = diag_detailed_log_enabled() && software_decode;
+    if (software_decode) pthread_once(&decoded_cache_once, decoded_cache_init);
+    bool cacheable = software_decode && j->output_bytes && j->output_bytes <= DECODE_CACHE_MAX_ENTRY &&
+                     j->output_bytes <= decoded_cache_budget;
+    if (software_decode && decoded_cache_budget && j->output_bytes > DECODE_CACHE_MAX_ENTRY)
+        atomic_fetch_add_explicit(&decoded_cache_skipped_large, 1, memory_order_relaxed);
     uint64_t source_hash = 0;
-    if (j->rec || (j->dst && software_decode)) {
+    if (j->rec || cacheable) {
         source_hash = hash_full(j->src, j->len);
         if (j->rec) j->rec->h[j->band] = source_hash;
     }
-    if (!j->dst) return;
-    bool detail = diag_detailed_log_enabled() && software_decode;
-    uint64_t detail_t0 = (detail || software_decode) ? plat_now_ns() : 0;
-    pthread_once(&decoded_cache_once, decoded_cache_init);
-    bool cacheable = software_decode && j->output_bytes && j->output_bytes <= DECODE_CACHE_MAX_ENTRY &&
-                     j->output_bytes <= decoded_cache_budget;
+    uint64_t detail_t0 = (detail || cacheable) ? plat_now_ns() : 0;
     uint64_t cache_key = cacheable ? decoded_cache_key(j, source_hash) : 0;
     if (cacheable && decoded_cache_get(j, cache_key)) {
         decoded_cache_report();
-        if (detail && j->conv == CV_BCN)
-            diag_bc_decode_record(false, 0, 0, 0);  // (cache hit: no CPU decode was performed)
         return;
     }
     uint64_t row = (uint64_t)j->wb * j->bpb, n = (uint64_t)j->wb * j->hb * j->d;
@@ -1031,8 +1032,10 @@ static void run_job(const UpJob *j) {
     }
     if (lin != j->dst) free(lin);
     uint64_t elapsed = (detail || cacheable) ? plat_now_ns() - detail_t0 : 0;
-    if (cacheable) decoded_cache_put(j, cache_key, elapsed);
-    decoded_cache_report();
+    if (cacheable) {
+        decoded_cache_put(j, cache_key, elapsed);
+        decoded_cache_report();
+    }
     if (detail) {
         if (j->conv == CV_BCN) {
             uint64_t source_bytes = (uint64_t)j->wb * j->hb * j->bpb;
