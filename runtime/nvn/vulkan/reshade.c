@@ -1936,6 +1936,29 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     TexBackend *output_backend = pass->output_textures[0] >= 0
         ? &g_reshade.textures[pass->output_textures[0]].backend
         : &g_reshade.backbuffers[0].backend;
+    for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index) {
+        const int32_t texture_index = pass->output_textures[output_index];
+        TexBackend *target = texture_index >= 0
+            ? &g_reshade.textures[texture_index].backend
+            : &g_reshade.backbuffers[0].backend;
+        bool target_view_ok = true;
+        const VkFormat target_view_format = view_format(target->format, pass->srgb_write, &target_view_ok);
+        const char *target_name = texture_index >= 0
+            ? g_reshade.textures[texture_index].info.unique_name : "BackBuffer";
+        diag_log_detail("[shader][reshade][detail] output attachment technique=%s pass=%s slot=%u name=%s texture_index=%d extent=%ux%u image_format=%d view_format=%d view_ok=%u levels=%u srgb_write=%u blend=%u src_color=%u dst_color=%u color_op=%u src_alpha=%u dst_alpha=%u alpha_op=%u write_mask=%#x format_features=%#x\n",
+                        pass->technique_name, pass->pass_name, output_index, target_name,
+                        texture_index, target->width, target->height, target->format,
+                        target_view_format, (unsigned)target_view_ok, target->levels,
+                        (unsigned)pass->srgb_write, info->blend_enable[output_index],
+                        info->source_color_blend_factor[output_index],
+                        info->dest_color_blend_factor[output_index],
+                        info->color_blend_op[output_index],
+                        info->source_alpha_blend_factor[output_index],
+                        info->dest_alpha_blend_factor[output_index],
+                        info->alpha_blend_op[output_index],
+                        info->render_target_write_mask[output_index],
+                        vk_format_features(target_view_format));
+    }
     pass->stencil_enable = (info->flags & 16u) != 0;
     pass->stencil_target_index = -1;
     if (pass->stencil_enable) {
