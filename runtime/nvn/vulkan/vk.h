@@ -32,6 +32,7 @@ typedef struct {
     VkDevice dev;
     VkQueue queue;
     uint32_t qfam;
+    uint32_t timestamp_valid_bits;  // queue-family timestamp precision (0: timestamp queries unavailable)
     VmaAllocator vma;
     VkPhysicalDeviceProperties props;
     VkPipelineCache pcache;
