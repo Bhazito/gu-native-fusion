@@ -537,7 +537,7 @@ void hitch_frame(int th, float step) {
         if (limit < med + g_extra_ns) limit = med + g_extra_ns;
         bool warm = t->ring_n >= 32;
         if (warm && dt * 2 > med * 3) t->w_slow++;
-        if (warm && dt > limit) {
+        if (th != HT_INPUT && warm && dt > limit) {
             t->w_hitch++;
             if (rate_ok(now)) hitch_line(th, t, now, dt, limit, step, &k, wait - t->s_wait, blocked - t->s_blocked, n, ns, amt);
         }
