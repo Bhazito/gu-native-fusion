@@ -179,6 +179,11 @@ public final class ShaderImportActivity extends Activity {
             if (part.isEmpty() || part.equals(".")) continue;
             if (part.equals("..")) throw new Exception("The ZIP contains a path-traversal entry.");
             if (part.indexOf('\0') >= 0) throw new Exception("The ZIP contains an invalid filename.");
+            for (int i = 0; i < part.length(); i++) {
+                char ch = part.charAt(i);
+                if (ch < 0x20 || ch == 0x7f)
+                    throw new Exception("The ZIP contains a control character in a filename.");
+            }
             if (clean.length() > 0) clean.append('/');
             clean.append(part);
         }
