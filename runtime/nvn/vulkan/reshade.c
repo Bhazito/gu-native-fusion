@@ -1117,6 +1117,7 @@ static bool generate_target_mipmaps(VkCommandBuffer cb, TexBackend *target) {
 
 static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
                          TexBackend *current_color, int current_backbuffer,
+                         const VkDescriptorBufferInfo *uniform_info,
                          TexBackend **next_color, int *next_backbuffer) {
     TexBackend *output = pass_output_target(pass, current_backbuffer, next_backbuffer);
     if (!output || !output->image || !pass->pipeline) return false;
@@ -1129,21 +1130,13 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     VkWriteDescriptorSet writes[RESHADE_MAX_SAMPLERS + 1];
     VkDescriptorImageInfo image_infos[RESHADE_MAX_SAMPLERS];
     uint32_t write_count = 0;
-    VkDescriptorBufferInfo uniform_info = {0};
-
     if (pass->uses_uniforms) {
-        if (!g_reshade.uniform_data || !g_reshade.uniform_size) return false;
-        uint64_t alignment = g_vk.props.limits.minUniformBufferOffsetAlignment;
-        if (alignment < 16) alignment = 16;
-        VkSpan uniform_span = vk_transient_copy(g_reshade.uniform_data, g_reshade.uniform_size, alignment);
-        uniform_info = (VkDescriptorBufferInfo){
-            .buffer = uniform_span.buf, .offset = uniform_span.off, .range = g_reshade.uniform_size
-        };
+        if (!uniform_info || !uniform_info->buffer || !g_reshade.uniform_size) return false;
         writes[write_count++] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = sets[0], .dstBinding = 0,
             .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            .pBufferInfo = &uniform_info
+            .pBufferInfo = uniform_info
         };
     }
 
@@ -1255,13 +1248,25 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
         input->aspect != VK_IMAGE_ASPECT_COLOR_BIT || vk_framegen_enabled())
         return input;
 
+    VkDescriptorBufferInfo uniform_info = {0};
+    const VkDescriptorBufferInfo *uniform_binding = NULL;
+    if (g_reshade.uniform_size) {
+        uint64_t alignment = g_vk.props.limits.minUniformBufferOffsetAlignment;
+        if (alignment < 16) alignment = 16;
+        VkSpan uniform_span = vk_transient_copy(g_reshade.uniform_data, g_reshade.uniform_size, alignment);
+        uniform_info = (VkDescriptorBufferInfo){
+            .buffer = uniform_span.buf, .offset = uniform_span.off, .range = g_reshade.uniform_size
+        };
+        uniform_binding = &uniform_info;
+    }
+
     TexBackend *current_color = input;
     int current_backbuffer = -1;
     for (size_t i = 0; i < g_reshade.pass_count; ++i) {
         TexBackend *next_color = current_color;
         int next_backbuffer = current_backbuffer;
         if (!execute_pass(cb, &g_reshade.passes[i], current_color, current_backbuffer,
-                          &next_color, &next_backbuffer)) {
+                          uniform_binding, &next_color, &next_backbuffer)) {
             LOG("[shader][reshade] pass %zu failed while binding or recording; using original game image\n", i);
             return input;
         }
