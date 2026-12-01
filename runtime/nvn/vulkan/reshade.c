@@ -1263,6 +1263,8 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                    size_t extra_include_count,
                                    const char *const *extra_texture_paths,
                                    size_t extra_texture_count,
+                                   const MhguReshadePresetParameter *preset_parameters,
+                                   size_t preset_parameter_count,
                                    const char *const *selected_techniques,
                                    const uint32_t *selected_orders,
                                    size_t selected_count,
@@ -1279,6 +1281,11 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     if (extra_texture_count > MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS ||
         (extra_texture_count && !extra_texture_paths)) {
         snprintf(reason, reason_capacity, "preset has too many texture search paths");
+        return false;
+    }
+    if (preset_parameter_count > MHGU_RESHADE_PRESET_MAX_PARAMETERS ||
+        (preset_parameter_count && !preset_parameters)) {
+        snprintf(reason, reason_capacity, "preset has too many runtime parameters");
         return false;
     }
     snprintf(effect_directory, sizeof effect_directory, "%s", source_path ? source_path : "");
@@ -1411,6 +1418,34 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
             snprintf(reason, reason_capacity, "could not copy initial effect uniform values");
             goto done;
         }
+
+        const char *effect_filename = strrchr(source_path, '/');
+        const char *backslash = strrchr(source_path, '\\');
+        if (!effect_filename || (backslash && backslash > effect_filename))
+            effect_filename = backslash;
+        effect_filename = effect_filename ? effect_filename + 1 : source_path;
+        size_t applied_parameters = 0, ignored_parameters = 0;
+        for (size_t i = 0; i < preset_parameter_count; ++i) {
+            const MhguReshadePresetParameter *parameter = &preset_parameters[i];
+            if (!same_text_ci(parameter->section, effect_filename)) continue;
+            const int applied = mhgu_reshade_fx_apply_uniform_value(
+                effect, parameter->name, parameter->value,
+                storage + aligned, local_uniform_size);
+            if (applied == 0) {
+                ++applied_parameters;
+            } else {
+                ++ignored_parameters;
+                if (applied < 0) {
+                    LOG("[shader][reshade] preset parameter %s.%s has an invalid value '%s'; effect default retained\\n",
+                        parameter->section, parameter->name, parameter->value);
+                }
+            }
+        }
+        if (applied_parameters || ignored_parameters) {
+            LOG("[shader][reshade] %s: applied %zu preset parameter(s), ignored %zu non-uniform/invalid value(s)\\n",
+                effect_filename, applied_parameters, ignored_parameters);
+        }
+
         g_reshade.uniform_data = storage;
         uniform_offset = aligned;
         g_reshade.uniform_size = aligned + local_uniform_size;
@@ -1536,6 +1571,7 @@ void vk_reshade_poll(TexBackend *input) {
     static MhguReshadePresetTechnique preset_item_storage[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
     static char preset_search_path_storage[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS][MHGU_RESHADE_PRESET_PATH_MAX];
     static char preset_texture_path_storage[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS][MHGU_RESHADE_PRESET_PATH_MAX];
+    static MhguReshadePresetParameter preset_parameter_storage[MHGU_RESHADE_PRESET_MAX_PARAMETERS];
     static uint64_t preset_cache_generation = 0;
     MhguReshadePresetTechnique *preset_items = preset_item_storage;
     char (*preset_search_paths)[MHGU_RESHADE_PRESET_PATH_MAX] = preset_search_path_storage;
@@ -1543,6 +1579,7 @@ void vk_reshade_poll(TexBackend *input) {
     const char *preset_search_path_ptrs[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS];
     const char *preset_texture_path_ptrs[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS];
     size_t preset_count = 0, preset_search_path_count = 0, preset_texture_path_count = 0;
+    size_t preset_parameter_count = 0;
     char preset_error[2048] = {0};
     int preset_result = 0;
     if (valid_preset && preset_ok) {
@@ -1551,7 +1588,9 @@ void vk_reshade_poll(TexBackend *input) {
             &preset_count, preset_search_paths, MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS,
             &preset_search_path_count,
             preset_texture_paths, MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS,
-            &preset_texture_path_count, &preset_cache_generation,
+            &preset_texture_path_count,
+            preset_parameter_storage, MHGU_RESHADE_PRESET_MAX_PARAMETERS,
+            &preset_parameter_count, &preset_cache_generation,
             preset_error, sizeof preset_error);
         for (size_t i = 0; i < preset_search_path_count; ++i)
             preset_search_path_ptrs[i] = preset_search_paths[i];
@@ -1625,6 +1664,7 @@ void vk_reshade_poll(TexBackend *input) {
             if (!compile_effect_runtime(preset_items[first].effect_path, root, input,
                                         preset_search_path_ptrs, preset_search_path_count,
                                         preset_texture_path_ptrs, preset_texture_path_count,
+                                        preset_parameter_storage, preset_parameter_count,
                                         selected_names, selected_orders, selected_count,
                                         reason, sizeof reason)) {
                 preset_compile_ok = false;
@@ -1673,7 +1713,7 @@ void vk_reshade_poll(TexBackend *input) {
     }
 
     if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, 0,
-                                 NULL, NULL, 0, reason, sizeof reason)) {
+                                 NULL, 0, NULL, NULL, 0, reason, sizeof reason)) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
             relative, reason[0] ? reason : "unsupported effect");
         reshade_release(false);
