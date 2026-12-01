@@ -1646,8 +1646,8 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
                                         ReshadePass *pass,
                                         char *reason, size_t reason_capacity) {
     size_t sampler_count = mhgu_reshade_fx_pass_sampler_binding_count(effect, technique_index, pass_index);
-    size_t texture_count = mhgu_reshade_fx_pass_texture_binding_count(effect, technique_index, pass_index);
-    if (sampler_count != texture_count || sampler_count > RESHADE_MAX_SAMPLERS) {
+    size_t texture_binding_count = mhgu_reshade_fx_pass_texture_binding_count(effect, technique_index, pass_index);
+    if (sampler_count != texture_binding_count || sampler_count > RESHADE_MAX_SAMPLERS) {
         snprintf(reason, reason_capacity, "pass has unsupported separate sampler/image bindings");
         return false;
     }
