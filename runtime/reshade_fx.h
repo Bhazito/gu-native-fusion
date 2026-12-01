@@ -38,6 +38,13 @@ typedef struct {
     uint32_t stencil_pass_op;
     uint32_t stencil_fail_op;
     uint32_t stencil_depth_fail_op;
+    uint32_t blend_enable[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t source_color_blend_factor[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t dest_color_blend_factor[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t color_blend_op[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t source_alpha_blend_factor[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t dest_alpha_blend_factor[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t alpha_blend_op[MHGU_RESHADEFX_RENDER_TARGETS];
 } MhguReshadeFxPassInfo;
 
 typedef struct {

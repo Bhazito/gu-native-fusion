@@ -177,6 +177,15 @@ int mhgu_reshade_fx_get_pass(const MhguReshadeFx *effect,
     out->stencil_pass_op = static_cast<uint32_t>(pass.stencil_pass_op);
     out->stencil_fail_op = static_cast<uint32_t>(pass.stencil_fail_op);
     out->stencil_depth_fail_op = static_cast<uint32_t>(pass.stencil_depth_fail_op);
+    for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
+        out->blend_enable[i] = pass.blend_enable[i] ? 1u : 0u;
+        out->source_color_blend_factor[i] = static_cast<uint32_t>(pass.source_color_blend_factor[i]);
+        out->dest_color_blend_factor[i] = static_cast<uint32_t>(pass.dest_color_blend_factor[i]);
+        out->color_blend_op[i] = static_cast<uint32_t>(pass.color_blend_op[i]);
+        out->source_alpha_blend_factor[i] = static_cast<uint32_t>(pass.source_alpha_blend_factor[i]);
+        out->dest_alpha_blend_factor[i] = static_cast<uint32_t>(pass.dest_alpha_blend_factor[i]);
+        out->alpha_blend_op[i] = static_cast<uint32_t>(pass.alpha_blend_op[i]);
+    }
     return 1;
 }
 

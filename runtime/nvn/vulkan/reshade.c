@@ -1262,6 +1262,25 @@ static VkSampler create_reshade_sampler(const MhguReshadeFxSamplerInfo *info, ui
     return sampler;
 }
 
+static VkBlendFactor reshade_blend_factor(uint32_t value) {
+    static const VkBlendFactor map[] = {
+        VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE,
+        VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+        VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+        VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA
+    };
+    return value < sizeof map / sizeof map[0] ? map[value] : VK_BLEND_FACTOR_ONE;
+}
+
+static VkBlendOp reshade_blend_operation(uint32_t value) {
+    static const VkBlendOp map[] = {
+        VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT,
+        VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX
+    };
+    return value < sizeof map / sizeof map[0] ? map[value] : VK_BLEND_OP_ADD;
+}
+
 static bool add_reflected_bindings(VkBindingInfo *all, int *all_count,
                                    const uint32_t *spv, size_t words) {
     VkBindingInfo current[RESHADE_MAX_BINDINGS];
@@ -1742,13 +1761,23 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         snprintf(reason, reason_capacity, "custom dispatch dimensions are not supported");
         return false;
     }
-    if (info->flags & 8u) {
-        snprintf(reason, reason_capacity, "blend state is not supported by the current graphics pass executor");
-        return false;
-    }
+
     if (mhgu_reshade_fx_pass_storage_binding_count(effect, technique_index, pass_index) != 0) {
         snprintf(reason, reason_capacity, "storage image bindings require the storage/compute executor");
         return false;
+    }
+    for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
+        if (info->blend_enable[i] &&
+            (info->source_color_blend_factor[i] > 9 ||
+             info->dest_color_blend_factor[i] > 9 ||
+             info->source_alpha_blend_factor[i] > 9 ||
+             info->dest_alpha_blend_factor[i] > 9 ||
+             info->color_blend_op[i] < 1 || info->color_blend_op[i] > 5 ||
+             info->alpha_blend_op[i] < 1 || info->alpha_blend_op[i] > 5)) {
+            snprintf(reason, reason_capacity,
+                     "render-target slot %zu has an invalid blend factor or operation", i);
+            return false;
+        }
     }
     bool render_target_gap = false;
     for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
@@ -2009,8 +2038,21 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     };
     VkPipelineColorBlendAttachmentState blend_attachments[MHGU_RESHADEFX_RENDER_TARGETS] = {0};
     for (uint32_t i = 0; i < pass->output_count; ++i) {
-        blend_attachments[i].blendEnable = VK_FALSE;
+        blend_attachments[i].blendEnable = info->blend_enable[i] ? VK_TRUE : VK_FALSE;
+        blend_attachments[i].srcColorBlendFactor = reshade_blend_factor(info->source_color_blend_factor[i]);
+        blend_attachments[i].dstColorBlendFactor = reshade_blend_factor(info->dest_color_blend_factor[i]);
+        blend_attachments[i].colorBlendOp = reshade_blend_operation(info->color_blend_op[i]);
+        blend_attachments[i].srcAlphaBlendFactor = reshade_blend_factor(info->source_alpha_blend_factor[i]);
+        blend_attachments[i].dstAlphaBlendFactor = reshade_blend_factor(info->dest_alpha_blend_factor[i]);
+        blend_attachments[i].alphaBlendOp = reshade_blend_operation(info->alpha_blend_op[i]);
         blend_attachments[i].colorWriteMask = info->render_target_write_mask[i] & 0x0F;
+        if (info->blend_enable[i]) {
+            diag_log_detail("[shader][reshade][detail] blend attachment=%u src_color=%u dst_color=%u color_op=%u src_alpha=%u dst_alpha=%u alpha_op=%u write_mask=%#x\n",
+                            i, info->source_color_blend_factor[i], info->dest_color_blend_factor[i],
+                            info->color_blend_op[i], info->source_alpha_blend_factor[i],
+                            info->dest_alpha_blend_factor[i], info->alpha_blend_op[i],
+                            info->render_target_write_mask[i]);
+        }
     }
     VkPipelineColorBlendStateCreateInfo blend = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
