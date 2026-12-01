@@ -2589,8 +2589,11 @@ static bool safe_relative_shader_asset(const std::string &name, const char *exte
     std::replace(portable.begin(), portable.end(), '\\', '/');
     if (portable.front() == '/' || portable.find(':') != std::string::npos) return false;
     const std::filesystem::path relative = std::filesystem::u8path(portable);
-    for (const auto &part : relative)
+    for (const auto &part : relative) {
         if (part == ".." || part == "." || part.empty()) return false;
+        for (unsigned char ch : part.string())
+            if (ch < 0x20 || ch == 0x7f) return false;
+    }
     return true;
 }
 
