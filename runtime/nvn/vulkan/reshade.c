@@ -277,6 +277,12 @@ static bool pass_is_supported(const MhguReshadeFx *effect, size_t technique_inde
         return false;
     }
     for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
+        if (pass->render_target_write_mask[i] != 0x0F) {
+            snprintf(reason, reason_capacity, "partial render-target channel masks are not supported");
+            return false;
+        }
+    }
+    for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
         if (pass->render_targets[i][0]) {
             snprintf(reason, reason_capacity, "offscreen render targets require the multipass executor");
             return false;

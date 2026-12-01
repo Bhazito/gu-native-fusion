@@ -162,6 +162,8 @@ int mhgu_reshade_fx_get_pass(const MhguReshadeFx *effect,
                  (blend_enabled ? 8u : 0u) |
                  (pass.stencil_enable ? 16u : 0u);
     out->topology = static_cast<uint32_t>(pass.topology);
+    for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i)
+        out->render_target_write_mask[i] = pass.render_target_write_mask[i];
     return 1;
 }
 

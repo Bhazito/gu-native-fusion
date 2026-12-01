@@ -29,6 +29,7 @@ typedef struct {
     uint32_t num_vertices;
     uint32_t flags;
     uint32_t topology;
+    uint8_t render_target_write_mask[MHGU_RESHADEFX_RENDER_TARGETS];
 } MhguReshadeFxPassInfo;
 
 typedef struct {
