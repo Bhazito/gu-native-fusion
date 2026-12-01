@@ -75,6 +75,8 @@ public class GameActivity extends SDLActivity {
         Diag.logToGame(this);  // (the phone and the app into log.txt, off this thread)
         Diag.watch(this);      // (and what changes while the game runs: the network, the heat, power saving)
         watching = true;
+        hideGameFromAccessibility();
+        unbufferedControllerDispatch();
         watchRefreshRate();
     }
 
@@ -93,20 +95,38 @@ public class GameActivity extends SDLActivity {
         Window window = getWindow();
         if (window != null) {
             window.getDecorView().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            if (watching && !accessibilityDiagLogged) {
+                accessibilityDiagLogged = true;
+                Diag.event("Android accessibility: game surface excluded from descendant controls; hardware input remains available");
+            }
         }
     }
 
     // Android batches joystick-class motion until the next display frame. Ask for immediate dispatch on API 30+.
     private void unbufferedControllerDispatch() {
-        if (Build.VERSION.SDK_INT < 30) return;
+        if (controllerDispatchDiagLogged || !watching) return;
+        if (Build.VERSION.SDK_INT < 30) {
+            controllerDispatchDiagLogged = true;
+            Diag.event("Android controller input: unbuffered joystick dispatch unavailable on API " + Build.VERSION.SDK_INT);
+            return;
+        }
         Window window = getWindow();
         if (window == null) return;
         View view = window.getDecorView();
-        view.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_NONE);
-        view.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
+        try {
+            view.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_NONE);
+            view.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
+            controllerDispatchDiagLogged = true;
+            Diag.event("Android controller input: unbuffered generic/joystick dispatch requested on API " + Build.VERSION.SDK_INT);
+        } catch (RuntimeException e) {
+            controllerDispatchDiagLogged = true;
+            Diag.event("Android controller input: unbuffered dispatch request failed (" + e.getClass().getSimpleName() + ")");
+        }
     }
 
     private boolean watching;
+    private boolean controllerDispatchDiagLogged;
+    private boolean accessibilityDiagLogged;
 
     @Override
     protected void onDestroy() {
