@@ -113,6 +113,24 @@ static uint64_t reshade_hash_string(uint64_t h, const char *s) {
     return reshade_hash_bytes(h, s, strlen(s));
 }
 
+static uint64_t reshade_hash_external_texture_files(uint64_t key) {
+    for (size_t i = 0; i < g_reshade.texture_count; ++i) {
+        const ReshadeTexture *texture = &g_reshade.textures[i];
+        if (!texture->external || !texture->source_path[0]) continue;
+        key = reshade_hash_string(key, texture->source_path);
+        struct stat st = {0};
+        if (stat(texture->source_path, &st) == 0 && st.st_size > 0) {
+            key = reshade_hash_bytes(key, &st.st_size, sizeof st.st_size);
+            key = reshade_hash_bytes(key, &st.st_mtime, sizeof st.st_mtime);
+            key = reshade_hash_bytes(key, &st.st_ctime, sizeof st.st_ctime);
+            key = reshade_hash_bytes(key, &st.st_ino, sizeof st.st_ino);
+        } else {
+            key = reshade_hash_string(key, "external-texture-missing");
+        }
+    }
+    return key;
+}
+
 static bool same_text_ci(const char *a, const char *b) {
     if (!a || !b) return false;
     while (*a && *b) {
@@ -1535,24 +1553,8 @@ void vk_reshade_poll(TexBackend *input) {
             key = reshade_hash_string(key, preset_error);
     }
 
-    /* External ReShade textures are cached in Vulkan images. Include their source-file
-       metadata in the key so replacing a LUT/image reloads it without toggling the preset. */
-    if (g_reshade.ready) {
-        for (size_t i = 0; i < g_reshade.texture_count; ++i) {
-            const ReshadeTexture *texture = &g_reshade.textures[i];
-            if (!texture->external || !texture->source_path[0]) continue;
-            key = reshade_hash_string(key, texture->source_path);
-            struct stat st = {0};
-            if (stat(texture->source_path, &st) == 0 && st.st_size > 0) {
-                key = reshade_hash_bytes(key, &st.st_size, sizeof st.st_size);
-                key = reshade_hash_bytes(key, &st.st_mtime, sizeof st.st_mtime);
-                key = reshade_hash_bytes(key, &st.st_ctime, sizeof st.st_ctime);
-                key = reshade_hash_bytes(key, &st.st_ino, sizeof st.st_ino);
-            } else {
-                key = reshade_hash_string(key, "external-texture-missing");
-            }
-        }
-    }
+    /* Refresh an active preset when one of its external LUT/image files changes. */
+    key = reshade_hash_external_texture_files(key);
 
     if (g_reshade.key_valid && g_reshade.key == key) {
         return;
@@ -1647,6 +1649,7 @@ void vk_reshade_poll(TexBackend *input) {
         }
 
         g_reshade.ready = true;
+        g_reshade.key = reshade_hash_external_texture_files(g_reshade.key);
         LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets)\n",
             preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
             (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
@@ -1671,6 +1674,7 @@ void vk_reshade_poll(TexBackend *input) {
 
     snprintf(g_reshade.effect_path, sizeof g_reshade.effect_path, "%s", relative);
     g_reshade.ready = true;
+    g_reshade.key = reshade_hash_external_texture_files(g_reshade.key);
     LOG("[shader][reshade] Vulkan multipass effect ready: %s (%zu pass(es), %zu texture(s), %llu KB targets)\n",
         relative, g_reshade.pass_count, g_reshade.texture_count,
         (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
