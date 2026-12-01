@@ -1,6 +1,9 @@
 name: Build Android debug APK
 
 on:
+  push:
+    branches:
+      - perf/detailed-gpu-plugin-profiling
   workflow_dispatch:
 
 permissions:
