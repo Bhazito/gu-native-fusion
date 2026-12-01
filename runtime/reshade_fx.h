@@ -65,6 +65,8 @@ typedef struct {
 MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                                             uint32_t buffer_width,
                                             uint32_t buffer_height,
+                                            const char *const *include_paths,
+                                            size_t include_path_count,
                                             char *error_buffer,
                                             size_t error_capacity);
 void mhgu_reshade_fx_destroy(MhguReshadeFx *effect);
