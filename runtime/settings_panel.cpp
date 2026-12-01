@@ -3373,8 +3373,8 @@ void user_shader_rows(std::vector<Row> &r) {
             };
 #ifdef __ANDROID__
             item.help = en_es("Library path: ", "Ruta de biblioteca: ") + name +
-                        en_es(". Select it for the ReShade engine. Rendering is not connected yet. Press and hold to remove it.",
-                              ". Selecciónalo para el motor ReShade. El renderizado aún no está conectado. Mantén pulsado para eliminarlo.");
+                        en_es(". Select it to activate the ReShade Vulkan renderer. Unsupported features or missing assets keep the original game image. Device validation is still pending. Press and hold to remove it.",
+                              ". Selecciónalo para activar el renderizador Vulkan ReShade. Las funciones no compatibles o los recursos que falten mantienen la imagen original del juego. La validación en el dispositivo sigue pendiente. Mantén pulsado para eliminarlo.");
             item.long_press = [name]() {
                 s.shader_remove_name = name;
                 push(View::ShaderRemove, "dialog.cancel");
@@ -3411,8 +3411,8 @@ void user_shader_rows(std::vector<Row> &r) {
         r.back().help = en_es("Adds a .fx effect to the library. It does not supply .fxh includes or external textures.",
                               "Añade un efecto .fx a la biblioteca. No incluye los archivos .fxh ni las texturas externas.");
         note(r, "shader.reshade.status",
-             en_es("Current stage: preset/effect selection and compiler metadata are available; the Vulkan multi-pass renderer is not active yet.",
-                   "Etapa actual: selección de preset/efecto y metadatos del compilador disponibles; el renderizador Vulkan multipase aún no está activo."));
+             en_es("ReShade Vulkan multi-pass runtime is integrated. Detailed Log records library inventory, preset/effect resolution, FX compiler diagnostics, parameters, textures, pass and sampler bindings, execution fallbacks, and scene depth input. Android device validation is still pending.",
+                   "El motor Vulkan multipase de ReShade está integrado. El registro detallado incluye el inventario de la biblioteca, la resolución de presets/efectos, los diagnósticos del compilador FX, parámetros, texturas, enlaces de pases y samplers, fallos de ejecución y la entrada de profundidad de escena. La validación en Android sigue pendiente."));
     }
 }
 MENU_ENTRY("shader", 10, user_shader_rows);
