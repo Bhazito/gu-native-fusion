@@ -93,6 +93,9 @@ int mhgu_reshade_fx_get_entry_point(const MhguReshadeFx *effect,
                                     size_t index,
                                     MhguReshadeFxEntryPointInfo *out);
 
+/* Pass flag bits returned by mhgu_reshade_fx_get_pass:
+ * 1 = generate mipmaps, 2 = clear targets, 4 = sRGB output,
+ * 8 = blending requested, 16 = stencil requested. */
 typedef struct {
     uint32_t binding;
     uint32_t index;

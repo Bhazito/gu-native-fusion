@@ -477,6 +477,7 @@ bool load_preset(const std::filesystem::path &preset_path,
             for (const auto &effect : effects) {
                 if (lower(effect.path.stem().string()) == wanted) {
                     technique.effect_file = effect.path.filename().string();
+                    technique.source_path = effect.path;
                     technique.status = effect.missing_dependency.empty() ? "UNSUPPORTED" : "MISSING";
                     technique.diagnostic = effect.missing_dependency.empty() ? effect.compile_error : effect.missing_dependency;
                     break;
@@ -489,6 +490,7 @@ bool load_preset(const std::filesystem::path &preset_path,
         } else {
             const auto &effect = effects[source_it->second];
             technique.effect_file = effect.path.filename().string();
+            technique.source_path = effect.path;
             if (!effect.missing_dependency.empty()) {
                 technique.status = "MISSING";
                 technique.diagnostic = effect.missing_dependency;

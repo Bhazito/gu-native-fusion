@@ -154,9 +154,13 @@ int mhgu_reshade_fx_get_pass(const MhguReshadeFx *effect,
     out->viewport_height = pass.viewport_height;
     out->viewport_dispatch_z = pass.viewport_dispatch_z;
     out->num_vertices = pass.num_vertices;
+    bool blend_enabled = false;
+    for (bool enabled : pass.blend_enable) blend_enabled = blend_enabled || enabled;
     out->flags = (pass.generate_mipmaps ? 1u : 0u) |
                  (pass.clear_render_targets ? 2u : 0u) |
-                 (pass.srgb_write_enable ? 4u : 0u);
+                 (pass.srgb_write_enable ? 4u : 0u) |
+                 (blend_enabled ? 8u : 0u) |
+                 (pass.stencil_enable ? 16u : 0u);
     out->topology = static_cast<uint32_t>(pass.topology);
     return 1;
 }
@@ -406,9 +410,11 @@ int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
                 switch (type.base) {
                 case reshadefx::type::t_bool:
                 case reshadefx::type::t_int:
+                case reshadefx::type::t_min16int:
                     std::memcpy(bytes + dst, &value->as_int[c], 4);
                     break;
                 case reshadefx::type::t_uint:
+                case reshadefx::type::t_min16uint:
                     std::memcpy(bytes + dst, &value->as_uint[c], 4);
                     break;
                 case reshadefx::type::t_float:
