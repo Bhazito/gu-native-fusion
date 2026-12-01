@@ -752,6 +752,14 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         snprintf(reason, reason_capacity, "uniform block exceeds Vulkan maxUniformBufferRange");
         return false;
     }
+    size_t reflected_sampled = 0;
+    for (int i = 0; i < binding_count; ++i)
+        if (bindings[i].set == 1) reflected_sampled++;
+    if (reflected_sampled != pass->sampler_count) {
+        snprintf(reason, reason_capacity, "SPIR-V sampled-image binding count (%zu) differs from pass metadata (%zu)",
+                 reflected_sampled, pass->sampler_count);
+        return false;
+    }
     for (size_t i = 0; i < pass->sampler_count; ++i) {
         if (!has_binding(bindings, binding_count, 1, pass->samplers[i].binding)) {
             snprintf(reason, reason_capacity, "SPIR-V is missing sampled-image binding %u",
