@@ -39,6 +39,11 @@ typedef struct {
     VmaAllocation memory;
     bool allocated;
     bool external;
+    char source_path[1600];
+    uint64_t source_file_size;
+    int64_t source_mtime;
+    int64_t source_ctime;
+    uint64_t source_inode;
 } ReshadeTexture;
 
 typedef struct {
@@ -480,6 +485,7 @@ static bool decode_android_texture_rgba(const char *path, uint32_t max_dimension
     AImageDecoder *decoder = NULL;
     int result = create_from_fd(fd, &decoder);
     if (result != 0 || !decoder) {
+        if (decoder) destroy(decoder);
         close(fd);
         dlclose(library);
         snprintf(reason, reason_capacity, "Android ImageDecoder rejected '%s' (error %d)", path, result);
@@ -759,6 +765,17 @@ static bool load_external_texture(ReshadeTexture *texture,
                            VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
     vk_full_barrier(cb);
 
+    struct stat source_stat = {0};
+    if (stat(source_path, &source_stat) != 0 || source_stat.st_size <= 0) {
+        snprintf(reason, reason_capacity, "external texture source disappeared after decode: '%s'",
+                 texture->info.source);
+        return false;
+    }
+    snprintf(texture->source_path, sizeof texture->source_path, "%s", source_path);
+    texture->source_file_size = (uint64_t)source_stat.st_size;
+    texture->source_mtime = (int64_t)source_stat.st_mtime;
+    texture->source_ctime = (int64_t)source_stat.st_ctime;
+    texture->source_inode = (uint64_t)source_stat.st_ino;
     texture->info.width = width;
     texture->info.height = height;
     texture->info.levels = 1;
@@ -1516,6 +1533,25 @@ void vk_reshade_poll(TexBackend *input) {
         key = reshade_hash_bytes(key, &preset_cache_generation, sizeof preset_cache_generation);
         if (preset_result <= 0)
             key = reshade_hash_string(key, preset_error);
+    }
+
+    /* External ReShade textures are cached in Vulkan images. Include their source-file
+       metadata in the key so replacing a LUT/image reloads it without toggling the preset. */
+    if (g_reshade.ready) {
+        for (size_t i = 0; i < g_reshade.texture_count; ++i) {
+            const ReshadeTexture *texture = &g_reshade.textures[i];
+            if (!texture->external || !texture->source_path[0]) continue;
+            key = reshade_hash_string(key, texture->source_path);
+            struct stat st = {0};
+            if (stat(texture->source_path, &st) == 0 && st.st_size > 0) {
+                key = reshade_hash_bytes(key, &st.st_size, sizeof st.st_size);
+                key = reshade_hash_bytes(key, &st.st_mtime, sizeof st.st_mtime);
+                key = reshade_hash_bytes(key, &st.st_ctime, sizeof st.st_ctime);
+                key = reshade_hash_bytes(key, &st.st_ino, sizeof st.st_ino);
+            } else {
+                key = reshade_hash_string(key, "external-texture-missing");
+            }
+        }
     }
 
     if (g_reshade.key_valid && g_reshade.key == key) {
