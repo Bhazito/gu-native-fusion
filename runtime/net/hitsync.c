@@ -763,7 +763,7 @@ void hitsync_tick(void) {
     if (diag_detailed_log_enabled() && now - last_detail >= 10000000000ull) {
         last_detail = now;
         diag_log_detail("[hitsync] 10 s: active=%s, transport=%s, queued=%d; reports sent %llu (%llu damage), "
-                        "received %llu, applied %llu (%llu damage), local-copy hits ignored %llu (%llu damage); "
+                        "queued from peers %llu, applied %llu (%llu damage), local-copy hits ignored %llu (%llu damage); "
                         "queue full/stale %llu/%llu, other-quest %llu, malformed %llu, trust rejects %llu, "
                         "no-owner/peer-not-ready %llu/%llu\n",
                         on ? "yes" : "no", ldn_crossplay() ? "crossplay (disabled)" : ldn_net_up() ? "native Local Play" : "offline",
