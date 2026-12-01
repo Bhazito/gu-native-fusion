@@ -1215,6 +1215,19 @@ void vk_reshade_poll(TexBackend *input) {
             for (size_t i = 0; i < preset_search_path_count; ++i)
                 preset_search_path_ptrs[i] = preset_search_paths[i];
             if (preset_result > 0) {
+                key = reshade_hash_bytes(key, &preset_count, sizeof preset_count);
+                key = reshade_hash_bytes(key, &preset_search_path_count, sizeof preset_search_path_count);
+                for (size_t i = 0; i < preset_search_path_count; ++i) {
+                    struct stat search_stat = {0};
+                    key = reshade_hash_string(key, preset_search_paths[i]);
+                    if (stat(preset_search_paths[i], &search_stat) == 0) {
+                        key = reshade_hash_bytes(key, &search_stat.st_mtime, sizeof search_stat.st_mtime);
+                        key = reshade_hash_bytes(key, &search_stat.st_ctime, sizeof search_stat.st_ctime);
+                        key = reshade_hash_bytes(key, &search_stat.st_ino, sizeof search_stat.st_ino);
+                    } else {
+                        key = reshade_hash_string(key, "unavailable-search-path");
+                    }
+                }
                 for (size_t i = 0; i < preset_count; ++i) {
                     struct stat st = {0};
                     if (!preset_items[i].effect_path[0] ||
