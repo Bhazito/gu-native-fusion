@@ -1284,6 +1284,12 @@ static void *renderer_tick(void *arg) {
             if (t > target) target = t;
             LOG("[audren] device %d Hz, %d frames/period; queue target %d samples\n", dev.freq, dev_frames,
                 target / (2 * (int)sizeof(float)));
+            diag_log_detail("[audio] output device period %d Hz / %d frames (%.2f ms); target queue %d samples (%.2f ms); "
+                            "mix period %.2f ms; queue low/high %d/%d samples\n",
+                            dev.freq, dev_frames, dev_frames * 1000.0 / (dev.freq ? dev.freq : 48000),
+                            target / (2 * (int)sizeof(float)),
+                            target * 1000.0 / (2.0 * sizeof(float) * r->sample_rate),
+                            N * 1000.0 / r->sample_rate, low, high);
         }
     }
     // One frame per period by the clock, as the DSP renders, so the game gets an update between every two frames and
@@ -1727,7 +1733,12 @@ static void renderer_perf_init(Renderer *r) {
 static bool audio_start(void) {
 #ifdef __ANDROID__
     const char *frames = getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES");
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames && atoi(frames) > 0 ? frames : "480");
+    bool override = frames && atoi(frames) > 0;
+    const char *chosen = override ? frames : "480";
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, chosen);
+    diag_log_detail("[audio] Android SDL device sample-frame hint: %s (%s; %.2f ms at 48 kHz)\n",
+                    chosen, override ? "SDL_AUDIO_DEVICE_SAMPLE_FRAMES override" : "10 ms default",
+                    atoi(chosen) * 1000.0 / 48000.0);
 #endif
     return SDL_InitSubSystem(SDL_INIT_AUDIO);
 }
