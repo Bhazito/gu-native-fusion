@@ -1820,28 +1820,96 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
 }
 
 
-/* The initial compute path deliberately supports typed, 2D storage images only.
-   Formatless images, atomics, storage buffers, 3D images and read/write aliases are
-   rejected until their dedicated feature and synchronization paths are implemented. */
+/* The compute path supports typed 2D storage images and workgroup-scope atomics.
+   Atomics targeting storage images/buffers remain rejected until their device-feature
+   and synchronization requirements have a dedicated implementation. */
+static uint32_t spirv_atomic_pointer_operand(uint32_t opcode, const uint32_t *w,
+                                             uint32_t word_count) {
+    if (opcode == 228u || opcode == 319u) /* OpAtomicStore / OpAtomicFlagClear */
+        return word_count >= 2u ? w[1] : 0u;
+    if (opcode == 318u || (opcode >= 227u && opcode <= 227u) ||
+        (opcode >= 229u && opcode <= 242u)) /* result-type/result-id/pointer forms */
+        return word_count >= 4u ? w[3] : 0u;
+    return 0u;
+}
+
 static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
-                                  uint32_t local_size[3], char *reason, size_t capacity) {
+                                  uint32_t local_size[3], uint32_t *workgroup_atomic_count,
+                                  char *reason, size_t capacity) {
+    if (workgroup_atomic_count) *workgroup_atomic_count = 0;
     if (!words || word_count < 5 || words[0] != 0x07230203u) {
         snprintf(reason, capacity, "compute SPIR-V header is invalid");
         return false;
     }
+    const uint32_t id_bound = words[3];
+    if (!id_bound || id_bound > (1u << 18)) {
+        snprintf(reason, capacity, "compute SPIR-V ID bound exceeds the Android reflection limit");
+        return false;
+    }
+    uint32_t *pointer_storage_class = malloc((size_t)id_bound * sizeof(*pointer_storage_class));
+    if (!pointer_storage_class) {
+        snprintf(reason, capacity, "could not allocate bounded compute pointer reflection table");
+        return false;
+    }
+    memset(pointer_storage_class, 0xff, (size_t)id_bound * sizeof(*pointer_storage_class));
+
     uint32_t compute_entry = 0;
-    bool have_entry = false, have_local_size = false, atomic_op = false;
+    bool have_entry = false, have_local_size = false;
+    uint32_t allowed_workgroup_atomics = 0;
     for (size_t i = 5; i < word_count;) {
         const uint32_t count = words[i] >> 16;
         const uint32_t opcode = words[i] & 0xFFFFu;
         if (!count || count > word_count - i) {
             snprintf(reason, capacity, "compute SPIR-V contains a malformed instruction");
+            free(pointer_storage_class);
             return false;
         }
         const uint32_t *w = words + i;
+
+        /* Track pointer provenance. Only StorageClass Workgroup (4), emitted for
+           ReShadeFX groupshared variables, is allowed for atomic instructions. */
+        if (opcode == 59u && count >= 4u) { /* OpVariable */
+            if (w[2] < id_bound) pointer_storage_class[w[2]] = w[3];
+        } else if ((opcode == 65u || opcode == 66u || opcode == 67u || opcode == 70u) &&
+                   count >= 4u) { /* OpAccessChain variants */
+            if (w[2] < id_bound && w[3] < id_bound)
+                pointer_storage_class[w[2]] = pointer_storage_class[w[3]];
+        } else if (opcode == 83u && count >= 4u) { /* OpCopyObject */
+            if (w[2] < id_bound && w[3] < id_bound)
+                pointer_storage_class[w[2]] = pointer_storage_class[w[3]];
+        } else if (opcode == 169u && count >= 6u) { /* OpSelect */
+            if (w[2] < id_bound && w[4] < id_bound && w[5] < id_bound) {
+                const uint32_t a = pointer_storage_class[w[4]];
+                const uint32_t b = pointer_storage_class[w[5]];
+                pointer_storage_class[w[2]] = a == b ? a : UINT32_MAX;
+            }
+        } else if (opcode == 245u && count >= 5u) { /* OpPhi */
+            if (w[2] < id_bound) {
+                uint32_t resolved = UINT32_MAX;
+                bool first = true, same = true;
+                for (uint32_t operand = 3u; operand + 1u < count; operand += 2u) {
+                    const uint32_t value_id = w[operand];
+                    const uint32_t incoming = value_id < id_bound ?
+                        pointer_storage_class[value_id] : UINT32_MAX;
+                    if (first) {
+                        resolved = incoming;
+                        first = false;
+                    } else if (incoming != resolved) {
+                        same = false;
+                        break;
+                    }
+                }
+                pointer_storage_class[w[2]] = !first && same ? resolved : UINT32_MAX;
+            }
+        } else if (opcode == 143u && count >= 4u) { /* OpImageTexelPointer */
+            if (w[2] < id_bound) pointer_storage_class[w[2]] = 11u; /* Image */
+
+        }
+
         if (opcode == 15u && count >= 4u && w[1] == 5u) { /* OpEntryPoint GLCompute */
             if (have_entry) {
                 snprintf(reason, capacity, "compute module contains multiple GLCompute entry points");
+                free(pointer_storage_class);
                 return false;
             }
             compute_entry = w[2];
@@ -1853,19 +1921,34 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
             local_size[2] = w[5];
             have_local_size = true;
         }
-        if ((opcode >= 227u && opcode <= 242u) || opcode == 318u || opcode == 319u)
-            atomic_op = true;
+
+        if ((opcode >= 227u && opcode <= 242u) || opcode == 318u || opcode == 319u) {
+            const uint32_t pointer_id = spirv_atomic_pointer_operand(opcode, w, count);
+            const uint32_t storage_class = pointer_id < id_bound ?
+                pointer_storage_class[pointer_id] : UINT32_MAX;
+            if (storage_class != 4u) { /* Workgroup */
+                if (storage_class == UINT32_MAX)
+                    snprintf(reason, capacity,
+                             "compute atomic pointer provenance is unknown; only Workgroup atomics are enabled");
+                else
+                    snprintf(reason, capacity,
+                             "compute atomic targets SPIR-V storage class %u; only Workgroup atomics are enabled",
+                             storage_class);
+                free(pointer_storage_class);
+                return false;
+            }
+            ++allowed_workgroup_atomics;
+        }
         i += count;
     }
+    free(pointer_storage_class);
+
     if (!have_entry || !have_local_size ||
         !local_size[0] || !local_size[1] || !local_size[2]) {
         snprintf(reason, capacity, "compute SPIR-V has no fixed GLCompute LocalSize declaration");
         return false;
     }
-    if (atomic_op) {
-        snprintf(reason, capacity, "compute atomics are not enabled in the ReShade executor");
-        return false;
-    }
+    if (workgroup_atomic_count) *workgroup_atomic_count = allowed_workgroup_atomics;
     const VkPhysicalDeviceLimits *limits = &g_vk.props.limits;
     for (unsigned axis = 0; axis < 3; ++axis) {
         if (local_size[axis] > limits->maxComputeWorkGroupSize[axis]) {
@@ -1880,7 +1963,6 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
     }
     return true;
 }
-
 static bool build_compute_pass(const MhguReshadeFx *effect,
                                size_t technique_index, size_t pass_index,
                                const MhguReshadeFxPassInfo *info,
@@ -2047,10 +2129,13 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
         return false;
     }
     uint32_t local_size[3] = {0};
-    if (!inspect_compute_spirv(words, word_count, local_size, reason, reason_capacity)) {
+    uint32_t workgroup_atomic_count = 0;
+    if (!inspect_compute_spirv(words, word_count, local_size, &workgroup_atomic_count, reason, reason_capacity)) {
         free(words);
         return false;
     }
+    diag_log_detail("[shader][reshade][detail] compute atomic policy technique=%s pass=%s workgroup_atomic_ops=%u policy=workgroup-only storage_image_buffer_atomics=unsupported\n",
+                    pass->technique_name, pass->pass_name, workgroup_atomic_count);
     VkBindingInfo bindings[RESHADE_MAX_BINDINGS];
     int binding_count = 0;
     const bool reflected = add_reflected_bindings(bindings, &binding_count, words, word_count);
