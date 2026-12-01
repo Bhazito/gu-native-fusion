@@ -2,7 +2,7 @@
 
 A native Android application for **Monster Hunter Generations Ultimate (MHGU)**. The game runs through a recompiled native runtime with Vulkan rendering and configurable touch/controller input. It is not a console emulator.
 
-This is an Android-focused fork of [khorne-hub/gu-native](https://github.com/khorne-hub/gu-native), based on the MHGU Recomp project. It adds Android application integration, touch controls, graphics options, custom shaders, mod and cheat management, multiplayer integrations and diagnostic tools.
+This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/gu-native), which is itself based on the MHGU Recomp project. This fork adds Android application integration, touch controls, graphics options, custom shaders, mod and cheat management, multiplayer integrations and diagnostic tools.
 
 > **Required game version:** MHGU **1.4.0**. Cheat files must match build ID `FB08F1D20FD1204F`.
 >
@@ -127,16 +127,6 @@ Some game textures use BCn or ASTC compression. When the GPU does not support th
 
 The runtime also includes texture upload workers, Vulkan resource tracking and NVN texture-slot protection. These systems are intended to improve robustness and make texture-related stalls or resource problems easier to diagnose. Their effect must be measured on the target device.
 
-### Hunting Aids
-
-The **Hunting Aids** page contains optional overlays that read game state and draw additional information over the game image:
-
-- **Monsters always on the map** shows large monsters on the map from the start of a solo quest, as though they had been painted. In quests with other hunters, the map behaves as the game normally provides it.
-- **Damage Numbers** displays the damage from each hit on a large monster. Numbers rise and fade after appearing. The page offers Small, Medium and Large sizes, plus White, Yellow, Red, Light Blue and Green colours. Numbers have a dark outline for contrast.
-- **Monster Health Bars** displays a bar for each large monster with its name, remaining health and maximum health. A bar is dimmer while its monster is in another area. These bars also work in multiplayer and can be moved or resized with **Customize controls and HUD**.
-
-These overlays are optional and do not alter the game's damage calculation or monster health values.
-
 ### Audio output timing
 
 On Android, the audio output asks SDL for a 480-frame device buffer by default (10 ms at 48 kHz). The actual device period is queried at runtime; device behaviour can differ from the requested hint. Detailed Log records the requested hint and actual output period when available.
@@ -236,14 +226,19 @@ This is not a guarantee that every Forge plugin or every Forge API is compatible
 
 ### Forge guest memory regions
 
-| Region | Capacity | Purpose |
-| --- | ---: | --- |
-| Forge plugin region | 50 MiB | Plugin NRO images, data and BSS |
-| Forge trampolines | 1 MiB | Original-function trampoline code |
-| Forge stubs | 1 MiB | Interpreted ARM stubs |
-| HLE heap | 26 MiB | Guest-visible allocations made by host-implemented HLE functions |
+The current guest layout has a primary plugin allocation range and a separate extended range for plugins that do not fit in the primary range. The trampoline, stub and HLE regions remain separate:
 
-These regions occupy the existing 78 MiB span ending at `HEAP_BASE = 0x08000000`. The plugin region is a capacity limit, not memory that is committed in full at startup. The HLE heap uses a bump allocator, so allocations are not all returned for reuse. If it is exhausted, the runtime reports usage and the limit.
+| Region | Guest address range (end exclusive) | Capacity | Purpose |
+| --- | --- | ---: | --- |
+| Primary plugin region | `0x03200000–0x03E00000` | 12 MiB | Plugin NRO images and BSS; tried first for each plugin |
+| Hook trampolines | `0x03E00000–0x03F00000` | 1 MiB | Original-function trampoline code |
+| Forge stubs | `0x03F00000–0x04000000` | 1 MiB | Forge-generated ARM stubs executed by the interpreter |
+| HLE heap | `0x04000000–0x08000000` | 64 MiB | Guest-visible allocations made by host-implemented HLE functions |
+| Extended plugin region | `0xF0100000–0xF8100000` | 128 MiB | Fallback allocation range for plugin images and BSS that do not fit in the primary region |
+
+The extended plugin range is separate from the 78 MiB span below the game's own heap; it is placed above the guest stack range. A plugin is first loaded into the 12 MiB primary region. Only when it does not fit does the loader try the 128 MiB extended region. Each plugin allocation includes its image and BSS, with a 64 KiB alignment allowance between modules. These capacities are address-space limits, not memory committed in full at startup.
+
+The HLE heap ends at `0x08000000`. The game's own heap begins separately at `HEAP_BASE = 0x08000000`; it is not part of the HLE heap.
 
 ## Multiplayer and lag compensation
 
