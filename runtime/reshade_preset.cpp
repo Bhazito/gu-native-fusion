@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstddef>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
