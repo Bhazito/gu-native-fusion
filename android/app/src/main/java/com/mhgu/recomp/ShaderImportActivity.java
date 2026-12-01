@@ -195,6 +195,7 @@ public final class ShaderImportActivity extends Activity {
         if (archiveName.toLowerCase(Locale.ROOT).endsWith(".zip"))
             archiveName = archiveName.substring(0, archiveName.length() - 4);
         if (archiveName.isEmpty()) archiveName = "ImportedPack";
+        if (archiveName.length() > 80) archiveName = archiveName.substring(0, 80);
         File packRoot = new File(presetDir, archiveName);
         if (!packRoot.isDirectory() && !packRoot.mkdirs())
             throw new Exception("Cannot create the shader-pack folder.");
