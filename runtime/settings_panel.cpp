@@ -49,6 +49,7 @@
 #include <filesystem>
 #include <system_error>
 #include <cctype>
+#include <cstdint>
 #include <cerrno>
 
 #ifndef __ANDROID__
@@ -2635,7 +2636,7 @@ static std::string g_reshade_preset_cache_key;
 static std::string g_reshade_preset_loading_key;
 static std::string g_reshade_preset_load_error;
 static bool g_reshade_preset_cache_ready = false;
-static uint64_t g_reshade_preset_generation = 0;
+static std::uint64_t g_reshade_preset_generation = 0;
 
 static std::string reshade_preset_load_error() {
     std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
@@ -2667,7 +2668,7 @@ static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() 
                             (exists && !ec ? std::to_string(modified.time_since_epoch().count()) : "0");
 
     bool launch = false;
-    uint64_t generation = 0;
+    std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
         if (key != g_reshade_preset_cache_key) {
