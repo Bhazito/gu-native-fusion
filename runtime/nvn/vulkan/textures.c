@@ -197,7 +197,7 @@ static VkImageAspectFlags aspect_of(uint32_t f) {
 }
 
 static bool format_supports(VkFormat f, VkFormatFeatureFlags want) {
-    static int no_bc = -1;  // (tests: MHGU_VK_NO_BC=1, BC textures decoded on the CPU as on a GPU without them: #171)
+    static int no_bc = -1;  // (tests: MHGU_VK_NO_BC=1, BC textures use the same compute or CPU fallback path as on a GPU without native BC: #171)
     if (no_bc < 0) no_bc = getenv("MHGU_VK_NO_BC") != NULL;
     if (no_bc && f >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && f <= VK_FORMAT_BC7_SRGB_BLOCK) return false;
     return (fmt_features(f) & want) == want;
@@ -278,7 +278,7 @@ void vk_image_init_layout(VkCommandBuffer cb, VkImage img, VkImageAspectFlags as
 
 // Objects destroyed by the guest (or replaced) are kept until the submissions that may use them have completed.
 typedef struct { VkImage img; VmaAllocation mem; VkImageView view; VkFramebuffer fb; VkBuffer buf; uint64_t seq; bool bcn; } Dead;
-static _Atomic int64_t bcn_bytes;  // (the [mem] line: the images of textures decoded on the CPU, vk_bcn_bytes)
+static _Atomic int64_t bcn_bytes;  // (the [mem] line: the expanded BC texture images, whether decoded on GPU or CPU, vk_bcn_bytes)
 int64_t vk_bcn_bytes(void) { return atomic_load_explicit(&bcn_bytes, memory_order_relaxed); }
 static Dead *dead;
 static int ndead, cap_dead;
@@ -368,7 +368,7 @@ static bool very_low_memory_textures(void) {
 // list of the formats its views may have, which some drivers take as a reason not to compress it (a Mali's AFBC, an
 // Adreno's UBWC). Set at all (=0 too), the log says at start what the driver makes of it (fmt_probe: an image's memory
 // size with the flag, with a list, without the flag) and names each pair of image / view formats the game's views ask for
-// (vk_view). =1: an image no game view can read as another format - decoded on the CPU (BCn on a Mali, ASTC), widened or a
+// (vk_view). =1: an image no game view can read as another format - expanded from BCn or ASTC, widened or a
 // fallback format: vk_view keeps their own format - gets its own format and its sRGB / UNORM twin (raw_view) as its list,
 // or no flag where it has no twin.
 static int fmtlist_on(void) {
@@ -907,7 +907,7 @@ static void run_job(const UpJob *j) {
 // nothing is drawn early or half uploaded. The same data: a write the CPU makes later in the same list (ClearBuffer,
 // CopyBufferToBuffer, UpdateUniformBuffer) over memory a queued band has yet to read waits for the bands first
 // (vk_upload_jobs_guard), so the draw before it sees the old contents. A texture under UP_ASYNC is done on the spot, as
-// before: queuing it costs more than it saves. So is one decoded on the CPU (a phone's BCn, ASTC): bcn.c already spreads
+// before: queuing it costs more than it saves. So is one decoded on the CPU (a BCn fallback, ASTC): bcn.c already spreads
 // a big one over threads of its own, and three decodes at once would hold three times its buffers (a phone's memory).
 // MHGU_TEX_ASYNC=0: everything on the spot (for comparisons).
 #define UP_WORKERS 3         // (besides the render thread, as bcn.c's)
