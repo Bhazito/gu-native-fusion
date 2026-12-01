@@ -1812,6 +1812,341 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
     return true;
 }
 
+
+/* The initial compute path deliberately supports typed, 2D storage images only.
+   Formatless images, atomics, storage buffers, 3D images and read/write aliases are
+   rejected until their dedicated feature and synchronization paths are implemented. */
+static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
+                                  uint32_t local_size[3], char *reason, size_t capacity) {
+    if (!words || word_count < 5 || words[0] != 0x07230203u) {
+        snprintf(reason, capacity, "compute SPIR-V header is invalid");
+        return false;
+    }
+    uint32_t compute_entry = 0;
+    bool have_entry = false, have_local_size = false, atomic_op = false;
+    for (size_t i = 5; i < word_count;) {
+        const uint32_t count = words[i] >> 16;
+        const uint32_t opcode = words[i] & 0xFFFFu;
+        if (!count || count > word_count - i) {
+            snprintf(reason, capacity, "compute SPIR-V contains a malformed instruction");
+            return false;
+        }
+        const uint32_t *w = words + i;
+        if (opcode == 15u && count >= 4u && w[1] == 5u) { /* OpEntryPoint GLCompute */
+            if (have_entry) {
+                snprintf(reason, capacity, "compute module contains multiple GLCompute entry points");
+                return false;
+            }
+            compute_entry = w[2];
+            have_entry = true;
+        } else if (opcode == 16u && count >= 6u && w[2] == 17u &&
+                   have_entry && w[1] == compute_entry) { /* OpExecutionMode LocalSize */
+            local_size[0] = w[3];
+            local_size[1] = w[4];
+            local_size[2] = w[5];
+            have_local_size = true;
+        }
+        if ((opcode >= 227u && opcode <= 242u) || opcode == 318u || opcode == 319u)
+            atomic_op = true;
+        i += count;
+    }
+    if (!have_entry || !have_local_size ||
+        !local_size[0] || !local_size[1] || !local_size[2]) {
+        snprintf(reason, capacity, "compute SPIR-V has no fixed GLCompute LocalSize declaration");
+        return false;
+    }
+    if (atomic_op) {
+        snprintf(reason, capacity, "compute atomics are not enabled in the ReShade executor");
+        return false;
+    }
+    const VkPhysicalDeviceLimits *limits = &g_vk.props.limits;
+    const uint64_t invocations = (uint64_t)local_size[0] * local_size[1] * local_size[2];
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        if (local_size[axis] > limits->maxComputeWorkGroupSize[axis]) {
+            snprintf(reason, capacity, "compute local-size axis %u exceeds the Vulkan device limit", axis);
+            return false;
+        }
+    }
+    if (invocations > limits->maxComputeWorkGroupInvocations) {
+        snprintf(reason, capacity, "compute local workgroup exceeds maxComputeWorkGroupInvocations");
+        return false;
+    }
+    return true;
+}
+
+static bool build_compute_pass(const MhguReshadeFx *effect,
+                               size_t technique_index, size_t pass_index,
+                               const MhguReshadeFxPassInfo *info,
+                               size_t texture_base, size_t texture_count,
+                               size_t uniform_offset, size_t uniform_size,
+                               ReshadePass *pass,
+                               char *reason, size_t reason_capacity) {
+    memset(pass, 0, sizeof *pass);
+    for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i)
+        pass->output_textures[i] = -1;
+    pass->is_compute = true;
+    pass->texture_base = texture_base;
+    pass->texture_count = texture_count;
+    pass->uniform_offset = uniform_offset;
+    pass->uniform_size = uniform_size;
+    pass->generate_mipmaps = (info->flags & 1u) != 0;
+
+    MhguReshadeFxTechniqueInfo technique = {0};
+    if (!mhgu_reshade_fx_get_technique(effect, technique_index, &technique)) {
+        snprintf(reason, reason_capacity, "could not read compute technique metadata");
+        return false;
+    }
+    snprintf(pass->technique_name, sizeof pass->technique_name, "%s", technique.name);
+    snprintf(pass->pass_name, sizeof pass->pass_name, "%s", info->name);
+
+    if (!info->compute_entry[0] || info->vertex_entry[0] || info->pixel_entry[0]) {
+        snprintf(reason, reason_capacity, "compute pass must have one ComputeShader entry point and no graphics entry points");
+        return false;
+    }
+    if (info->flags & ~1u) {
+        snprintf(reason, reason_capacity, "compute pass requests graphics-only clear/sRGB/blend/stencil state");
+        return false;
+    }
+    for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
+        if (info->render_targets[i][0]) {
+            snprintf(reason, reason_capacity, "compute pass cannot declare graphics RenderTarget outputs");
+            return false;
+        }
+    }
+    pass->dispatch_x = info->viewport_width;
+    pass->dispatch_y = info->viewport_height;
+    pass->dispatch_z = info->viewport_dispatch_z ? info->viewport_dispatch_z : 1u;
+    if (!pass->dispatch_x || !pass->dispatch_y || !pass->dispatch_z) {
+        snprintf(reason, reason_capacity, "compute dispatch dimensions must be non-zero");
+        return false;
+    }
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        const uint32_t groups = axis == 0 ? pass->dispatch_x :
+                                axis == 1 ? pass->dispatch_y : pass->dispatch_z;
+        if (groups > g_vk.props.limits.maxComputeWorkGroupCount[axis]) {
+            snprintf(reason, reason_capacity, "compute dispatch group count on axis %u exceeds the Vulkan device limit", axis);
+            return false;
+        }
+    }
+
+    const size_t storage_count = mhgu_reshade_fx_pass_storage_binding_count(effect,
+                                                                            technique_index, pass_index);
+    if (!storage_count || storage_count > RESHADE_MAX_STORAGE_BINDINGS) {
+        snprintf(reason, reason_capacity, "compute pass must have 1..%u typed storage-image bindings",
+                 RESHADE_MAX_STORAGE_BINDINGS);
+        return false;
+    }
+    if (!build_pass_sampler_bindings(effect, technique_index, pass_index,
+                                     texture_base, texture_count, pass,
+                                     reason, reason_capacity))
+        return false;
+
+    pass->storage_binding_count = 0;
+    for (size_t i = 0; i < storage_count; ++i) {
+        MhguReshadeFxBindingInfo binding = {0};
+        MhguReshadeFxStorageInfo storage = {0};
+        if (!mhgu_reshade_fx_get_pass_storage_binding(effect, technique_index, pass_index, i, &binding) ||
+            !mhgu_reshade_fx_get_storage(effect, binding.index, &storage)) {
+            snprintf(reason, reason_capacity, "could not read compute storage binding %zu metadata", i);
+            return false;
+        }
+        if (binding.binding >= RESHADE_MAX_BINDINGS) {
+            snprintf(reason, reason_capacity, "compute storage binding %u exceeds runtime descriptor limits",
+                     binding.binding);
+            return false;
+        }
+        const int texture_index = find_texture_index(storage.texture_name, texture_base, texture_count);
+        if (texture_index < 0) {
+            snprintf(reason, reason_capacity, "compute storage '%s' references unknown effect-local texture '%s'",
+                     storage.name, storage.texture_name);
+            return false;
+        }
+        ReshadeTexture *texture = &g_reshade.textures[texture_index];
+        if (!texture->allocated || !texture->backend.image || !texture->info.storage_access ||
+            texture->info.type != 2) {
+            snprintf(reason, reason_capacity, "compute storage '%s' is not an allocated 2D storage image",
+                     storage.name);
+            return false;
+        }
+        if (storage.level >= texture->backend.levels) {
+            snprintf(reason, reason_capacity, "compute storage '%s' mip level %u exceeds the texture's %u level(s)",
+                     storage.name, storage.level, texture->backend.levels);
+            return false;
+        }
+        if (!(vk_format_features(texture->backend.format) & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
+            snprintf(reason, reason_capacity, "compute storage '%s' format %d lacks STORAGE_IMAGE support",
+                     storage.name, texture->backend.format);
+            return false;
+        }
+        if (!g_vk.shader_storage_image_extended_formats &&
+            texture->backend.format != VK_FORMAT_R32_SFLOAT &&
+            texture->backend.format != VK_FORMAT_R32_UINT &&
+            texture->backend.format != VK_FORMAT_R32_SINT) {
+            snprintf(reason, reason_capacity,
+                     "compute storage '%s' needs shaderStorageImageExtendedFormats, unavailable on this GPU",
+                     storage.name);
+            return false;
+        }
+        for (size_t j = 0; j < pass->sampler_count; ++j) {
+            if (pass->samplers[j].texture_index == texture_index) {
+                snprintf(reason, reason_capacity,
+                         "compute pass reads and writes texture '%s' in the same dispatch; feedback is not supported",
+                         storage.name);
+                return false;
+            }
+        }
+        for (size_t j = 0; j < pass->storage_binding_count; ++j) {
+            if (pass->storage_bindings[j].binding == binding.binding ||
+                pass->storage_bindings[j].texture_index == texture_index) {
+                snprintf(reason, reason_capacity,
+                         "compute pass repeats a storage descriptor binding or aliases one storage image more than once");
+                return false;
+            }
+        }
+        ReshadeStorageBinding *target = &pass->storage_bindings[pass->storage_binding_count++];
+        target->binding = binding.binding;
+        target->texture_index = texture_index;
+        target->level = storage.level;
+        diag_log_detail("[shader][reshade][detail] compute storage technique=%s pass=%s name=%s texture=%s binding=%u mip=%u extent=%ux%u vk_format=%d\n",
+                        pass->technique_name, pass->pass_name, storage.name,
+                        texture->info.unique_name, target->binding, target->level,
+                        texture->backend.width, texture->backend.height, texture->backend.format);
+    }
+
+    char diagnostic[4096] = {0};
+    uint32_t *words = NULL;
+    size_t word_count = 0;
+    if (!compile_entry_point(effect, info->compute_entry, &pass->compute,
+                             &words, &word_count, diagnostic, sizeof diagnostic)) {
+        snprintf(reason, reason_capacity, "compute SPIR-V: %.3000s",
+                 diagnostic[0] ? diagnostic : "compile/module creation failed");
+        free(words);
+        return false;
+    }
+    uint32_t local_size[3] = {0};
+    if (!inspect_compute_spirv(words, word_count, local_size, reason, reason_capacity)) {
+        free(words);
+        return false;
+    }
+    VkBindingInfo bindings[RESHADE_MAX_BINDINGS];
+    int binding_count = 0;
+    const bool reflected = add_reflected_bindings(bindings, &binding_count, words, word_count);
+    free(words);
+    if (!reflected) {
+        snprintf(reason, reason_capacity,
+                 "compute SPIR-V reflection found unsupported descriptor sets or resource types");
+        return false;
+    }
+
+    int kept = 0;
+    for (int i = 0; i < binding_count; ++i) {
+        const VkBindingInfo item = bindings[i];
+        bool keep = item.set == 0;
+        if (item.set == 1) {
+            for (size_t j = 0; j < pass->sampler_count; ++j)
+                if (pass->samplers[j].binding == item.binding) { keep = true; break; }
+        } else if (item.set == 2) {
+            for (size_t j = 0; j < pass->storage_binding_count; ++j)
+                if (pass->storage_bindings[j].binding == item.binding) { keep = true; break; }
+        }
+        if (keep) bindings[kept++] = item;
+    }
+    binding_count = kept;
+
+    size_t reflected_sampled = 0, reflected_storage = 0;
+    for (int i = 0; i < binding_count; ++i) {
+        if (bindings[i].set == 1) {
+            if (bindings[i].type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                snprintf(reason, reason_capacity, "compute set 1 contains a non-combined sampler descriptor");
+                return false;
+            }
+            ++reflected_sampled;
+        } else if (bindings[i].set == 2) {
+            if (bindings[i].type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+                snprintf(reason, reason_capacity, "compute set 2 contains a non-storage-image descriptor");
+                return false;
+            }
+            ++reflected_storage;
+        } else if (bindings[i].set > 2 ||
+                   (bindings[i].set == 0 &&
+                    (bindings[i].type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || bindings[i].binding != 0))) {
+            snprintf(reason, reason_capacity, "compute shader declares an unsupported descriptor set or type");
+            return false;
+        }
+    }
+    if (reflected_sampled != pass->sampler_count ||
+        reflected_storage != pass->storage_binding_count) {
+        snprintf(reason, reason_capacity,
+                 "compute SPIR-V descriptor counts differ from ReShade metadata (sampled %zu/%zu, storage %zu/%zu)",
+                 reflected_sampled, pass->sampler_count,
+                 reflected_storage, pass->storage_binding_count);
+        return false;
+    }
+    pass->uses_uniforms = has_binding(bindings, binding_count, 0, 0);
+    if (pass->uses_uniforms && !uniform_size) {
+        snprintf(reason, reason_capacity, "compute SPIR-V uses a uniform block but no host uniform storage exists");
+        return false;
+    }
+    if (pass->uses_uniforms && uniform_size > g_vk.props.limits.maxUniformBufferRange) {
+        snprintf(reason, reason_capacity, "compute uniform block exceeds Vulkan maxUniformBufferRange");
+        return false;
+    }
+    for (size_t i = 0; i < pass->sampler_count; ++i) {
+        if (!has_binding(bindings, binding_count, 1, pass->samplers[i].binding)) {
+            snprintf(reason, reason_capacity, "compute SPIR-V is missing sampled-image binding %u",
+                     pass->samplers[i].binding);
+            return false;
+        }
+    }
+    for (size_t i = 0; i < pass->storage_binding_count; ++i) {
+        if (!has_binding(bindings, binding_count, 2, pass->storage_bindings[i].binding)) {
+            snprintf(reason, reason_capacity, "compute SPIR-V is missing storage-image binding %u",
+                     pass->storage_bindings[i].binding);
+            return false;
+        }
+    }
+    for (int set = 0; set < 3; ++set) {
+        if (!create_set_layout(bindings, binding_count, (uint32_t)set,
+                               VK_SHADER_STAGE_COMPUTE_BIT, &pass->set_layouts[set])) {
+            snprintf(reason, reason_capacity, "vkCreateDescriptorSetLayout failed for compute set %d", set);
+            return false;
+        }
+    }
+    VkPipelineLayoutCreateInfo layout_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 3,
+        .pSetLayouts = pass->set_layouts
+    };
+    if (vkCreatePipelineLayout(g_vk.dev, &layout_info, NULL, &pass->layout) != VK_SUCCESS) {
+        snprintf(reason, reason_capacity, "vkCreatePipelineLayout failed for compute pass");
+        return false;
+    }
+    VkPipelineShaderStageCreateInfo stage = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+        .module = pass->compute,
+        .pName = info->compute_entry
+    };
+    VkComputePipelineCreateInfo pipeline_info = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = stage,
+        .layout = pass->layout
+    };
+    const VkResult result = vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1,
+                                                      &pipeline_info, NULL, &pass->pipeline);
+    if (result != VK_SUCCESS) {
+        snprintf(reason, reason_capacity, "vkCreateComputePipelines failed: %d", result);
+        return false;
+    }
+    diag_log_detail("[shader][reshade][detail] compute pass ready technique=%s pass=%s entry=%s local_size=%ux%ux%u dispatch=%ux%ux%u samplers=%zu storage_images=%zu uniforms=%u\n",
+                    pass->technique_name, pass->pass_name, info->compute_entry,
+                    local_size[0], local_size[1], local_size[2],
+                    pass->dispatch_x, pass->dispatch_y, pass->dispatch_z,
+                    pass->sampler_count, pass->storage_binding_count,
+                    pass->uses_uniforms ? 1u : 0u);
+    return true;
+}
+
 static bool build_graphics_pass(const MhguReshadeFx *effect,
                                 size_t technique_index, size_t pass_index,
                                 const MhguReshadeFxPassInfo *info,
