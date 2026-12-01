@@ -95,6 +95,60 @@ int mhgu_reshade_fx_get_entry_point(const MhguReshadeFx *effect,
 
 /* Returns 0 on success, -1 for an unknown entry point or compile error,
  * and -2 when output_capacity is too small. required_capacity includes NUL. */
+typedef struct {
+    uint32_t binding;
+    uint32_t index;
+} MhguReshadeFxBindingInfo;
+
+typedef struct {
+    char name[MHGU_RESHADEFX_NAME_MAX];
+    char texture_name[MHGU_RESHADEFX_NAME_MAX];
+    int32_t filter;
+    int32_t address_u;
+    int32_t address_v;
+    int32_t address_w;
+    float min_lod;
+    float max_lod;
+    float lod_bias;
+    uint32_t srgb;
+} MhguReshadeFxSamplerInfo;
+
+typedef struct {
+    char name[MHGU_RESHADEFX_NAME_MAX];
+    char texture_name[MHGU_RESHADEFX_NAME_MAX];
+    uint32_t level;
+    int32_t type;
+} MhguReshadeFxStorageInfo;
+
+size_t mhgu_reshade_fx_sampler_count(const MhguReshadeFx *effect);
+int mhgu_reshade_fx_get_sampler(const MhguReshadeFx *effect, size_t index,
+                                MhguReshadeFxSamplerInfo *out);
+size_t mhgu_reshade_fx_storage_count(const MhguReshadeFx *effect);
+int mhgu_reshade_fx_get_storage(const MhguReshadeFx *effect, size_t index,
+                                MhguReshadeFxStorageInfo *out);
+
+size_t mhgu_reshade_fx_pass_texture_binding_count(const MhguReshadeFx *effect,
+                                                   size_t technique_index, size_t pass_index);
+int mhgu_reshade_fx_get_pass_texture_binding(const MhguReshadeFx *effect,
+                                              size_t technique_index, size_t pass_index,
+                                              size_t binding_index, MhguReshadeFxBindingInfo *out);
+size_t mhgu_reshade_fx_pass_sampler_binding_count(const MhguReshadeFx *effect,
+                                                   size_t technique_index, size_t pass_index);
+int mhgu_reshade_fx_get_pass_sampler_binding(const MhguReshadeFx *effect,
+                                              size_t technique_index, size_t pass_index,
+                                              size_t binding_index, MhguReshadeFxBindingInfo *out);
+size_t mhgu_reshade_fx_pass_storage_binding_count(const MhguReshadeFx *effect,
+                                                   size_t technique_index, size_t pass_index);
+int mhgu_reshade_fx_get_pass_storage_binding(const MhguReshadeFx *effect,
+                                              size_t technique_index, size_t pass_index,
+                                              size_t binding_index, MhguReshadeFxBindingInfo *out);
+
+/* Copies a std140-compatible initial uniform block. Uninitialized uniforms are zeroed.
+ * Returns 0 on success, -1 for invalid arguments/layout, and -2 for a small output buffer. */
+int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
+                                         void *output, size_t output_capacity,
+                                         size_t *required_capacity);
+
 int mhgu_reshade_fx_get_glsl(const MhguReshadeFx *effect,
                              const char *entry_point,
                              char *output,

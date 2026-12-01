@@ -253,4 +253,173 @@ int mhgu_reshade_fx_get_glsl(const MhguReshadeFx *effect,
     return 0;
 }
 
+size_t mhgu_reshade_fx_sampler_count(const MhguReshadeFx *effect) {
+    return effect && effect->backend ? effect->backend->module().samplers.size() : 0;
+}
+
+int mhgu_reshade_fx_get_sampler(const MhguReshadeFx *effect, size_t index,
+                                MhguReshadeFxSamplerInfo *out) {
+    if (!effect || !effect->backend || !out) return 0;
+    const auto &samplers = effect->backend->module().samplers;
+    if (index >= samplers.size()) return 0;
+    const auto &sampler = samplers[index];
+    std::memset(out, 0, sizeof(*out));
+    copy_text(out->name, sampler.name);
+    copy_text(out->texture_name, sampler.texture_name);
+    out->filter = static_cast<int32_t>(sampler.filter);
+    out->address_u = static_cast<int32_t>(sampler.address_u);
+    out->address_v = static_cast<int32_t>(sampler.address_v);
+    out->address_w = static_cast<int32_t>(sampler.address_w);
+    out->min_lod = sampler.min_lod;
+    out->max_lod = sampler.max_lod;
+    out->lod_bias = sampler.lod_bias;
+    out->srgb = sampler.srgb ? 1u : 0u;
+    return 1;
+}
+
+size_t mhgu_reshade_fx_storage_count(const MhguReshadeFx *effect) {
+    return effect && effect->backend ? effect->backend->module().storages.size() : 0;
+}
+
+int mhgu_reshade_fx_get_storage(const MhguReshadeFx *effect, size_t index,
+                                MhguReshadeFxStorageInfo *out) {
+    if (!effect || !effect->backend || !out) return 0;
+    const auto &storages = effect->backend->module().storages;
+    if (index >= storages.size()) return 0;
+    const auto &storage = storages[index];
+    std::memset(out, 0, sizeof(*out));
+    copy_text(out->name, storage.name);
+    copy_text(out->texture_name, storage.texture_name);
+    out->level = storage.level;
+    out->type = static_cast<int32_t>(storage.type.base);
+    return 1;
+}
+
+static bool get_pass_bindings(const MhguReshadeFx *effect, size_t technique_index, size_t pass_index,
+                              int kind, const std::vector<reshadefx::texture_binding> **textures,
+                              const std::vector<reshadefx::sampler_binding> **samplers,
+                              const std::vector<reshadefx::storage_binding> **storages) {
+    if (!effect || !effect->backend) return false;
+    const auto &techniques = effect->backend->module().techniques;
+    if (technique_index >= techniques.size() || pass_index >= techniques[technique_index].passes.size()) return false;
+    const auto &pass = techniques[technique_index].passes[pass_index];
+    if (kind == 0 && textures) *textures = &pass.texture_bindings;
+    else if (kind == 1 && samplers) *samplers = &pass.sampler_bindings;
+    else if (kind == 2 && storages) *storages = &pass.storage_bindings;
+    else return false;
+    return true;
+}
+
+size_t mhgu_reshade_fx_pass_texture_binding_count(const MhguReshadeFx *effect,
+                                                   size_t technique_index, size_t pass_index) {
+    const std::vector<reshadefx::texture_binding> *bindings = nullptr;
+    return get_pass_bindings(effect, technique_index, pass_index, 0, &bindings, nullptr, nullptr) ? bindings->size() : 0;
+}
+
+int mhgu_reshade_fx_get_pass_texture_binding(const MhguReshadeFx *effect,
+                                              size_t technique_index, size_t pass_index,
+                                              size_t binding_index, MhguReshadeFxBindingInfo *out) {
+    const std::vector<reshadefx::texture_binding> *bindings = nullptr;
+    if (!out || !get_pass_bindings(effect, technique_index, pass_index, 0, &bindings, nullptr, nullptr) ||
+        binding_index >= bindings->size()) return 0;
+    out->binding = (*bindings)[binding_index].entry_point_binding;
+    out->index = static_cast<uint32_t>((*bindings)[binding_index].index);
+    return 1;
+}
+
+size_t mhgu_reshade_fx_pass_sampler_binding_count(const MhguReshadeFx *effect,
+                                                   size_t technique_index, size_t pass_index) {
+    const std::vector<reshadefx::sampler_binding> *bindings = nullptr;
+    return get_pass_bindings(effect, technique_index, pass_index, 1, nullptr, &bindings, nullptr) ? bindings->size() : 0;
+}
+
+int mhgu_reshade_fx_get_pass_sampler_binding(const MhguReshadeFx *effect,
+                                              size_t technique_index, size_t pass_index,
+                                              size_t binding_index, MhguReshadeFxBindingInfo *out) {
+    const std::vector<reshadefx::sampler_binding> *bindings = nullptr;
+    if (!out || !get_pass_bindings(effect, technique_index, pass_index, 1, nullptr, &bindings, nullptr) ||
+        binding_index >= bindings->size()) return 0;
+    out->binding = (*bindings)[binding_index].entry_point_binding;
+    out->index = static_cast<uint32_t>((*bindings)[binding_index].index);
+    return 1;
+}
+
+size_t mhgu_reshade_fx_pass_storage_binding_count(const MhguReshadeFx *effect,
+                                                   size_t technique_index, size_t pass_index) {
+    const std::vector<reshadefx::storage_binding> *bindings = nullptr;
+    return get_pass_bindings(effect, technique_index, pass_index, 2, nullptr, nullptr, &bindings) ? bindings->size() : 0;
+}
+
+int mhgu_reshade_fx_get_pass_storage_binding(const MhguReshadeFx *effect,
+                                              size_t technique_index, size_t pass_index,
+                                              size_t binding_index, MhguReshadeFxBindingInfo *out) {
+    const std::vector<reshadefx::storage_binding> *bindings = nullptr;
+    if (!out || !get_pass_bindings(effect, technique_index, pass_index, 2, nullptr, nullptr, &bindings) ||
+        binding_index >= bindings->size()) return 0;
+    out->binding = (*bindings)[binding_index].entry_point_binding;
+    out->index = static_cast<uint32_t>((*bindings)[binding_index].index);
+    return 1;
+}
+
+int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
+                                         void *output, size_t output_capacity,
+                                         size_t *required_capacity) {
+    if (required_capacity) *required_capacity = 0;
+    if (!effect || !effect->backend) return -1;
+
+    const auto &module = effect->backend->module();
+    const size_t required = module.total_uniform_size;
+    if (required_capacity) *required_capacity = required;
+    if (!output && output_capacity == 0) return 0;
+    if (!output || output_capacity < required) return -2;
+    auto *bytes = static_cast<uint8_t *>(output);
+    if (required) std::memset(bytes, 0, required);
+
+    for (const auto &uniform : module.uniforms) {
+        if (!uniform.has_initializer_value || uniform.offset >= required) continue;
+        const auto &type = uniform.type;
+        const uint32_t rows = type.rows ? type.rows : 1;
+        const uint32_t columns = type.cols ? type.cols : 1;
+        const bool matrix = columns > 1;
+        const bool array = type.is_array();
+        const uint32_t array_count = array ? type.array_length : 1;
+        const size_t element_bytes = matrix ? static_cast<size_t>(rows) * 16u
+                                            : static_cast<size_t>(rows) * 4u;
+        const size_t stride = array ? ((element_bytes + 15u) & ~size_t(15u)) : element_bytes;
+        const uint32_t components = rows * columns;
+
+        for (uint32_t a = 0; a < array_count; ++a) {
+            const reshadefx::constant *value = &uniform.initializer_value;
+            if (array) {
+                if (a >= uniform.initializer_value.array_data.size()) break;
+                value = &uniform.initializer_value.array_data[a];
+            }
+            for (uint32_t c = 0; c < components; ++c) {
+                const size_t component_offset = matrix
+                    ? static_cast<size_t>(c / rows) * 16u + static_cast<size_t>(c % rows) * 4u
+                    : static_cast<size_t>(c) * 4u;
+                const size_t dst = static_cast<size_t>(uniform.offset) + static_cast<size_t>(a) * stride + component_offset;
+                if (dst > required || required - dst < 4u) return -1;
+                switch (type.base) {
+                case reshadefx::type::t_bool:
+                case reshadefx::type::t_int:
+                    std::memcpy(bytes + dst, &value->as_int[c], 4);
+                    break;
+                case reshadefx::type::t_uint:
+                    std::memcpy(bytes + dst, &value->as_uint[c], 4);
+                    break;
+                case reshadefx::type::t_float:
+                case reshadefx::type::t_min16float:
+                    std::memcpy(bytes + dst, &value->as_float[c], 4);
+                    break;
+                default:
+                    // Unsupported scalar types remain zero-initialized.
+                    break;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 } // extern "C"
