@@ -9,6 +9,7 @@
 #endif
 
 #include "gamelib.h"
+#include "diag.h"
 #include "hle.h"
 #include "interp.h"
 #include "kernel.h"
@@ -131,7 +132,7 @@ static int dispatch_v2(void) {
 static int dispatch_stats(void) {
     static int v = -1;
     if (v < 0) v = env_on("MHGU_PERF_DISPATCH_STATS");
-    return v;
+    return v || diag_detailed_log_enabled();
 }
 
 // (MHGU_PERF_DISPATCH) A table's first function at or after each 4 KB page of its range: a lookup searches its page's
@@ -161,6 +162,8 @@ void dispatch_init(void) {
         page_index_build(0), page_index_build(1);
         LOG("[dispatch] perf: two ways, HLE functions cached, lookups by page%s\n", dispatch_stats() ? " (stats on)" : "");
     }
+    diag_log_detail("[dispatch] address lookup path: %s; per-thread cache-miss profiling follows Detailed Log\n",
+                    dispatch_v2() ? "two-way cache, cached HLE and page-indexed lookup" : "legacy single-way lookup");
 }
 
 // dispatch_lookup by page_first (MHGU_PERF_DISPATCH): the same function, fewer steps
@@ -539,12 +542,17 @@ static void dstats_count(Cpu *c, int what) {
     if (what == 1) st->way1++;
     else if (what == 2) st->hle++;
     else if (what == 3) st->lookups++;
-    if (st->slow & 1023) return;
+    bool detail = diag_detailed_log_enabled();
+    if ((st->slow & 1023) && !detail) return;
     uint64_t now = plat_now_ns();
     if (!st->t0) st->t0 = now;
     if (now - st->t0 < 10000000000ull) return;
-    LOG("[dispatch] t%x: %u misses in %.1f s (%u in the second way, %u HLE, %u looked up)\n", kernel_current_thread_handle(),
-        st->slow, (now - st->t0) / 1e9, st->way1, st->hle, st->lookups);
+    if (detail)
+        diag_log_detail("[dispatch] thread %x: %u slow-path misses in %.1f s (%u second-way hits, %u HLE lookups, %u table lookups)\n",
+                        kernel_current_thread_handle(), st->slow, (now - st->t0) / 1e9, st->way1, st->hle, st->lookups);
+    else
+        LOG("[dispatch] t%x: %u misses in %.1f s (%u in the second way, %u HLE, %u looked up)\n", kernel_current_thread_handle(),
+            st->slow, (now - st->t0) / 1e9, st->way1, st->hle, st->lookups);
     st->t0 = now;
     st->slow = st->way1 = st->hle = st->lookups = 0;
 }
