@@ -90,14 +90,18 @@ void vk_bcn_gpu_poll(void) {
         if (!(ns >= 0.0) || ns > (double)UINT64_MAX) continue;
         uint64_t elapsed = (uint64_t)(ns + 0.5);
         diag_bc_gpu_time_record(elapsed);
-        diag_log_detail("[tex] BC GPU compute: %s %ux%u %.3f ms (submission %llu)\n",
-                        bc_kind_name(q->kind), q->width, q->height, elapsed / 1e6, (unsigned long long)q->seq);
+        static uint32_t detail_lines;
+        if (detail_lines < 64)
+            diag_log_detail("[tex] BC GPU compute: %s %ux%u %.3f ms (submission %llu)\\n",
+                            bc_kind_name(q->kind), q->width, q->height, elapsed / 1e6, (unsigned long long)q->seq);
+        else if (detail_lines == 64)
+            diag_log_detail("[tex] further per-level BC GPU timestamp lines suppressed; interval totals continue\\n");
+        detail_lines++;
     }
 }
 
 static int bc_gpu_query_reserve(int kind, uint32_t width, uint32_t height) {
     if (!diag_detailed_log_enabled() || !bc_gpu_query_init()) return -1;
-    vk_bcn_gpu_poll();
     for (uint32_t n = 0; n < BC_GPU_QUERY_SLOTS; n++) {
         uint32_t i = (bc_query_cursor + n) % BC_GPU_QUERY_SLOTS;
         BcGpuQuerySlot *q = &bc_query_slots[i];
