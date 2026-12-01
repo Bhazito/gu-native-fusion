@@ -1,10 +1,10 @@
 # User GLSL shaders
 
-Custom shaders are Vulkan GLSL 450 single-pass fragment shaders. The in-game **Settings → Shader** page lists installed `.glsl` files, selects one, disables custom processing, exposes its annotated parameters and removes files. Android uses the system document picker to import a `.glsl` file; there is no separate orange shader import/management screen.
+The in-game **Settings → Shader** page has a **Shader format** selector for **GLSL** and **ReShade FX**. The GLSL list manages runnable Vulkan GLSL 450 single-pass fragment shaders; the ReShade FX list manages imported `.fx` effects. Android and desktop file pickers accept both extensions. ReShade FX files can be selected and their choice is remembered, but they are not rendered yet because the Vulkan technique/pass executor is still being integrated.
 
 ## Switching and importing without restarting
 
-On Android, choose **Add shader file** in the in-game Shader page. Android's document picker copies the chosen `.glsl` file into the app's private `shaders/` folder. Return to the game and select its filename in **Settings → Shader**. Use the remove control beside a file to delete it. On Windows, use **Add shader file** to open the platform file picker.
+Choose **GLSL** or **ReShade FX** in **Settings → Shader → Shader format**. **Add shader file** opens the platform file picker and copies a `.glsl` or `.fx` file into `shaders/`. Imported ReShade FX files switch the list to ReShade FX and are marked **SELECTED**; this is a stored choice only and does not apply the effect to the game image yet. GLSL files retain the existing **ACTIVE** and hot-reload behaviour. Use the remove control beside a file to delete it.
 
 Selecting, disabling, removing, or replacing the active shader is detected by the renderer and applied on the next presented frame. It does not require restarting the game. On Android, tap a shader row to select it; press and hold the row to open a separate removal confirmation. On Windows, use the row's remove control. The **Edit shader parameters** row opens a dedicated page for the active shader's annotated values. Shaders are stored in `shaders/`; `shaders/active.txt` records the selected basename. The renderer compiles changed source on the render thread and retires the previous presentation pipeline after submitted GPU work is idle.
 
