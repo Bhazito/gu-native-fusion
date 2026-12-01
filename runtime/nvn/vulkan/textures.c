@@ -548,7 +548,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
                             : g_config.low_end >= LOW_END_TOASTER && levels >= 5 ? 2  // (Toaster, Brick: the 256s too)
                                                                                  : 1;
             static int nlog;
-            if (nlog++ < 4) LOG("[vk] BC format %d not supported by the GPU: decoded on the CPU\n", mf.vf);
+            if (nlog++ < 4) LOG("[vk] native BC format %d not supported: compute decode is attempted when eligible; otherwise CPU fallback\n", mf.vf);
             if (nlog <= 20)
                 diag_log_detail("[tex] BC CPU fallback: NVN format %#x, %ux%u, %u levels, mip skip %u\n",
                                 t->format, tw, th, levels, b->mip_skip);
@@ -837,6 +837,7 @@ typedef struct {
     const uint8_t *src;  // guest memory: rows of blocks, block-linear (stride 0) or linear (stride bytes apart)
     uint8_t *dst;        // staging memory (NULL: hashed only)
     uint64_t len;        // the guest bytes hashed
+    uint64_t output_bytes; // decoded texels represented by this band (for DetailedLog)
     uint32_t band, wb, hb, d, bpb, bh, bd, stride, w, h;  // (w, h: a decoded level's texels)
     uint8_t conv, bcn, tb, abw, abh, srgb;
 } UpJob;
@@ -884,10 +885,14 @@ static void run_job(const UpJob *j) {
     if (lin != j->dst) free(lin);
     if (detail) {
         uint64_t elapsed = plat_now_ns() - detail_t0;
+        if (j->conv == CV_BCN) {
+            uint64_t source_bytes = (uint64_t)j->wb * j->hb * j->bpb;
+            diag_bc_decode_record(false, source_bytes, j->output_bytes, elapsed);
+        }
         if (elapsed >= 2000000ull)
-            diag_log_detail("[tex] CPU %s decode %ux%u: %.2f ms, %llu source bytes\n",
+            diag_log_detail("[tex] CPU %s decode %ux%u: %.2f ms, %llu source bytes, %llu output bytes\n",
                             j->conv == CV_BCN ? "BCn" : "ASTC", j->w, j->h, elapsed / 1e6,
-                            (unsigned long long)j->len);
+                            (unsigned long long)j->len, (unsigned long long)j->output_bytes);
     }
 }
 
@@ -1064,6 +1069,22 @@ static uint64_t upload_extent(const NvnTexture *t) {
     return (hb ? hb - 1 : 0) * t->stride + row;
 }
 
+static const char *bcn_kind_name(int kind) {
+    switch (kind) {
+    case BCN_BC1: return "BC1";
+    case BCN_BC2: return "BC2";
+    case BCN_BC3: return "BC3";
+    case BCN_BC4U: return "BC4";
+    case BCN_BC4S: return "BC4_SNORM";
+    case BCN_BC5U: return "BC5";
+    case BCN_BC5S: return "BC5_SNORM";
+    case BCN_BC7: return "BC7";
+    case BCN_BC6HS: return "BC6H_SFLOAT";
+    case BCN_BC6HU: return "BC6H_UFLOAT";
+    default: return "BCn";
+    }
+}
+
 // t's upload, band by band, always in the same order. P_COUNT: how many bands. P_HASH: its hash, here. P_UPLOAD:
 // staging memory, the copies recorded, and the bands run here or queued (async), hashed as well when rec.
 enum { P_COUNT, P_HASH, P_UPLOAD };
@@ -1095,7 +1116,8 @@ static uint64_t plan(NvnTexture *t, TexBackend *b, const uint8_t *mem, int mode,
             uint64_t out_row = 0;
             VkBufferImageCopy rg = {0};
             bool gpu_bcn = false;
-            if (b->bcn || b->astc_bw) {  // blocks -> rows of blocks -> texels (bcn.c, bcn_gpu.c, astc.c)
+            const char *gpu_fallback_reason = b->bcn ? (!cb ? "no upload command buffer" : NULL) : NULL;
+            if (b->bcn || b->astc_bw) {  // blocks -> rows of blocks -> texels (bcn.c / bcn_gpu.c / astc.c)
                 j.conv = b->bcn ? CV_BCN : CV_ASTC;
                 j.bpb = b->bcn ? bcn_block_bytes(b->bcn) : 16, j.d = 1;
                 j.bcn = b->bcn, j.tb = b->bcn_tb, j.abw = b->astc_bw, j.abh = b->astc_bh, j.srgb = b->astc_srgb;
@@ -1105,7 +1127,7 @@ static uint64_t plan(NvnTexture *t, TexBackend *b, const uint8_t *mem, int mode,
                         VkSpan decoded = {0};
                         gpu_bcn = vk_bcn_gpu_decode(cb, b->bcn, src, l.w, l.h, l.wb, l.hb, b->bcn_tb,
                                                     linear, stride, l.block_height_log2, l.block_depth_log2,
-                                                    &decoded, &row_length);
+                                                    &decoded, &row_length, &gpu_fallback_reason);
                         if (gpu_bcn) {
                             s = decoded;
                             out_row = (uint64_t)row_length * b->bcn_tb;
@@ -1116,6 +1138,8 @@ static uint64_t plan(NvnTexture *t, TexBackend *b, const uint8_t *mem, int mode,
                                                 l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}
                             };
                         }
+                    } else if (b->bcn) {
+                        gpu_fallback_reason = "3D texture mip level has depth > 1";
                     }
                     if (!gpu_bcn) {
                         s = vk_transient((uint64_t)l.w * l.h * (b->bcn ? b->bcn_tb : 4), 64);
@@ -1123,6 +1147,17 @@ static uint64_t plan(NvnTexture *t, TexBackend *b, const uint8_t *mem, int mode,
                                                  .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, b->bcn ? lv - b->mip_skip : lv, layer, 1},
                                                  .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv),
                                                                  l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
+                    }
+                    if (b->bcn && diag_detailed_log_enabled()) {
+                        static _Atomic uint32_t fallback_lines;
+                        uint32_t n = atomic_fetch_add_explicit(&fallback_lines, 1, memory_order_relaxed);
+                        if (n < 256)
+                            diag_log_detail("[tex] BC CPU fallback selected: %s %ux%u, layer %u, mip %u, %llu compressed bytes; reason: %s\n",
+                                            bcn_kind_name(b->bcn), l.w, l.h, layer, lv,
+                                            (unsigned long long)((uint64_t)l.wb * l.hb * bcn_block_bytes(b->bcn)),
+                                            gpu_fallback_reason ? gpu_fallback_reason : "compute path not used");
+                        else if (n == 256)
+                            diag_log_detail("[tex] further per-level BC CPU fallback lines suppressed\n");
                     }
                 }
             } else {
@@ -1146,6 +1181,13 @@ static uint64_t plan(NvnTexture *t, TexBackend *b, const uint8_t *mem, int mode,
                 if (mode == P_COUNT) continue;
                 uint32_t rows = l.hb - y0 < step ? l.hb - y0 : step;
                 j.hb = rows;
+                if (b->bcn) {
+                    uint64_t texel_y = (uint64_t)y0 * fi->bh;
+                    uint64_t texel_rows = (uint64_t)rows * fi->bh;
+                    if (texel_y >= l.h) texel_rows = 0;
+                    else if (texel_rows > l.h - texel_y) texel_rows = l.h - texel_y;
+                    j.output_bytes = (uint64_t)l.w * texel_rows * b->bcn_tb;
+                }
                 if (linear) j.src = src + (uint64_t)y0 * stride, j.len = (uint64_t)(rows - 1) * stride + (uint64_t)l.wb * j.bpb;
                 else j.src = src + (uint64_t)(y0 / gr) * brow, j.len = step == l.hb ? level_bytes : (rows + gr - 1) / gr * brow;
                 if (mode == P_HASH) { acc = band_mix(acc, hash_full(j.src, j.len)); continue; }
