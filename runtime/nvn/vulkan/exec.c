@@ -8103,7 +8103,8 @@ static uint64_t user_shader_hash(uint64_t h, const void *data, size_t size) {
     return h;
 }
 
-// Android stores shaders under MHGU_HOME/shaders; desktop uses shaders/ beside the app. active.txt stores a basename.
+// Android stores shaders under MHGU_HOME/shaders; desktop uses shaders/ beside the app.
+// active.txt remembers the last GLSL basename; active_system.txt controls which renderer may execute.
 static bool user_glsl_suffix(const char *name) {
     size_t n = strlen(name);
     if (n < 5 || name[n - 5] != '.') return false;
@@ -8113,9 +8114,17 @@ static bool user_glsl_suffix(const char *name) {
 }
 static VkShaderModule user_shader_module(void) {
     const char *home = getenv("MHGU_HOME");
-    char marker[1400] = {0}, source_path[1600] = {0}, name[256] = {0};
-    if (home && *home) snprintf(marker, sizeof marker, "%s/shaders/active.txt", home);
-    else snprintf(marker, sizeof marker, "shaders/active.txt");
+    char marker[1400] = {0}, system_marker[1400] = {0}, format_marker[1400] = {0};
+    char source_path[1600] = {0}, name[256] = {0}, system[32] = {0};
+    if (home && *home) {
+        snprintf(marker, sizeof marker, "%s/shaders/active.txt", home);
+        snprintf(system_marker, sizeof system_marker, "%s/shaders/active_system.txt", home);
+        snprintf(format_marker, sizeof format_marker, "%s/shaders/format.txt", home);
+    } else {
+        snprintf(marker, sizeof marker, "shaders/active.txt");
+        snprintf(system_marker, sizeof system_marker, "shaders/active_system.txt");
+        snprintf(format_marker, sizeof format_marker, "shaders/format.txt");
+    }
 
     FILE *f = fopen(marker, "rb");
     size_t n = f ? fread(name, 1, sizeof name - 1, f) : 0;
@@ -8123,13 +8132,39 @@ static VkShaderModule user_shader_module(void) {
     name[n] = 0;
     while (n && (name[n - 1] == '\n' || name[n - 1] == '\r' || name[n - 1] == ' ' || name[n - 1] == '\t'))
         name[--n] = 0;
+    const size_t selected_name_size = n;
+
+    FILE *sf = fopen(system_marker, "rb");
+    size_t system_size = sf ? fread(system, 1, sizeof system - 1, sf) : 0;
+    if (sf) fclose(sf);
+    system[system_size] = 0;
+    while (system_size && (system[system_size - 1] == '\n' || system[system_size - 1] == '\r' ||
+                           system[system_size - 1] == ' ' || system[system_size - 1] == '\t'))
+        system[--system_size] = 0;
+
+    bool engine_is_glsl = false;
+    if (!system_size) {
+        // Backward compatibility for installs created before active_system.txt existed.
+        char old_format[32] = {0};
+        FILE *ff = fopen(format_marker, "rb");
+        size_t format_size = ff ? fread(old_format, 1, sizeof old_format - 1, ff) : 0;
+        if (ff) fclose(ff);
+        while (format_size && (old_format[format_size - 1] == '\n' || old_format[format_size - 1] == '\r' ||
+                               old_format[format_size - 1] == ' ' || old_format[format_size - 1] == '\t'))
+            old_format[--format_size] = 0;
+        engine_is_glsl = strcmp(old_format, "reshade") != 0;
+        snprintf(system, sizeof system, "%s", engine_is_glsl ? "glsl" : "reshade");
+    } else {
+        engine_is_glsl = strcmp(system, "glsl") == 0;
+    }
 
     bool valid_name = n > 0 && user_glsl_suffix(name);
     for (size_t i = 0; valid_name && i < n; i++)
         if (name[i] == '/' || name[i] == 92 || name[i] == ':' || name[i] == 0) valid_name = false;
 
-    struct stat marker_stat = {0}, shader_stat = {0};
+    struct stat marker_stat = {0}, system_stat = {0}, shader_stat = {0};
     bool marker_ok = stat(marker, &marker_stat) == 0;
+    bool system_ok = stat(system_marker, &system_stat) == 0;
     bool shader_ok = false;
     if (valid_name) {
         if (home && *home) snprintf(source_path, sizeof source_path, "%s/shaders/%s", home, name);
@@ -8139,16 +8174,20 @@ static VkShaderModule user_shader_module(void) {
     }
 
     // Size/time/inode detect source edits and Android's temp-file/rename import path.
-    uint64_t meta[7] = {
+    uint64_t meta[10] = {
         (uint64_t)(shader_ok ? shader_stat.st_size : 0),
         (uint64_t)(shader_ok ? shader_stat.st_mtime : 0),
         (uint64_t)(shader_ok ? shader_stat.st_ctime : 0),
         (uint64_t)(shader_ok ? shader_stat.st_ino : 0),
         (uint64_t)(marker_ok ? marker_stat.st_mtime : 0),
         (uint64_t)(marker_ok ? marker_stat.st_size : 0),
-        (uint64_t)(marker_ok ? marker_stat.st_ino : 0)
+        (uint64_t)(marker_ok ? marker_stat.st_ino : 0),
+        (uint64_t)(system_ok ? system_stat.st_mtime : 0),
+        (uint64_t)(system_ok ? system_stat.st_size : 0),
+        (uint64_t)(system_ok ? system_stat.st_ino : 0)
     };
-    uint64_t key = user_shader_hash(14695981039346656037ull, name, n);
+    uint64_t key = user_shader_hash(14695981039346656037ull, name, selected_name_size);
+    key = user_shader_hash(key, system, strlen(system));
     key = user_shader_hash(key, meta, sizeof meta);
     if (user_shader_key_valid && key == user_shader_file_key) return user_shader;
 
@@ -8169,11 +8208,18 @@ static VkShaderModule user_shader_module(void) {
     user_shader_file_key = key;
     user_shader_key_valid = true;
 
+    if (!engine_is_glsl) {
+        user_shader_uses_depth = false;
+        user_shader_params_clear();
+        vk_user_shader_hud_capture_enable(false);
+        LOG("[shader] GLSL bypassed; active renderer is %s (stored GLSL selection retained)\n", system);
+        return VK_NULL_HANDLE;
+    }
     if (!n) {
         user_shader_uses_depth = false;
         user_shader_params_clear();
         vk_user_shader_hud_capture_enable(false);
-        LOG("[shader] custom GLSL disabled; built-in presentation restored\n");
+        LOG("[shader] no GLSL selection; built-in presentation restored\n");
         return VK_NULL_HANDLE;
     }
     if (!valid_name) {
