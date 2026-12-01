@@ -95,7 +95,7 @@ void vk_bcn_gpu_poll(void) {
             diag_log_detail("[tex] BC GPU compute: %s %ux%u %.3f ms (submission %llu)\n",
                             bc_kind_name(q->kind), q->width, q->height, elapsed / 1e6, (unsigned long long)q->seq);
         else if (detail_lines == 64)
-            diag_log_detail("[tex] further per-level BC GPU timestamp lines suppressed; interval totals continue\\n");
+            diag_log_detail("[tex] further per-level BC GPU timestamp lines suppressed; interval totals continue\n");
         detail_lines++;
     }
 }
