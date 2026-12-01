@@ -42,6 +42,8 @@ extern "C" {
 MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                                             uint32_t buffer_width,
                                             uint32_t buffer_height,
+                                            const char *const *include_paths,
+                                            size_t include_path_count,
                                             char *error_buffer,
                                             size_t error_capacity) {
     if (error_buffer && error_capacity) error_buffer[0] = '\0';
@@ -60,6 +62,10 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
         effect->source_path = std::filesystem::u8path(path);
         reshadefx::preprocessor preprocessor;
         preprocessor.add_include_path(effect->source_path.parent_path());
+        for (size_t i = 0; include_paths && i < include_path_count; ++i) {
+            if (include_paths[i] && include_paths[i][0])
+                preprocessor.add_include_path(std::filesystem::u8path(include_paths[i]));
+        }
 
         // Match the standard ReShade FX preprocessor environment. Width/height
         // are the current presentation dimensions supplied by the host.
