@@ -1063,7 +1063,7 @@ Android killing the game shows in `adb logcat` as `lowmemorykiller: Kill 'com.mh
   memory a queued band has yet to read waits for the bands first (`vk_upload_jobs_guard`, `tex-guard` in the hitch log): a draw
   before the write sees the old contents, as on the console's GPU. What each texture's queued bands read is kept until they are
   done (`up_range`); a write over none of it waits for nothing.
-  Under 256 KB, and formats decoded on the CPU (BCn on a Mali, ASTC), stay on the render thread. `tegra.c` copies a GOB whole (into
+  Under 256 KB, and formats decoded on the CPU (a BCn fallback, ASTC), stay on the render thread. `tegra.c` copies a GOB whole (into
   staging memory 5 to 9 times the old speed). On a desktop the staging ring's next 32 MB chunk is made ahead on its own thread: made on
   the spot it cost 34 ms inside a frame. `MHGU_TEX_ASYNC=0`, `MHGU_VK_SPARE_CHUNK=0`: off. A texture that changes on 120 frames in a
   row is named once in the log (`[tex] changed and uploaded ...`).
