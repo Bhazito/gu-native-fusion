@@ -137,7 +137,7 @@ void diag_log_settings(void) {
     }
     lines_end(&l, "none, every setting as it comes");
     LOG("[settings] %d of %d settings not the defaults\n", n, g_nsettings);
-    LOG("[diag] DetailedLog: %s (enables frame hitch, Vulkan interval and plugin profiling)\n",
+    LOG("[diag] DetailedLog: %s (event-based diagnostics and sampled subsystem summaries)\n",
         diag_detailed_log_enabled() ? "enabled" : "disabled");
     // the variables that change the runtime's ways (MHGU_*: a test build's env.txt, a desktop's environment): where a
     // switch's value came from when it is not the default or the GPU family's rule the [perf] lines name
