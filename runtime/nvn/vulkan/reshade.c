@@ -540,11 +540,8 @@ static VkFormat view_format(VkFormat format, bool srgb, bool *ok) {
     return format;
 }
 
-static bool format_supports_target(VkFormat format, uint32_t levels) {
-    VkImageUsageFlags required = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                 VK_IMAGE_USAGE_SAMPLED_BIT |
-                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+static bool format_supports_target(VkFormat format, uint32_t levels,
+                                   VkImageUsageFlags required) {
     if (vk_usage_supported(format, required) != required) return false;
     if (levels > 1) {
         VkFormatFeatureFlags features = vk_format_features(format);
@@ -602,7 +599,8 @@ static void reshade_release(bool wait_for_gpu) {
 
 static bool create_target(TexBackend *backend, VmaAllocation *memory,
                           uint32_t width, uint32_t height, uint32_t levels,
-                          VkFormat format, uint64_t *estimated_bytes,
+                          VkFormat format, bool render_target, bool storage_access,
+                          uint64_t *estimated_bytes,
                           char *reason, size_t reason_capacity) {
     if (!backend || !memory || !width || !height || !levels ||
         width > g_vk.props.limits.maxImageDimension2D ||
@@ -610,8 +608,16 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
         snprintf(reason, reason_capacity, "invalid or oversized ReShade render target dimensions");
         return false;
     }
-    if (!format_supports_target(format, levels)) {
-        snprintf(reason, reason_capacity, "Vulkan format %d lacks required render-target/sampling features", format);
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (render_target) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (storage_access) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    if (!format_supports_target(format, levels, usage)) {
+        snprintf(reason, reason_capacity,
+                 "Vulkan format %d lacks the required %s%s texture features",
+                 format, render_target ? "render-target/" : "",
+                 storage_access ? "storage/sampling" : "sampling");
         return false;
     }
     uint32_t bpp = format_bytes(format);
@@ -629,10 +635,6 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
         return false;
     }
 
-    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                              VK_IMAGE_USAGE_SAMPLED_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
@@ -1391,7 +1393,7 @@ static bool load_external_texture(ReshadeTexture *texture,
         return false;
 
     if (!create_target(&texture->backend, &texture->memory, width, height, 1,
-                       VK_FORMAT_R8G8B8A8_UNORM, estimated_bytes,
+                       VK_FORMAT_R8G8B8A8_UNORM, false, false, estimated_bytes,
                        reason, reason_capacity)) {
         free(pixels);
         return false;
@@ -1498,9 +1500,9 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             continue;
         }
 
-        if (texture->info.render_target) {
-            if (texture->info.storage_access || texture->info.type != 2) {
-                snprintf(reason, reason_capacity, "render target '%s' is not a supported 2D color texture",
+        if (texture->info.render_target || texture->info.storage_access) {
+            if (texture->info.type != 2) {
+                snprintf(reason, reason_capacity, "texture '%s' storage/render-target declaration is not a supported 2D texture",
                          texture->info.name);
                 return false;
             }
@@ -1525,11 +1527,14 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
                 return false;
             }
             if (!create_target(&texture->backend, &texture->memory, width, height, levels,
-                               format, &estimated, reason, reason_capacity))
+                               format, texture->info.render_target != 0,
+                               texture->info.storage_access != 0,
+                               &estimated, reason, reason_capacity))
                 return false;
             texture->allocated = true;
-            diag_log_detail("[shader][reshade][detail] render target %s size=%ux%u vk_format=%d levels=%u allocation_total=%llu bytes\n",
+            diag_log_detail("[shader][reshade][detail] effect target %s size=%ux%u vk_format=%d levels=%u render_target=%u storage_access=%u allocation_total=%llu bytes\n",
                             texture->info.unique_name, width, height, format, levels,
+                            texture->info.render_target, texture->info.storage_access,
                             (unsigned long long)estimated);
             continue;
         }
@@ -1568,7 +1573,7 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             ReshadeBackbuffer *backbuffer = &g_reshade.backbuffers[i];
             if (!create_target(&backbuffer->backend, &backbuffer->memory,
                                input->width, input->height, 1, backbuffer_format,
-                               &estimated, reason, reason_capacity))
+                               true, false, &estimated, reason, reason_capacity))
                 return false;
             backbuffer->allocated = true;
         }
@@ -1620,10 +1625,9 @@ static bool resolve_sampler_texture(const char *texture_name,
         *is_backbuffer = true;
         return true;
     }
-    if ((!texture->info.render_target && !texture->external) ||
-        !texture->allocated || !texture->backend.image ||
-        texture->info.storage_access || texture->info.type != 2) {
-        snprintf(reason, reason_capacity, "sampler '%s' references an external or unsupported texture",
+    if ((!texture->info.render_target && !texture->external && !texture->info.storage_access) ||
+        !texture->allocated || !texture->backend.image || texture->info.type != 2) {
+        snprintf(reason, reason_capacity, "sampler '%s' references an unallocated or unsupported texture",
                  texture_name);
         return false;
     }
