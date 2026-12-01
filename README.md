@@ -1,91 +1,140 @@
-# MHGU Recompiled — Android and Windows PC
+# MHGU Recompiled — Android
 
-A native Android and Windows PC port of **Monster Hunter Generations Ultimate (MHGU)**. The game is recompiled to run directly on the device; this is not an emulator.
+A native Android application for **Monster Hunter Generations Ultimate (MHGU)**. The game runs through a recompiled native runtime with Vulkan rendering and configurable touch/controller input. It is not a console emulator.
 
-This repository is a fork of [khorne-hub/gu-native](https://github.com/khorne-hub/gu-native) by KHORNE, which is itself based on [MHGURecomp](https://github.com/MHGU-Recomp/MHGURecomp). This fork adds Android app/runtime integrations and must be used with your own legally obtained game files.
+This is an Android-focused fork of [khorne-hub/gu-native](https://github.com/khorne-hub/gu-native), based on the MHGU Recomp project. It adds Android application integration, touch controls, graphics options, custom shaders, mod and cheat management, multiplayer integrations and diagnostic tools.
 
-> **Game version:** the runtime targets MHGU **version 1.4.0**. Cheat files must match build ID `FB08F1D20FD1204F`.
+> **Required game version:** MHGU **1.4.0**. Cheat files must match build ID `FB08F1D20FD1204F`.
 >
-> **No game assets are included.** This repository does not provide the game, ROMs, keys, or copyrighted game files.
+> **Bring your own game files.** No ROM, game executable, game assets, encryption keys or copyrighted game content is included.
 
-## Current app menu
+## Contents
 
-The settings interface is organized into seven main sections:
+- [Device requirements](#device-requirements)
+- [First launch and game files](#first-launch-and-game-files)
+- [Current application menu](#current-application-menu)
+- [Touch controls and controllers](#touch-controls-and-controllers)
+- [Graphics, audio and performance](#graphics-audio-and-performance)
+- [Custom GLSL shaders](#custom-glsl-shaders)
+- [Mods, cheats and extra content](#mods-cheats-and-extra-content)
+- [Forge 2.0.0 plugin support](#forge-200-plugin-support)
+- [Multiplayer and lag compensation](#multiplayer-and-lag-compensation)
+- [Saves, verification and the on-device builder](#saves-verification-and-the-on-device-builder)
+- [Detailed Log and diagnostics](#detailed-log-and-diagnostics)
+- [Build and download](#build-and-download)
+- [Known limitations](#known-limitations)
+- [Legal](#legal)
 
-| Section | What it contains |
+## Device requirements
+
+The Android package is built for **arm64-v8a**.
+
+- Android 9 or newer.
+- A 64-bit ARM processor.
+- A GPU driver that exposes the Vulkan features required by the renderer. The runtime checks Vulkan support during startup; Vulkan 1.2-capable drivers are required.
+- Sufficient free storage for the app, game files, shader/pipeline caches, mods and saves.
+- Touchscreen input. A Bluetooth or USB game controller is optional.
+
+Actual graphics features depend on the GPU, Vulkan driver, memory capacity and Android version. An option appearing in the menu does not guarantee that every device supports it. When an optional feature or texture format is unavailable, the runtime may use a compatibility path or disable that feature.
+
+## First launch and game files
+
+1. Install the Android APK.
+2. Open the app and choose the folder containing your own MHGU game files.
+3. Grant the Android file-access permission requested by the app so it can read the selected game folder.
+4. Use **Verify game files** from the System page to check the selected installation.
+5. Start the game after verification reports that the required files are present.
+
+The runtime targets MHGU **1.4.0**. The expected game data includes the corresponding RomFS update and shader package:
+
+```text
+nativeNX/system/app_shader/AppShaderPackage.mfx
+```
+
+Verification checks the selected files and reports missing, truncated, modified or version-mismatched data. It does not download copyrighted files or repair an installation by replacing game content. Obtain updates and game data through sources you are legally entitled to use.
+
+Keep the game folder and save folder backed up before installing mods or changing files.
+
+## Current application menu
+
+The in-game settings interface has seven main pages:
+
+| Page | Main contents |
 | --- | --- |
-| **Controls** | Touch layout, controller mapping, combined buttons, keyboard and mouse settings, control profiles |
-| **Graphics & Audio** | Resolution, render scale, upscaling, anti-aliasing, performance options, HUD settings, sound |
-| **Shader** | Installed GLSL shader selection and management, live parameters, depth input and shader import |
-| **Multiplayer** | Internet hubs, local network, emulator crossplay, chat and friends |
-| **Mods & Cheats** | Mod load order, conflicts, cheats, DLC/event content, Forge and texture-pack information |
-| **System** | App behaviour, app version and updates, game folder, save tools, game-file verification and game-code builder |
-| **Credits & Licenses** | Project credits and third-party licenses |
+| **Controls** | Touch layouts, button mapping, combined buttons, controller mapping and saved control profiles |
+| **Graphics & Audio** | Resolution, render scale, upscaling, anti-aliasing, frame rate, HUD and sound |
+| **Shader** | Installed GLSL shaders, live parameters, shader import and removal |
+| **Multiplayer** | Local network, internet hubs, crossplay settings, chat, friends and lag compensation |
+| **Mods & Cheats** | Mod load order, conflicts, cheats, additional content and Forge plugin information |
+| **System** | App information, game folder, verification, save tools, log sharing and the on-device builder |
+| **Credits & Licenses** | Project credits and third-party license notices |
 
-Some settings and implementation code remain in the runtime but are not separate top-level pages in the current menu. This guide describes the current menu and active integrations, not every internal configuration field.
+Some runtime configuration fields are internal or are not separate top-level menu entries. This table describes the current in-game navigation.
 
-## Controls and touch interface
+## Touch controls and controllers
 
-### Android touch controls
+### Touchscreen controls
 
-- On-screen movement stick, camera drag, attack, evade, guard, sheathe and menu controls.
-- Context-aware layouts for melee, bow and bowgun gameplay, including aiming, firing, ammo and item-bar controls.
-- A menu navigation pad for operating the game's menus by touch.
-- Lock-on control and target switching, where the game state allows it.
-- A touch-layout editor to move, resize, hide and customize controls and HUD elements.
-- Ten saved control-profile slots for complete touch-control and HUD layouts, including the app's layout and an emulator-style layout.
-- Floating-stick behaviour, touch opacity, camera speed and smoothing, optional vibration, and a configurable lock-on control.
-- Gyroscope aiming for bows and bowguns when a phone or connected controller provides a gyro.
-- Camera shake strength, long-press hiding and slide-between-buttons behaviour.
-- Custom button pictures: add PNG, JPG or WebP images and assign them to touch controls in the layout editor.
+The touch interface provides configurable controls for hunting and menu navigation:
 
-### Controllers, keyboard and mouse
+- Movement stick, camera drag, attacks, evade, guard, sheathe and menu controls.
+- Weapon-aware ranged controls for aiming, firing, ammunition and special attacks.
+- A separate menu pad for navigating game menus.
+- Optional lock-on and target switching.
+- Configurable touch opacity, button size, position, camera speed and camera smoothing.
+- Floating-stick behaviour, vibration, long-press hiding and slide-between-buttons behaviour.
+- A touch-layout editor for moving, resizing, showing, hiding and customizing buttons and HUD elements.
+- Saved control profiles for alternative layouts.
+- Custom button pictures: import PNG, JPG or WebP images and assign them to touch controls.
 
-- Gamepad support with configurable face-button presentation, editable mappings and a guided controller-mapping page.
-- Keyboard and mouse support on Windows PC, with editable keybinds.
-- Controller and keyboard bindings for custom combined inputs.
+The layout editor can also reposition supported HUD elements. Layouts are saved in the app configuration and can be backed up with the app's data.
 
 ### 15 Combined Buttons
 
-The app provides **15 configurable combined-button slots**. Each slot can trigger a combination of the game's inputs and can be assigned to a touch button, controller input or supported PC keybind. The button combinations are configurable; this is not a change to the game's native item or stack limits.
+The app provides **15 configurable combined-button slots**. Each slot can trigger multiple game inputs together while held. Combined buttons can be assigned to supported touch controls or controller inputs. Their button combinations are configurable from the Controls settings.
 
-## Added in this integration
+### Controller support
 
-### Map Button
+A connected game controller can be configured through the controller-mapping page. The app supports configurable face-button presentation, editable mappings and combined-button bindings. Hardware input is handled separately from the touchscreen layout, so touch controls can be hidden while a controller is being used.
 
-A touch button can show or hide the in-game minimap during a hunt. Its visibility is configurable, and its position can be adjusted in the touch-layout editor.
+## Graphics, audio and performance
 
-### HUD Size and Text Outline
+Graphics and performance options are exposed under **Graphics & Audio**. Available controls include:
 
-- **HUD Size:** global quest-HUD scaling from 100% down to 60%, in 5% steps.
-- **Text Outline:** adds a dark outline to quest dialogue and help-box text to improve readability. It does not outline every UI label or every piece of game text.
+- Display resolution, 3D render resolution, render scale, aspect ratio, field of view and HUD sizing.
+- MSAA and FXAA options where compatible with the selected rendering path.
+- FidelityFX Super Resolution 3.1 upscaling and supported frame-generation paths.
+- Upscaler quality, sharpness and supported motion/reactive controls.
+- Frame-rate limit, VSync, shader prewarming and runtime performance options.
+- Low-end presets and individual controls for effects such as shadows, grass, particles, bloom and depth of field.
+- Colour adjustments, HDR-related display handling where supported, PS1-style filtering and smooth-gradient rendering.
+- Audio volume, background mute and reverb settings.
 
-## Graphics and performance
+The renderer uses Vulkan. It probes device capabilities and logs relevant GPU features. Unsupported optional capabilities are not assumed to exist simply because the device uses a recent Android version.
 
-The available options depend on the device, GPU, driver and platform. The app includes:
+### Texture format compatibility
 
-- Screen/render resolution, render scale, aspect ratio, field of view and HUD anchoring for wider screens.
-- MSAA and FXAA anti-aliasing options.
-- FidelityFX Super Resolution (FSR 3.1 and supported FSR 4 paths); XeSS is available on supported desktop configurations.
-- Upscaler quality, sharpness and optional motion/reactive controls.
-- VSync, frame-rate limit, shader prewarming and performance statistics.
-- Low-end presets, plus individual controls for shadows, grass, particle effects and bloom/depth of field.
-- PS1-style visual filtering and smooth-gradient rendering.
-- Volume, background mute and reverb controls.
+Some game textures use BCn or ASTC compression. When the GPU does not support the required format or view, the runtime can decode supported BCn/ASTC formats on the CPU and upload a compatible image. This is a compatibility fallback, not a performance improvement: it can increase CPU time, memory use and texture-upload work.
 
-Upscaling and frame-generation paths are hardware/driver dependent. An option being present in the menu does not mean every GPU can run that mode; the renderer may report or use a fallback when a required capability is unavailable.
+The runtime also includes texture upload workers, Vulkan resource tracking and NVN texture-slot protection. These systems are intended to improve robustness and make texture-related stalls or resource problems easier to diagnose. Their effect must be measured on the target device.
+
+### Audio output timing
+
+On Android, the audio output asks SDL for a 480-frame device buffer by default (10 ms at 48 kHz). The actual device period is queried at runtime; device behaviour can differ from the requested hint. Detailed Log records the requested hint and actual output period when available.
 
 ## Custom GLSL shaders
 
-The **Shader** page is the in-game manager for custom **single-pass Vulkan GLSL fragment shaders**. It lists installed `.glsl` files, marks the active shader, lets you select a shader, switch back to **Use built-in shader**, and edit annotated parameters on a separate **Edit shader parameters** page. On Android, press and hold a shader row to open its removal confirmation; Windows retains its remove control. **Add shader file** imports a `.glsl` file. On Android it opens Android's system document picker and copies the selected file into the app's `shaders/` directory; the picker is a small bridge activity, not a separate orange shader-management screen. Android shader imports are limited to 2 MiB. On Windows, the app uses the native SDL file dialog. Shader changes are detected by the render thread and applied by hot-reloading on the next presented frame, without restarting the game.
+The **Shader** page manages custom **single-pass Vulkan GLSL fragment shaders**. It lists installed `.glsl` files, marks the active shader, allows shader selection, switches back to **Use built-in shader**, and exposes annotated live parameters. **Add shader file** opens the Android document picker and copies the selected shader into the app's `shaders/` directory. The Android source-file limit is 2 MiB. Shader changes are detected and hot-reloaded by the render thread without restarting the game.
 
-The renderer expects Vulkan GLSL 450. When a custom shader is active, `t` is the final game image including the 2D HUD. The renderer restores original HUD pixels after the shader using a mask built from the HUD quad transforms. The optional `hudMask` sampler at **set 0, binding 3** exposes that mask to shaders; 1 marks a HUD pixel and 0 marks scene. The mask uses slightly expanded quad bounds, so transparent areas inside a sprite rectangle may also be preserved. If a compatible mask cannot be captured for a frame, the renderer bypasses custom GLSL for that frame and presents the original image rather than risking a depth-blurred HUD:
+The renderer expects Vulkan GLSL 450. A custom shader receives the final game image, including the 2D HUD, through `t`. The optional scene-depth sampler is `depthTex` at set 0, binding 1. When compatible HUD-mask capture is available, `hudMask` is bound at set 0, binding 3; its red channel marks HUD pixels. The renderer uses the mask to preserve the original HUD after the custom shader. If required capture data is unavailable for a frame, the renderer uses the original presentation path rather than risking a corrupted HUD.
+
+Minimal shader example:
 
 ```glsl
 #version 450
 layout(set = 0, binding = 0) uniform sampler2D t;
 layout(set = 0, binding = 1) uniform sampler2D depthTex; // optional scene depth
-layout(set = 0, binding = 3) uniform sampler2D hudMask;  // optional: red = HUD pixel
+layout(set = 0, binding = 3) uniform sampler2D hudMask;  // optional HUD mask
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 o;
 
@@ -94,20 +143,18 @@ void main() {
 }
 ```
 
-- `t`: resolved final game image, including the HUD (binding 0).
-- `depthTex`: optional scene depth (binding 1), raw device depth 0..1, not linearized eye-space distance. Sample the value from `.r`.
-- `hudMask`: optional HUD mask (binding 3), red channel 1 for HUD and 0 for scene. Use it to reject HUD pixels from blur taps; binding 3 is reserved for this sampler.
-- `uv`: fullscreen texture coordinates shared by colour, depth and mask.
+- `t`: resolved game image, including the HUD (binding 0).
+- `depthTex`: optional raw device depth, in the 0..1 range (binding 1). It is not linearized eye-space distance.
+- `hudMask`: optional HUD mask (binding 3), red channel 1 for HUD and 0 for scene.
+- `uv`: fullscreen texture coordinates.
 - `o`: output pixel colour.
-- Fragment entry point: `main`; source file limit: 2 MB.
+- Fragment entry point: `main`; source-file limit: 2 MiB.
 
-When a matching scene depth target is available, the renderer binds it to `depthTex` and resolves supported multisampled depth before presentation. A 1×1 fallback texture is bound when depth capture or view creation is unavailable. With custom GLSL active in SDR, the log reports `[shader] depthTex: BOUND` or `FALLBACK` plus the reason, dimensions, formats, sample count, aspect and active colour attachments. Diagnostics are emitted when that reported state changes, not every frame.
-
-Raw device depth must be linearized before using it as eye-space distance. Do not assume camera near/far planes, forward/reversed-Z, or depth availability in every scene. Camera near/far uniforms and a separate depth prepass are not provided. The DoF sample uses `hudMask` to avoid blurring HUD centres or sampling HUD pixels into nearby scene blur; the renderer then composites the original HUD back. The Forge overlay is drawn afterward.
+Do not assume a particular camera near/far plane, forward/reversed-Z convention or depth availability in every scene. Camera near/far uniforms and a separate depth prepass are not provided. Depth-based effects must linearize device depth appropriately and should use `hudMask` to avoid sampling or blurring HUD pixels.
 
 ### Live shader parameters
 
-Expose up to 16 controls by adding comments to a GLSL file:
+Add comments to a GLSL file to expose up to 16 controls:
 
 ```glsl
 #version 450
@@ -116,134 +163,160 @@ Expose up to 16 controls by adding comments to a GLSL file:
 // @param quality int 2 1 4 1 Quality
 ```
 
-Format: `// @param <name> <type> <default> <minimum> <maximum> <step> <display label>`. Supported types are `float`, `int` and `bool`; names are GLSL-style identifiers. Float/integer parameters appear as adjustable number rows; boolean parameters appear as toggles. Values are clamped to their ranges, and integer values/steps are rounded to whole numbers.
+Format:
 
-The app automatically injects a uniform block at **set 0, binding 2** when the shader has valid parameter annotations. Use `PARAM_<name>` in shader code, for example `PARAM_saturation`; do not declare another resource at binding 2. Parameter changes are sent through a Vulkan uniform buffer on the next presented frame, so they do not recompile the shader or rebuild its pipeline. Values are stored per shader in a sidecar file named `<shader>.params` (for example, `saturation.glsl.params`). **Reset shader parameters** restores the defaults in the source file without changing the original GLSL. Arbitrary local variables and custom uniform blocks are not automatically exposed; only annotated `float`, `int` and `bool` values are supported.
+```text
+// @param <name> <type> <default> <minimum> <maximum> <step> <display label>
+```
 
-A compile or pipeline failure falls back to the built-in presentation shader and is logged. Custom GLSL replaces the built-in Colour/PS1 presentation filters in SDR; HDR output bypasses the custom shader.
+Supported types are `float`, `int` and `bool`. The app injects a parameter uniform block at **set 0, binding 2** and exposes each value in shader code as `PARAM_<name>`. Do not declare another resource at binding 2. Values are clamped to the declared range and applied through a uniform buffer without recompiling the shader. Per-shader values are stored in a sidecar file named `<shader>.params`. **Reset shader parameters** restores the defaults defined in the GLSL comments.
 
-**Not supported:** ReShade `.fx` / `.fxh` effects and `.ini` presets, RetroArch slang shaders, multipass chains, arbitrary uniform reflection and shader include files. ReShade requires a separate effect runtime or conversion to the supported single-pass GLSL interface.
+A compile or pipeline failure is logged and falls back to the built-in presentation shader. Custom GLSL replaces the built-in presentation filters in SDR. HDR output uses the native presentation path.
 
-See [the GLSL shader guide](docs/USER_GLSL_SHADERS.md), [the sample saturation shader](examples/glsl/saturation.glsl), and [the parameterized MHGU World-style DoF shader](examples/glsl/mhgu_world_style_v5_3_dof_controls.glsl). The DoF sample's `SCENE_EDGE_PROTECT` option is an optional edge safeguard for 3D scene details; HUD exclusion is handled by the renderer.
+**Not supported:** ReShade `.fx`/`.fxh` effects and `.ini` presets, RetroArch slang shaders, multipass chains, arbitrary uniform reflection and shader include files.
 
-## Forge plugin support
+More information: [GLSL shader guide](docs/USER_GLSL_SHADERS.md), [sample saturation shader](examples/glsl/saturation.glsl), and [MHGU World-style DoF shader](examples/glsl/mhgu_world_style_v5_3_dof_controls.glsl).
 
-The current integration includes a **baseline of Forge 2.0.0 graphics/plugin support**, including NVN lifecycle callbacks, swap-chain texture access/registration and additional ImDrawList polygon wrappers. It also implements the Forge filesystem file API through the game's own SDK:
+## Mods, cheats and extra content
 
-- `forge_fs_openFile`, `forge_fs_getFileSize`, `forge_fs_readFile` and `forge_fs_closeFile`.
-- File access uses the game's mounted filesystems, including the app/romfs view and save-data mount while it is mounted.
-- The runtime tracks files opened through this API for crash diagnostics. Abort logs can include the active Forge file call, plugin call sites found on the guest stack, and the paths/owners of tracked open files. A read that extends past the reported file size is reported before the SDK call.
+### Mods
 
-This should not be read as a guarantee that every Forge 2.0.0 plugin or every API is compatible. Plugin behaviour depends on the APIs a plugin uses and the runtime environment. Use plugins from sources you trust; native plugins can affect stability and may execute code with the app's permissions.
+Import supported mod folders or ZIP archives containing `romfs`, `exefs`, `cheats` or native-NX content. Imported mods can be enabled, disabled and reordered. When multiple mods replace the same file, load order determines which copy takes precedence; the Mods page can report conflicts.
 
-### Forge guest memory layout
+### Cheats
 
-The current guest address-space layout reserves:
+Import Atmosphère-style `.txt` cheat files and enable supported codes from the Cheats page. Cheat files must match MHGU 1.4.0 and build ID `FB08F1D20FD1204F`. Files for another build are not compatible and may be ignored.
+
+### DLC and event content
+
+The app provides an import path for additional content already present in a save or backup that belongs to the player. No DLC, event quests or other game content is supplied by this repository. Some raw content-import paths remain development-gated and are not part of the normal user flow.
+
+### Android import flow
+
+Cheat files, mod archives/folders, shader files, button images and save files are selected through Android's system document picker or the corresponding native Android import activity. Mod content is staged, validated and passed to the existing installer. The game folder and save folder use their dedicated folder-selection pages.
+
+Only install mods, cheats and plugins from sources you trust. Cheats and executable patches can alter game state or affect multiplayer sessions. Use them only with the agreement of everyone in the session.
+
+## Forge 2.0.0 plugin support
+
+The runtime includes a **baseline Forge 2.0.0 integration**. It covers plugin loading/execution and selected graphics/runtime APIs, including NVN lifecycle callbacks, swap-chain texture access/registration, Vulkan ImGui texture access and additional ImDrawList wrappers.
+
+Implemented Forge filesystem functions include:
+
+- `forge_fs_fileExists`
+- `forge_fs_openFile`
+- `forge_fs_getFileSize`
+- `forge_fs_readFile`
+- `forge_fs_closeFile`
+
+The filesystem calls use the game's own SDK and mounted filesystems. The runtime tracks files opened through the Forge API to help identify plugin file operations during a crash. Detailed Log can profile these calls per plugin without printing paths or file contents.
+
+This is not a guarantee that every Forge plugin or every Forge API is compatible. Plugins may depend on APIs that are not yet implemented. Native plugins can affect stability and execute code with the app's permissions; use only trusted plugins.
+
+### Forge guest memory regions
 
 | Region | Capacity | Purpose |
 | --- | ---: | --- |
 | Forge plugin region | 50 MiB | Plugin NRO images, data and BSS |
 | Forge trampolines | 1 MiB | Original-function trampoline code |
-| Forge stubs | 1 MiB | Forge-generated interpreted ARM stubs |
+| Forge stubs | 1 MiB | Interpreted ARM stubs |
 | HLE heap | 26 MiB | Guest-visible allocations made by host-implemented HLE functions |
 
-These regions occupy the existing 78 MiB span from `0x03200000` up to `HEAP_BASE = 0x08000000`. The larger plugin region is a capacity limit; it does not mean every byte is automatically occupied by plugin images. The HLE heap uses a bump allocator, so allocations are not all returned for reuse. If it is exhausted, the runtime reports the used amount and limit before terminating. The start of the game's own heap (`HEAP_BASE`) is unchanged.
+These regions occupy the existing 78 MiB span ending at `HEAP_BASE = 0x08000000`. The plugin region is a capacity limit, not memory that is committed in full at startup. The HLE heap uses a bump allocator, so allocations are not all returned for reuse. If it is exhausted, the runtime reports usage and the limit.
 
-## Mods, cheats and extra content
+## Multiplayer and lag compensation
 
-- **Mods:** import mod folders or ZIP archives containing supported `romfs`, `exefs`, `cheats` or native-NX content. Mods can be enabled, disabled and ordered. Later mods win when they replace the same file; the app can identify conflicts and lets you choose which mod takes precedence.
-- **Cheats:** import Atmosphère-style `.txt` cheat files and toggle supported codes in the Cheats page. Files for another game build are left out. Use files matching MHGU 1.4.0 / build ID `FB08F1D20FD1204F`.
-- **DLC and event quests (Android):** the normal menu action imports event quests and downloads that you already own from a save or backup made by an emulator or console. The app supplies no DLC, event quests or other game content. A separate raw `DLC.dlcp` folder-import path is development-gated and is not presented as a normal public-release feature.
-- **Texture packs:** treated as mods and loaded through the Mods page. Texture packs can increase memory use.
-- **Forge:** a Forge page/entry is shown when a Forge plugin is active.
+Multiplayer options include local-network play, internet hubs, supported crossplay modes, hub discovery, chat and friends features. Networking depends on compatible game versions and the selected backend.
 
-On Android, ordinary cheat, mod, shader and save imports use Android's system document picker; there is no intermediate custom import browser or installed-content browser. Cheat `.txt` files use `ACTION_OPEN_DOCUMENT`. For mods, a small native dialog lets you choose a `.zip` file or a mod folder, then opens the corresponding Android picker. The selected file or folder is copied into private temporary staging, validated, and passed to the existing installer. A native confirmation dialog appears after a successful mod import and lets you restart the game immediately or later. The DLC/event-quest import is a separate Android activity for importing content already present in one of your own saves. `FolderBrowser` remains for choosing the game and save directories, not for importing content. On Windows, import actions use native SDL file dialogs.
+The default internet hub is a community-operated service, not a service operated by this repository's maintainers. A hub server can see the connecting player's IP address. Review the online notice and connect only to servers you trust.
 
-Only install mods, cheats and plugins from sources you trust. Cheats and executable patches can change game state or affect online play. In multiplayer, use cheats only with the agreement of everyone in the lobby.
+### Lag compensation
 
-## Multiplayer
+Lag compensation can be enabled or disabled under **Settings → Multiplayer → Hub → Lag compensation**.
 
-The app includes:
+The implementation is for the app's **native Local Play network**, including LAN sessions and the app's internet hubs. It shares locally confirmed melee, bow and bowgun hits with the game that owns the large monster, then applies eligible reports after validation against the owning player's hunt state. Detailed Log records reports queued, applied and discarded, queue pressure, malformed reports, trust checks and authority/readiness filtering.
 
-- Local-network play and internet hubs.
-- Hub discovery, server selection and optional matchmaking keys.
-- Chat and friends features, plus optional Discord Rich Presence.
-- Crossplay options for supported yuzu-family emulator rooms and Ryujinx LDN servers.
-- Hub monster-HP scaling and Village-quest options.
-
-Crossplay requires the supported game version (1.4.0) and compatible networking on the other players' side. When crossplay is selected, the game uses the original game behaviour for that mode; some of this port's hub-specific features, such as monster-HP scaling and Village quests in the Hub, are not available there.
-
-The default internet hub is a community-operated service, not a server operated by this repository's maintainers. A hub server can see the connecting player's IP address. Review the online notice and connect only to servers you trust.
-
-**Lag compensation** can be enabled or disabled under **Settings → Multiplayer → Hub → Lag compensation**. On the app's native multiplayer network (LAN and the app's own internet hubs), it shares locally confirmed melee, bow and bowgun hits with the game that owns the large monster, then checks reports against that player's copy of the hunt. It is not used for crossplay with emulator rooms or Ryujinx; those modes retain the original game's hit handling. The feature does not synchronize every damage source: kinsects, phials, gunlance shells, thrown items, cannons and Palico attacks remain on the original path. For consistent results, use builds that include the same lag-compensation protocol across the Local Play group.
+Lag compensation is **not used for crossplay**; crossplay retains the original game's hit handling. The feature does not synchronize every damage source. Kinsects, phials, gunlance shells, thrown items, cannons and Palico attacks remain on the original path. For consistent behaviour, all participants in a native Local Play group should use builds with the same lag-compensation protocol.
 
 **Small-monster synchronization is off by default.** Its implementation remains under investigation because small monsters may fail to attack players in some circumstances.
 
-## Saves and game files
+## Saves, verification and the on-device builder
 
-- Choose the game folder used by the app.
-- Verify game files against the version expected by the port. Verification reports missing, truncated, changed or mismatched files; it does not download or replace game files.
-- Import and export saves. On Android, save import opens the system document picker for the `system` save file, validates it and stages it for the next game launch. Before replacing the current save, the app backs up the existing `system` and `system_backup` files under `MHGURecomp/save_backups/`.
-- On Android, choose a save folder that can be shared with a sync service to move a save between devices.
-- The Android app includes a game-code builder workflow.
+- **Game folder:** select the directory containing your own game files.
+- **Verify game files:** compare the selected installation against the files expected by this runtime. Verification reports problems; it does not supply replacement game content.
+- **Save import/export:** import a save from a document picker and export a copy to a folder you choose. Before replacing an existing save, the app keeps a backup of the current save files.
+- **Save folder:** select a folder that can be accessed by your preferred backup or synchronization workflow.
+- **On-device game-code builder:** build the required game-code output on the Android device using the app's builder workflow. The builder can run as a foreground service and displays progress while it works.
+- **App version and updates:** inspect the installed app version and check the repository's latest stable release from the System page.
 
-Keep independent backups of important saves before changing game files, importing saves or installing mods.
+Keep separate backups of important saves before importing or replacing them.
 
-## Diagnostics and Detailed Log
+## Detailed Log and diagnostics
 
-The shared `log.txt` includes a session-relative clock, a record of settings that differ from their defaults, settings changes made during the session, and frame-interval summaries once a minute. Each summary includes p50, p90 and p99 frame intervals, the longest interval, and the count of intervals over 100 ms.
+The shared `log.txt` includes the app/runtime version, session-relative timestamps, relevant startup information, settings that differ from defaults and configuration changes made during the session. Frame-interval summaries report p50, p90 and p99 intervals, the longest interval and the count of intervals over 100 ms.
 
-Open **Settings → System → Your game → Detailed log** and enable it before reproducing a problem. It is **off by default**. When enabled, it adds extra diagnostic records for:
+Enable **Settings → System → Your game → Detailed log** before reproducing a problem. It is off by default. Detailed Log adds event-driven records and sampled subsystem summaries instead of writing a trace for every frame or network packet.
 
-- Shader discovery/list refresh, compilation and compile-failure reporting.
-- Shader import completion and refresh requests.
-- HUD-mask capture and upload state.
-- Vulkan presentation path, image target and relevant format/resolution changes.
-- Vulkan interval statistics approximately every 2 seconds, including draw/dispatch activity, vertex-cache copies, texture uploads, execution time and GPU wait time.
-- Slow-frame records for the update, render/present and input threads, with each thread's own CPU time, waits and other process activity.
-- Forge plugin execution, aggregated in approximately 10-second windows with call count, inclusive wall time, host-thread CPU time, average CPU time and maximum wall time per plugin.
-- A Vulkan image-format capability probe for diagnostics. Detailed Log runs this in **probe-only mode**; it does not change the renderer's selected texture format or image-creation path.
-- An explicit startup record showing whether `Application.DetailedLog` is enabled or disabled, to help distinguish a disabled setting from a missing diagnostic trace.
+| Subsystem | What the log records |
+| --- | --- |
+| **Vulkan and textures** | Vulkan interval counters, GPU wait time, draw/dispatch activity, upload/hash work, BCn/ASTC CPU fallback and format capability probing |
+| **NVN texture slots** | Texture/sampler allocations and frees, lock contention and wait time, live slots preserved, and texture registration state at slot release |
+| **Android write-watch** | Active write-watch backend, renderer queries, changed pages returned and cumulative protection faults |
+| **JIT** | Effective JIT state, generated blocks/instructions/bytes, arena resets and interpreter fallbacks |
+| **Dispatch** | Slow-path cache misses and the split between second-way hits, HLE lookup and function-table lookup |
+| **Forge plugins** | Per-plugin execution wall/CPU timing and per-plugin filesystem call counts, errors, bytes and timing |
+| **High-FPS attack windows** | Hunter/monster attack-window alignment counts and adjustment categories |
+| **Native Local Play lag compensation** | Reports queued/applied/discarded, damage totals, queue pressure, malformed reports, trust checks and owner/peer readiness decisions |
+| **Audio** | Android sample-frame hint, actual device period, output queue target and existing periodic mix/queue statistics |
+| **Input and display** | HID changes, Android input-loop summary, controller dispatch setup, accessibility setup, frame-cap and frame-generation display requests |
+| **Imports and files** | Android import picker requests, save-journal commits/recovery/discards and filesystem failures |
 
-Plugin wall time is inclusive: nested plugin executions can overlap, so wall-time totals across plugins must not be added together as if they were exclusive CPU time. These records are intended to help identify where time is spent; they do not themselves optimize GPU rendering or texture uploads.
+Most new subsystem summaries use approximately 10-second windows. Vulkan's existing interval report runs approximately every 2 seconds; the Android input-loop summary runs every 60 seconds. Event-based records are emitted when a relevant state change or failure occurs. Some statistics only appear when the corresponding subsystem is active.
 
-The detailed traces are intended to record useful operations and state changes rather than repeatedly printing an unchanged status every frame. Important normal error messages remain available when Detailed Log is off.
+Detailed Log does not enable every experimental feature or force a GPU format. Its image-format capability probe is probe-only and does not change the game's selected texture format. The logging is intended for diagnosis, not as a benchmark guarantee or an optimization by itself.
 
-Forge startup also reports the plugin-region capacity/usage and an HLE heap usage snapshot:
+Sensitive information is intentionally limited: Detailed Log summaries do not include raw lag-compensation payloads, credentials or private IP values. File profiling reports operation names and aggregated timings rather than file paths or contents. Ordinary error messages remain available even when Detailed Log is off.
+
+When reporting a problem, reproduce it with Detailed Log enabled and use **Share log** from the System page. Include the steps that caused the issue and the approximate time in the log.
+
+## Build and download
+
+### Download
+
+Use the repository's [Releases](../../releases) page for published Android APKs. Do not assume an APK from another fork or an older commit contains the same features as this branch.
+
+### Android debug build
+
+The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package and uploads the APK as an artifact named:
 
 ```text
-[forge] plugin region: N plugin(s), X KB of Y KB used (Z KB free)
-[hle] heap used: X KB of Y KB
+mhgu-android-arm64-debug
 ```
 
-The HLE value is a startup snapshot taken during Forge initialization, not a live or peak-usage monitor. If a later allocation exhausts the heap, the fatal log includes the used amount and configured limit.
- On Android, use **Share log** on the same **Your game** page; on Windows, use **Log folder** to open the log location. The log writer also limits log growth so long sessions do not create an unbounded log file.
+The artifact is temporary and has a 7-day retention period. This debug workflow requires the repository's Android signing secrets:
 
-## Compatibility and safety notes
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
 
-- **Game build:** the runtime targets MHGU 1.4.0. Cheat compatibility is version-specific.
-- **Forge and native plugins:** baseline support only; individual plugins are not guaranteed to work.
-- **Custom shaders:** use shaders from trusted sources. A fallback handles shader compilation or pipeline errors, but it cannot guarantee that every GPU driver will behave correctly with arbitrary shader code.
-- **GPU texture formats:** when a GPU lacks support for formats such as BCn or ASTC, the renderer can decode those textures on the CPU. This preserves a compatibility path but can increase CPU work, memory use and texture-upload time on affected devices.
-- **DLC importing:** experimental.
-- **No build/runtime validation is implied by this feature list.** Device-specific behaviour still needs to be tested on the intended hardware and game files.
+The release workflow is separate. A signed public release is created only when its release workflow is explicitly run and the release tag matches `VERSION`.
 
-## Downloads and development
+### Source version
 
-Use the Releases page of this repository for builds published from this fork: [Releases](../../releases). Do not assume a build from another fork or mirror contains the same features or commits.
+The repository-root `VERSION` file supplies the app's visible version and Android `versionName`. `VERSION_CODE` supplies the Android package version code and must increase for a published update. Current source values: **1.0.1.4** and version code **19**.
 
-For the upstream project and its history, see [khorne-hub/gu-native](https://github.com/khorne-hub/gu-native). Development/build notes and third-party notices are kept in the repository.
+## Known limitations
+
+- The runtime targets MHGU 1.4.0; game data and cheat compatibility are version-specific.
+- Vulkan support and optional graphics features depend on the device and driver.
+- CPU texture decompression is a compatibility fallback and can be slower than native GPU decompression.
+- Forge 2.0.0 support is a selected API baseline, not full compatibility with every plugin.
+- Lag compensation applies only to eligible large-monster hit reports in native Local Play. It does not cover all weapon damage sources or crossplay.
+- Custom GLSL is single-pass Vulkan GLSL 450, with a 2 MiB source limit and a maximum of 16 annotated parameters.
+- DLC/raw extra-content import paths may be restricted or experimental.
+- A successful CI build does not replace testing on the intended Android device, GPU driver and legally obtained game files.
 
 ## Legal
 
-You must supply your own copy of Monster Hunter Generations Ultimate and all game files required by the port. This repository does not distribute game code, ROMs, encryption keys or other copyrighted game assets. Monster Hunter, Capcom and Nintendo are trademarks of their respective owners. This project is not affiliated with or endorsed by Capcom or Nintendo.
-
-
-## Android app version and updates
-
-The repository-root `VERSION` file is the source of the app's visible version and Android `versionName`. `VERSION_CODE` is the Android package version code and must increase for every published update. The current source version is **1.0.1.4** (version code **19**).
-
-On Android, open **Settings → System → Your game → App version & updates** to see the installed version and check the latest stable release from this repository. When a newer release contains an APK, the updater downloads it, checks the package ID, version name/code, file size and the release SHA-256 digest when GitHub provides one, then compares the APK signing certificate with the installed app. Only a compatible APK is handed to Android's package installer. Android still asks the player to approve installation; the app does not install updates silently.
-
-The start-up notice also checks this repository's latest stable release at most once per day. It only announces a newer version and opens the release page; use the System updater to download and install the APK.
-
+You must supply your own copy of Monster Hunter Generations Ultimate and all game files required by the runtime. This repository does not distribute game code, ROMs, encryption keys or copyrighted game assets. Monster Hunter, Capcom and Nintendo are trademarks of their respective owners. This project is not affiliated with or endorsed by Capcom or Nintendo.
