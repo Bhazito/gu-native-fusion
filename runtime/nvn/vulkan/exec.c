@@ -41,6 +41,7 @@
 #include <ctype.h>
 #include "fsr.h"
 #include "shaders.h"
+#include "bcn_gpu.h"
 #include "vk.h"
 #include "../../touch.h"
 #ifndef __ANDROID__
@@ -8787,6 +8788,7 @@ void backend_execute(uint64_t handle) {
     perf_hint_thread(PERF_SUBMIT);  // (the translating thread, for the performance hint session: platform/android_perf.c)
 #endif
     vk_lock();
+    vk_bcn_gpu_poll();  // completed BC compute timestamps, never waits for pending submissions
 #ifndef __ANDROID__
     frame_dt_note();  // (the frame interval: the wait budget's)
 #endif
@@ -8796,11 +8798,18 @@ void backend_execute(uint64_t handle) {
     stat_exec_ns += plat_now_ns() - t0;
     if (HITCH_ON) hitch_add(HC_EXEC, plat_now_ns() - t0, 0);
     renderer_submit();
+    vk_bcn_gpu_poll();
     vk_unlock();
     static int stats = -1;
     if (stats < 0) stats = getenv("MHGU_VK_STATS") != NULL;
     static uint64_t last, frame, frame_t;
     uint64_t now = plat_now_ns();
+    static uint64_t bc_diag_t;
+    if (!bc_diag_t) bc_diag_t = now;
+    else if (now - bc_diag_t >= 60000000000ull) {
+        diag_bc_decode_summary();
+        bc_diag_t = now;
+    }
     if (vk_frame_counter() != frame) {  // (the first submission of each frame: the longest gap is a stutter)
         if (frame_t && now - frame_t > stat_frame_max) stat_frame_max = now - frame_t;
         if (frame_t) diag_frame_interval(now - frame_t);  // (the minute's percentiles, below: runtime/diag.c)
