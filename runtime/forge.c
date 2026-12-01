@@ -464,6 +464,48 @@ void forge_profile_record(int plugin, uint64_t elapsed_ns, uint64_t cpu_ns) {
     }
 }
 
+
+enum { FORGE_FS_EXISTS, FORGE_FS_OPEN, FORGE_FS_SIZE, FORGE_FS_READ, FORGE_FS_CLOSE, FORGE_FS_OPS };
+static const char *const forge_fs_op_names[FORGE_FS_OPS] = {"fileExists", "openFile", "getFileSize", "readFile", "closeFile"};
+static uint64_t forge_fs_calls[MAX_PLUGINS][FORGE_FS_OPS], forge_fs_fail[MAX_PLUGINS][FORGE_FS_OPS];
+static uint64_t forge_fs_bytes[MAX_PLUGINS][FORGE_FS_OPS], forge_fs_ns[MAX_PLUGINS][FORGE_FS_OPS];
+static uint64_t forge_fs_max_ns[MAX_PLUGINS][FORGE_FS_OPS], forge_fs_next_ns;
+
+// Per-plugin filesystem timings; no paths, handles, file contents or other user data are emitted.
+static void forge_fs_profile_record(int plugin, int op, uint64_t start_ns, uint64_t bytes, bool success) {
+    if (!start_ns || plugin < 0 || plugin >= nplugins || op < 0 || op >= FORGE_FS_OPS) return;
+    uint64_t now = plat_now_ns(), elapsed = now - start_ns;
+    __atomic_fetch_add(&forge_fs_calls[plugin][op], 1, __ATOMIC_RELAXED);
+    if (!success) __atomic_fetch_add(&forge_fs_fail[plugin][op], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&forge_fs_bytes[plugin][op], bytes, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&forge_fs_ns[plugin][op], elapsed, __ATOMIC_RELAXED);
+    uint64_t old = __atomic_load_n(&forge_fs_max_ns[plugin][op], __ATOMIC_RELAXED);
+    while (elapsed > old && !__atomic_compare_exchange_n(&forge_fs_max_ns[plugin][op], &old, elapsed, true,
+                                                           __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    uint64_t due = __atomic_load_n(&forge_fs_next_ns, __ATOMIC_RELAXED);
+    if (!due) {
+        uint64_t first = now + 10000000000ull;
+        __atomic_compare_exchange_n(&forge_fs_next_ns, &due, first, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        return;
+    }
+    if (now < due || !__atomic_compare_exchange_n(&forge_fs_next_ns, &due, now + 10000000000ull,
+                                                   false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    diag_log_detail("[forge-fs] 10 s per-plugin filesystem profile (requested read/size bytes; no paths emitted)\n");
+    for (int i = 0; i < nplugins; i++) {
+        for (int j = 0; j < FORGE_FS_OPS; j++) {
+            uint64_t calls = __atomic_exchange_n(&forge_fs_calls[i][j], 0, __ATOMIC_RELAXED);
+            uint64_t fails = __atomic_exchange_n(&forge_fs_fail[i][j], 0, __ATOMIC_RELAXED);
+            uint64_t bytes = __atomic_exchange_n(&forge_fs_bytes[i][j], 0, __ATOMIC_RELAXED);
+            uint64_t total = __atomic_exchange_n(&forge_fs_ns[i][j], 0, __ATOMIC_RELAXED);
+            uint64_t max = __atomic_exchange_n(&forge_fs_max_ns[i][j], 0, __ATOMIC_RELAXED);
+            if (!calls) continue;
+            diag_log_detail("[forge-fs] %s %s: %llu calls, %llu errors, %llu bytes, total/avg/max %.2f/%.2f/%.2f ms\n",
+                            plugins[i].name, forge_fs_op_names[j], (unsigned long long)calls, (unsigned long long)fails,
+                            (unsigned long long)bytes, total / 1e6, total / (double)calls / 1e6, max / 1e6);
+        }
+    }
+}
+
 // A hook inside a function (not at its entry; Forge writes its jump wherever it is asked to): the jump goes into guest
 // memory as on the console, and the function holding it runs in the interpreter from then on (dispatch_interpret, as
 // for code a cheat changes), which reads that code. The original is a trampoline in interpreted memory.
@@ -1049,7 +1091,11 @@ HLE_FUNC("forge_fs_openFile", f_open_file) {  // (const char *path, ForgeOpenMod
              caller_plugin(c, who, sizeof who));
     c->r[13] = (sp - 16) & ~7u;
     uint32_t handle = c->r[13];
+    bool detail = diag_detailed_log_enabled();
+    int prof_plugin = detail ? forge_profile_index(c->r[14]) : -1;
+    uint64_t prof_start = detail ? plat_now_ns() : 0;
     uint32_t r = gcall(c, fn, handle, path, mode, 0);
+    forge_fs_profile_record(prof_plugin, FORGE_FS_OPEN, prof_start, 0, r == 0);
     c->r[13] = sp;
     fs_call[0] = 0;
     if (!r) {
@@ -1069,7 +1115,15 @@ HLE_FUNC("forge_fs_openFile", f_open_file) {  // (const char *path, ForgeOpenMod
     RET(r == 0);
 }
 HLE_FUNC("forge_fs_getFileSize", f_file_size) {  // (u32 handle, s64 *outSize): nn::fs::GetFileSize(outSize, handle)
-    RET(gsym(SYM_FS_SIZE) && gcall(c, gsym(SYM_FS_SIZE), ARG(1), ARG(0), 0, 0) == 0);
+    uint32_t fn = gsym(SYM_FS_SIZE);
+    if (!fn) { RET(0); return; }
+    bool detail = diag_detailed_log_enabled();
+    int prof_plugin = detail ? forge_profile_index(c->r[14]) : -1;
+    uint64_t prof_start = detail ? plat_now_ns() : 0;
+    uint32_t result = gcall(c, fn, ARG(1), ARG(0), 0, 0);
+    uint64_t size = result == 0 && kernel_mapped(ARG(1), 8) ? LD64(ARG(1)) : 0;
+    forge_fs_profile_record(prof_plugin, FORGE_FS_SIZE, prof_start, size, result == 0);
+    RET(result == 0);
 }
 HLE_FUNC("forge_fs_readFile", f_read_file) {  // (u32 handle, s64 offset, void *buffer, size_t size)
     // nn::fs::ReadFile(FileHandle, s64, void *, size_t) takes its arguments where these are: r0, r2:r3, the stack
@@ -1097,16 +1151,25 @@ HLE_FUNC("forge_fs_readFile", f_read_file) {  // (u32 handle, s64 offset, void *
     }
     snprintf(fs_call, sizeof fs_call, "forge_fs_readFile(%s, offset %lld, %u bytes) from plugin %s", path, (long long)off,
              size, who);
+    bool detail = diag_detailed_log_enabled();
+    int prof_plugin = detail ? forge_profile_index(c->r[14]) : -1;
+    uint64_t prof_start = detail ? plat_now_ns() : 0;
     guest_call(c, fn);
+    bool success = c->r[0] == 0;
+    forge_fs_profile_record(prof_plugin, FORGE_FS_READ, prof_start, size, success);
     fs_call[0] = 0;
-    RET(c->r[0] == 0);
+    RET(success);
 }
 HLE_FUNC("forge_fs_closeFile", f_close_file) {  // (u32 handle)
     uint32_t h = ARG(0);
     char path[200], who[200];
     snprintf(fs_call, sizeof fs_call, "forge_fs_closeFile(%s) from plugin %s", open_file_path(h, path, sizeof path),
              caller_plugin(c, who, sizeof who));
-    gcall(c, gsym(SYM_FS_CLOSE), h, 0, 0, 0);
+    bool detail = diag_detailed_log_enabled();
+    int prof_plugin = detail ? forge_profile_index(c->r[14]) : -1;
+    uint64_t prof_start = detail ? plat_now_ns() : 0;
+    uint32_t result = gcall(c, gsym(SYM_FS_CLOSE), h, 0, 0, 0);
+    forge_fs_profile_record(prof_plugin, FORGE_FS_CLOSE, prof_start, 0, result == 0);
     fs_call[0] = 0;
     pthread_mutex_lock(&forge_lock);
     for (int i = 0; i < MAX_OPEN_FILES; i++)
