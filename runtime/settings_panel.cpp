@@ -3087,6 +3087,23 @@ void user_shader_rows(std::vector<Row> &r) {
                            });
                 }
                 header(r, "shader.preset.techniques", en_es("Preset techniques", "Técnicas del preset"));
+                if (!preset->parameters.empty()) {
+                    header(r, "shader.preset.settings", en_es("Preset and effect settings", "Ajustes del preset y de efectos"));
+                    const size_t max_settings = std::min<size_t>(preset->parameters.size(), 256);
+                    for (size_t i = 0; i < max_settings; ++i) {
+                        const auto &setting = preset->parameters[i];
+                        Row setting_row;
+                        setting_row.id = "shader.preset.setting." + std::to_string(i);
+                        setting_row.title = "[" + setting.section + "] " + setting.name;
+                        setting_row.value = setting.value;
+                        setting_row.help = en_es("Read from the imported INI. Live runtime editing for ReShade uniforms and preset variables is not connected yet.",
+                                                  "Leído del INI importado. La edición en vivo de uniformes ReShade y variables del preset aún no está conectada.");
+                        r.push_back(std::move(setting_row));
+                    }
+                    if (preset->parameters.size() > max_settings)
+                        note(r, "shader.preset.settings.limit",
+                             en_es("Showing the first 256 settings.", "Mostrando los primeros 256 ajustes."));
+                }
                 for (size_t i = 0; i < preset->techniques.size(); ++i) {
                     const auto technique = preset->techniques[i];
                     Row item;
