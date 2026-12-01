@@ -513,10 +513,12 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         if (!fresh && strstr(fs->root, "/save_")) { void bonus_fill(const char *); bonus_fill(p); }  // (bonus.c)
         int fd = open(fresh ? tmp : p, ((mode & 2) ? O_RDWR : O_RDONLY) | O_BINARY);
         if (fd < 0) {
+            int open_error = errno;
             char shown_path[512];
             path_for_log(guest_path, shown_path, sizeof shown_path);
             diag_log_detail("[fs] open-file failed: path=%s, mode=%u, errno=%d (%s)\n",
-                            shown_path, mode, errno, strerror(errno));
+                            shown_path, mode, open_error, strerror(open_error));
+            errno = open_error;
             resp->result = errno_result();
             break;
         }
