@@ -28,6 +28,9 @@ int mhgu_reshade_preset_resolve_runtime(
     char (*include_paths)[MHGU_RESHADE_PRESET_PATH_MAX],
     size_t include_capacity,
     size_t *include_count,
+    char (*texture_paths)[MHGU_RESHADE_PRESET_PATH_MAX],
+    size_t texture_capacity,
+    size_t *texture_count,
     uint64_t *cache_generation,
     char *error_buffer,
     size_t error_capacity);

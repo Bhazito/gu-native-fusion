@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 #define MHGU_RESHADEFX_NAME_MAX 128
+#define MHGU_RESHADEFX_PATH_MAX 512
 #define MHGU_RESHADEFX_RENDER_TARGETS 8
 
 typedef struct MhguReshadeFx MhguReshadeFx;
@@ -36,6 +37,7 @@ typedef struct {
     char name[MHGU_RESHADEFX_NAME_MAX];
     char unique_name[MHGU_RESHADEFX_NAME_MAX];
     char semantic[MHGU_RESHADEFX_NAME_MAX];
+    char source[MHGU_RESHADEFX_PATH_MAX];
     uint32_t width;
     uint32_t height;
     uint32_t depth;

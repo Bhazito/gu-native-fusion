@@ -1,6 +1,7 @@
 #include "reshade_fx.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -182,6 +183,17 @@ int mhgu_reshade_fx_get_texture(const MhguReshadeFx *effect,
     copy_text(out->name, texture.name);
     copy_text(out->unique_name, texture.unique_name);
     copy_text(out->semantic, texture.semantic);
+    for (const auto &annotation : texture.annotations) {
+        if (annotation.name.size() == 6 &&
+            std::equal(annotation.name.begin(), annotation.name.end(), "source",
+                [](char a, char b) {
+                    return static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(a))) ==
+                           static_cast<unsigned char>(b);
+                })) {
+            copy_text(out->source, sizeof(out->source), annotation.value.string_data);
+            break;
+        }
+    }
     out->width = texture.width;
     out->height = texture.height;
     out->depth = texture.depth;
