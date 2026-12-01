@@ -861,11 +861,157 @@ static void rec_finish(const UpRec *r) {
     r->b->data_hash = h;
 }
 
+// Bounded content cache for results of software BCn / ASTC decoding. It stores decoded pixels, not Vulkan
+// images: image lifetime, views, and deferred destruction remain owned by each NVN texture.
+typedef struct DecodedCacheEntry {
+    struct DecodedCacheEntry *next;
+    uint64_t key, bytes, decode_ns;
+    uint8_t *pixels;
+} DecodedCacheEntry;
+static pthread_once_t decoded_cache_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t decoded_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static DecodedCacheEntry *decoded_cache;
+static uint64_t decoded_cache_bytes, decoded_cache_clock, decoded_cache_budget = 64ull << 20;
+static uint32_t decoded_cache_entries;
+static _Atomic uint64_t decoded_cache_hits, decoded_cache_misses, decoded_cache_evictions;
+static _Atomic uint64_t decoded_cache_bytes_reused, decoded_cache_ns_saved, decoded_cache_skipped_large;
+#define DECODE_CACHE_MAX_ENTRY (16ull << 20)
+#define DECODE_CACHE_MAX_ENTRIES 256
+
+static void decoded_cache_init(void) {
+    const char *e = getenv("MHGU_TEX_DECODE_CACHE_MB");
+    if (e && *e) {
+        char *end = NULL;
+        long mb = strtol(e, &end, 10);
+        if (end != e && !*end) {
+            if (mb < 0) mb = 0;
+            if (mb > 256) mb = 256;
+            decoded_cache_budget = (uint64_t)mb << 20;
+        }
+    }
+    if (diag_detailed_log_enabled())
+        diag_log_detail("[tex-cache] decoded CPU cache: %llu MiB budget, %llu MiB maximum entry (MHGU_TEX_DECODE_CACHE_MB)\n",
+                        (unsigned long long)(decoded_cache_budget >> 20),
+                        (unsigned long long)(DECODE_CACHE_MAX_ENTRY >> 20));
+}
+
+static uint64_t decoded_cache_key(const UpJob *j, uint64_t source_hash) {
+    uint64_t h = source_hash ^ 0x9E3779B97F4A7C15ull;
+#define CACHE_MIX(v) do { h ^= (uint64_t)(v) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h *= 0x100000001B3ull; } while (0)
+    CACHE_MIX(j->len); CACHE_MIX(j->output_bytes);
+    CACHE_MIX(j->w); CACHE_MIX(j->h); CACHE_MIX(j->wb); CACHE_MIX(j->hb); CACHE_MIX(j->d);
+    CACHE_MIX(j->bpb); CACHE_MIX(j->bh); CACHE_MIX(j->bd); CACHE_MIX(j->stride);
+    CACHE_MIX(j->conv); CACHE_MIX(j->bcn); CACHE_MIX(j->tb);
+    CACHE_MIX(j->abw); CACHE_MIX(j->abh); CACHE_MIX(j->srgb);
+#undef CACHE_MIX
+    return h ^ (h >> 29);
+}
+
+// Copies while holding the lock so an LRU eviction cannot free the pixels mid-copy.
+static bool decoded_cache_get(const UpJob *j, uint64_t key) {
+    pthread_mutex_lock(&decoded_cache_lock);
+    DecodedCacheEntry **link = &decoded_cache;
+    while (*link) {
+        DecodedCacheEntry *e = *link;
+        if (e->key == key && e->bytes == j->output_bytes) {
+            if (link != &decoded_cache) {
+                *link = e->next;
+                e->next = decoded_cache;
+                decoded_cache = e;
+            }
+            decoded_cache_clock++;
+            memcpy(j->dst, e->pixels, (size_t)e->bytes);
+            atomic_fetch_add_explicit(&decoded_cache_hits, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&decoded_cache_bytes_reused, e->bytes, memory_order_relaxed);
+            atomic_fetch_add_explicit(&decoded_cache_ns_saved, e->decode_ns, memory_order_relaxed);
+            pthread_mutex_unlock(&decoded_cache_lock);
+            return true;
+        }
+        link = &e->next;
+    }
+    pthread_mutex_unlock(&decoded_cache_lock);
+    atomic_fetch_add_explicit(&decoded_cache_misses, 1, memory_order_relaxed);
+    return false;
+}
+
+static void decoded_cache_put(const UpJob *j, uint64_t key, uint64_t decode_ns) {
+    uint64_t bytes = j->output_bytes;
+    if (!bytes || bytes > DECODE_CACHE_MAX_ENTRY || bytes > decoded_cache_budget) {
+        atomic_fetch_add_explicit(&decoded_cache_skipped_large, 1, memory_order_relaxed);
+        return;
+    }
+    DecodedCacheEntry *fresh = calloc(1, sizeof *fresh);
+    uint8_t *pixels = malloc((size_t)bytes);
+    if (!fresh || !pixels) { free(fresh); free(pixels); return; }
+    memcpy(pixels, j->dst, (size_t)bytes);
+    fresh->key = key, fresh->bytes = bytes, fresh->decode_ns = decode_ns, fresh->pixels = pixels;
+
+    pthread_mutex_lock(&decoded_cache_lock);
+    for (DecodedCacheEntry *e = decoded_cache; e; e = e->next) {
+        if (e->key == key && e->bytes == bytes) {
+            pthread_mutex_unlock(&decoded_cache_lock);
+            free(fresh->pixels), free(fresh);
+            return;  // another worker populated the same content while this one decoded it
+        }
+    }
+    while (decoded_cache && (decoded_cache_bytes + bytes > decoded_cache_budget ||
+                             decoded_cache_entries >= DECODE_CACHE_MAX_ENTRIES)) {
+        DecodedCacheEntry **tail = &decoded_cache;
+        while ((*tail)->next) tail = &(*tail)->next;
+        DecodedCacheEntry *old = *tail;
+        *tail = NULL;
+        decoded_cache_bytes -= old->bytes;
+        decoded_cache_entries--;
+        free(old->pixels), free(old);
+        atomic_fetch_add_explicit(&decoded_cache_evictions, 1, memory_order_relaxed);
+    }
+    fresh->next = decoded_cache, decoded_cache = fresh;
+    decoded_cache_bytes += bytes;
+    decoded_cache_entries++;
+    decoded_cache_clock++;
+    pthread_mutex_unlock(&decoded_cache_lock);
+}
+
+static void decoded_cache_report(void) {
+    if (!diag_detailed_log_enabled()) return;
+    static _Atomic uint64_t next_ns;
+    uint64_t now = plat_now_ns(), due = atomic_load_explicit(&next_ns, memory_order_relaxed);
+    if (now < due || !atomic_compare_exchange_strong_explicit(&next_ns, &due, now + 10000000000ull,
+                                                               memory_order_relaxed, memory_order_relaxed)) return;
+    uint64_t resident;
+    pthread_mutex_lock(&decoded_cache_lock);
+    resident = decoded_cache_bytes;
+    pthread_mutex_unlock(&decoded_cache_lock);
+    diag_log_detail("[tex-cache] 10 s: hits=%llu misses=%llu reused=%.2f MiB estimated-CPU-saved=%.2f ms evictions=%llu skipped-large=%llu resident=%.2f/%.2f MiB\n",
+                    (unsigned long long)atomic_exchange_explicit(&decoded_cache_hits, 0, memory_order_relaxed),
+                    (unsigned long long)atomic_exchange_explicit(&decoded_cache_misses, 0, memory_order_relaxed),
+                    (double)atomic_exchange_explicit(&decoded_cache_bytes_reused, 0, memory_order_relaxed) / 1048576.0,
+                    (double)atomic_exchange_explicit(&decoded_cache_ns_saved, 0, memory_order_relaxed) / 1e6,
+                    (unsigned long long)atomic_exchange_explicit(&decoded_cache_evictions, 0, memory_order_relaxed),
+                    (unsigned long long)atomic_exchange_explicit(&decoded_cache_skipped_large, 0, memory_order_relaxed),
+                    resident / 1048576.0, decoded_cache_budget / 1048576.0);
+}
+
 static void run_job(const UpJob *j) {
-    if (j->rec) j->rec->h[j->band] = hash_full(j->src, j->len);
+    bool software_decode = j->conv == CV_BCN || j->conv == CV_ASTC;
+    uint64_t source_hash = 0;
+    if (j->rec || (j->dst && software_decode)) {
+        source_hash = hash_full(j->src, j->len);
+        if (j->rec) j->rec->h[j->band] = source_hash;
+    }
     if (!j->dst) return;
-    bool detail = diag_detailed_log_enabled() && (j->conv == CV_BCN || j->conv == CV_ASTC);
-    uint64_t detail_t0 = detail ? plat_now_ns() : 0;
+    bool detail = diag_detailed_log_enabled() && software_decode;
+    uint64_t detail_t0 = (detail || software_decode) ? plat_now_ns() : 0;
+    pthread_once(&decoded_cache_once, decoded_cache_init);
+    bool cacheable = software_decode && j->output_bytes && j->output_bytes <= DECODE_CACHE_MAX_ENTRY &&
+                     j->output_bytes <= decoded_cache_budget;
+    uint64_t cache_key = cacheable ? decoded_cache_key(j, source_hash) : 0;
+    if (cacheable && decoded_cache_get(j, cache_key)) {
+        decoded_cache_report();
+        if (detail && j->conv == CV_BCN)
+            diag_bc_decode_record(false, 0, 0, 0);  // (cache hit: no CPU decode was performed)
+        return;
+    }
     uint64_t row = (uint64_t)j->wb * j->bpb, n = (uint64_t)j->wb * j->hb * j->d;
     uint8_t *lin = j->conv == CV_NONE ? j->dst : malloc(row * j->hb * j->d + 1);
     if (!lin) {
@@ -884,8 +1030,10 @@ static void run_job(const UpJob *j) {
         astc_decode_ldr(lin, j->w, j->h, j->abw, j->abh, j->srgb, j->dst);
     }
     if (lin != j->dst) free(lin);
+    uint64_t elapsed = (detail || cacheable) ? plat_now_ns() - detail_t0 : 0;
+    if (cacheable) decoded_cache_put(j, cache_key, elapsed);
+    decoded_cache_report();
     if (detail) {
-        uint64_t elapsed = plat_now_ns() - detail_t0;
         if (j->conv == CV_BCN) {
             uint64_t source_bytes = (uint64_t)j->wb * j->hb * j->bpb;
             diag_bc_decode_record(false, source_bytes, j->output_bytes, elapsed);
@@ -1182,12 +1330,12 @@ static uint64_t plan(NvnTexture *t, TexBackend *b, const uint8_t *mem, int mode,
                 if (mode == P_COUNT) continue;
                 uint32_t rows = l.hb - y0 < step ? l.hb - y0 : step;
                 j.hb = rows;
-                if (b->bcn) {
+                if (b->bcn || b->astc_bw) {
                     uint64_t texel_y = (uint64_t)y0 * fi->bh;
                     uint64_t texel_rows = (uint64_t)rows * fi->bh;
                     if (texel_y >= l.h) texel_rows = 0;
                     else if (texel_rows > l.h - texel_y) texel_rows = l.h - texel_y;
-                    j.output_bytes = (uint64_t)l.w * texel_rows * b->bcn_tb;
+                    j.output_bytes = (uint64_t)l.w * texel_rows * (b->bcn ? b->bcn_tb : 4);
                 }
                 if (linear) j.src = src + (uint64_t)y0 * stride, j.len = (uint64_t)(rows - 1) * stride + (uint64_t)l.wb * j.bpb;
                 else j.src = src + (uint64_t)(y0 / gr) * brow, j.len = step == l.hb ? level_bytes : (rows + gr - 1) / gr * brow;
