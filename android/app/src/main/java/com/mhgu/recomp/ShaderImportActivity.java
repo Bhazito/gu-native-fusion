@@ -15,13 +15,16 @@ import java.io.InputStream;
 import java.util.Locale;
 
 /**
- * Imports a user GLSL or ReShade FX file through Android's system document picker. Shader selection and
- * removal stay in Settings -> Shader in-game.
+ * Imports GLSL shaders, ReShade FX effects, and ReShade INI presets.
+ * INI files are stored separately from effect sources; their referenced .fx/.fxh and textures
+ * must be available in the shader library as independent files.
  */
 public final class ShaderImportActivity extends Activity {
     private static final String TAG = "MHGU";
     private static final int PICK_SHADER = 1;
-    private static final long MAX_SHADER_BYTES = 2L << 20;
+    private static final long MAX_GLSL_BYTES = 2L << 20;
+    private static final long MAX_FX_BYTES = 8L << 20;
+    private static final long MAX_INI_BYTES = 4L << 20;
 
     private static native void nativeShaderFilesChanged();
 
@@ -34,7 +37,7 @@ public final class ShaderImportActivity extends Activity {
         try {
             startActivityForResult(pick, PICK_SHADER);
         } catch (Exception e) {
-            Log.e(TAG, "shader picker: " + e);
+            Log.e(TAG, "shader/preset picker: " + e);
             Toast.makeText(this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
             finish();
         }
@@ -46,27 +49,39 @@ public final class ShaderImportActivity extends Activity {
         if (request != PICK_SHADER) return;
         if (result == RESULT_OK && data != null && data.getData() != null) {
             try {
-                String name = displayName(data.getData());
+                Uri uri = data.getData();
+                String name = safeName(displayName(uri));
                 String lower = name.toLowerCase(Locale.ROOT);
                 boolean glsl = lower.endsWith(".glsl");
                 boolean reshade = lower.endsWith(".fx");
-                if (!glsl && !reshade) throw new Exception("Choose a .glsl or ReShade .fx file.");
-                name = safeName(name);
-                lower = name.toLowerCase(Locale.ROOT);
-                glsl = lower.endsWith(".glsl");
-                reshade = lower.endsWith(".fx");
-                if (!glsl && !reshade) throw new Exception("The filename must end in .glsl or .fx.");
-                copyShader(data.getData(), name);
-                if (reshade) selectReShadeEffect(name);
-                else saveFormat("glsl");
-                nativeShaderFilesChanged();  // refresh after the atomic file install succeeds
-                String message = reshade
-                        ? "Imported and selected " + name + ". ReShade FX rendering is not connected yet."
-                        : "Imported " + name + ". Select it in Settings → Shader.";
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                boolean preset = lower.endsWith(".ini");
+                if (!glsl && !reshade && !preset)
+                    throw new Exception("Choose a .glsl shader, ReShade .fx effect, or ReShade .ini preset.");
+
+                File shaderRoot = new File(AppHome.home(this), "shaders");
+                if (preset) {
+                    File presetDir = new File(shaderRoot, "presets");
+                    copyDocument(uri, presetDir, name, MAX_INI_BYTES, "ReShade INI presets");
+                    selectReShadePreset(shaderRoot, name);
+                    nativeShaderFilesChanged();
+                    Toast.makeText(this, "Imported and selected ReShade preset " + name +
+                            ". Install its referenced .fx/.fxh files and textures separately.", Toast.LENGTH_LONG).show();
+                } else {
+                    copyDocument(uri, shaderRoot, name, reshade ? MAX_FX_BYTES : MAX_GLSL_BYTES,
+                            reshade ? "ReShade FX files" : "GLSL files");
+                    if (reshade) {
+                        selectReShadeEffect(shaderRoot, name);
+                        Toast.makeText(this, "Imported and selected " + name +
+                                ". ReShade rendering is still being integrated.", Toast.LENGTH_LONG).show();
+                    } else {
+                        // Importing a GLSL file does not switch the renderer or overwrite the last GLSL selection.
+                        Toast.makeText(this, "Imported " + name + ". Select it in Settings → Shader → GLSL.", Toast.LENGTH_LONG).show();
+                    }
+                    nativeShaderFilesChanged();
+                }
             } catch (Exception e) {
-                Log.e(TAG, "shader import: " + e);
-                Toast.makeText(this, "Shader import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                Log.e(TAG, "shader/preset import: " + e);
+                Toast.makeText(this, "Import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
         finish();
@@ -95,45 +110,50 @@ public final class ShaderImportActivity extends Activity {
         return name;
     }
 
-    private void saveFormat(String format) throws Exception {
-        File dir = new File(AppHome.home(this), "shaders");
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("Cannot create the shaders folder.");
-        File marker = new File(dir, "format.txt");
-        try (FileOutputStream out = new FileOutputStream(marker)) {
-            out.write((format + "\n").getBytes("UTF-8"));
-            out.flush();
-            out.getFD().sync();
-        }
-    }
-
-    private void selectReShadeEffect(String name) throws Exception {
-        saveFormat("reshade");
-        File dir = new File(AppHome.home(this), "shaders");
-        File glsl = new File(dir, "active.txt");
-        if (glsl.exists() && !glsl.delete()) throw new Exception("Cannot disable the active GLSL shader.");
-        File marker = new File(dir, "reshade_active.txt");
-        File tmp = new File(dir, "reshade_active.txt.tmp");
+    private void saveMarker(File root, String markerName, String value) throws Exception {
+        if (!root.isDirectory() && !root.mkdirs()) throw new Exception("Cannot create the shaders folder.");
+        File marker = new File(root, markerName);
+        File tmp = new File(root, markerName + ".tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(name.getBytes("UTF-8"));
+            out.write((value + "\n").getBytes("UTF-8"));
             out.flush();
             out.getFD().sync();
         }
-        if (marker.exists() && !marker.delete()) {
+        // Keep a backup so a failed rename does not destroy a previously saved selection.
+        File backup = new File(root, markerName + ".previous");
+        if (backup.exists() && !backup.delete()) {
             tmp.delete();
-            throw new Exception("Cannot replace the selected ReShade effect.");
+            throw new Exception("Cannot clear the marker backup.");
+        }
+        boolean hadMarker = marker.exists();
+        if (hadMarker && !marker.renameTo(backup)) {
+            tmp.delete();
+            throw new Exception("Cannot back up " + markerName + ".");
         }
         if (!tmp.renameTo(marker)) {
+            if (hadMarker) backup.renameTo(marker);
             tmp.delete();
-            throw new Exception("Cannot save the selected ReShade effect.");
+            throw new Exception("Cannot save " + markerName + ".");
         }
+        if (backup.exists()) backup.delete();
     }
 
-    private void copyShader(Uri uri, String name) throws Exception {
-        File dir = new File(AppHome.home(this), "shaders");
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("Cannot create the shaders folder.");
-        File target = new File(dir, name);
-        File tmp = new File(dir, name + ".importing");
-        File backup = new File(dir, name + ".previous");
+    private void selectReShadeEffect(File root, String name) throws Exception {
+        saveMarker(root, "reshade_active.txt", name);
+        saveMarker(root, "active_system.txt", "reshade");
+    }
+
+    private void selectReShadePreset(File root, String name) throws Exception {
+        saveMarker(root, "active_preset.txt", name);
+        saveMarker(root, "active_system.txt", "reshade");
+    }
+
+    private void copyDocument(Uri uri, File directory, String name, long limit, String kind) throws Exception {
+        if (!directory.isDirectory() && !directory.mkdirs())
+            throw new Exception("Cannot create " + directory.getName() + " folder.");
+        File target = new File(directory, name);
+        File tmp = new File(directory, name + ".importing");
+        File backup = new File(directory, name + ".previous");
         if (tmp.exists() && !tmp.delete()) throw new Exception("Cannot clear the temporary import file.");
 
         long total = 0;
@@ -144,10 +164,7 @@ public final class ShaderImportActivity extends Activity {
             for (int n; (n = in.read(buffer)) != -1; ) {
                 if (n == 0) continue;
                 total += n;
-                long limit = name.toLowerCase(Locale.ROOT).endsWith(".fx") ? (8L << 20) : MAX_SHADER_BYTES;
-                if (total > limit) throw new Exception(name.toLowerCase(Locale.ROOT).endsWith(".fx")
-                        ? "ReShade FX files must be no larger than 8 MB."
-                        : "GLSL files must be no larger than 2 MB.");
+                if (total > limit) throw new Exception(kind + " exceed the " + (limit >> 20) + " MB limit.");
                 out.write(buffer, 0, n);
             }
             out.flush();
@@ -158,7 +175,7 @@ public final class ShaderImportActivity extends Activity {
         }
         if (total == 0) {
             tmp.delete();
-            throw new Exception("The selected shader file is empty.");
+            throw new Exception("The selected file is empty.");
         }
 
         if (backup.exists() && !backup.delete()) {
@@ -168,14 +185,14 @@ public final class ShaderImportActivity extends Activity {
         boolean hadTarget = target.exists();
         if (hadTarget && !target.renameTo(backup)) {
             tmp.delete();
-            throw new Exception("Cannot replace the existing shader.");
+            throw new Exception("Cannot replace the existing file.");
         }
         if (!tmp.renameTo(target)) {
             if (hadTarget) backup.renameTo(target);
             tmp.delete();
-            throw new Exception("Cannot install the shader file.");
+            throw new Exception("Cannot install the imported file.");
         }
         if (backup.exists()) backup.delete();
-        Log.i(TAG, "shader imported through system picker: " + target);
+        Log.i(TAG, "imported " + target);
     }
 }
