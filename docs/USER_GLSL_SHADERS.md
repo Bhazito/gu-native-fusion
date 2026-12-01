@@ -6,32 +6,32 @@ The in-game **Settings → Shader** page has two side-by-side subtabs: **GLSL** 
 
 The renderer is selected independently from each system's remembered files:
 
-- \`shaders/active.txt\` remembers the last GLSL filename.
-- \`shaders/reshade_active.txt\` remembers the last selected \`.fx\` effect.
-- \`shaders/active_preset.txt\` remembers the last imported \`.ini\` preset.
-- \`shaders/active_system.txt\` selects the live renderer: \`builtin\`, \`glsl\`, or \`reshade\`.
+- `shaders/active.txt` remembers the last GLSL filename.
+- `shaders/reshade_active.txt` remembers the last selected `.fx` effect.
+- `shaders/active_preset.txt` remembers the last imported `.ini` preset.
+- `shaders/active_system.txt` selects the live renderer: `builtin`, `glsl`, or `reshade`.
 
 Selecting a GLSL shader activates GLSL and disables ReShade. Selecting a ReShade effect or preset activates ReShade and disables GLSL. **Use built-in renderer** disables both custom renderers without deleting their remembered selections. Merely switching between the two UI subtabs does not change the active renderer.
 
-The GLSL subtab imports \`.glsl\` files. The ReShade subtab's primary import action accepts one \`.ini\` preset. It stores the preset under \`shaders/presets/\`, reads its \`[TECHNIQUES]\`, \`TechniqueSorting\`, \`EffectSearchPaths\`, \`TextureSearchPaths\`, and parameter sections, then scans the shader library for referenced effect sources. A separate action can still import one \`.fx\` file directly.
+The GLSL subtab imports `.glsl` files. The ReShade subtab's primary import action accepts one `.ini` preset. It stores the preset under `shaders/presets/`, reads its `[TECHNIQUES]`, `TechniqueSorting`, `EffectSearchPaths`, `TextureSearchPaths`, and parameter sections, then scans the shader library for referenced effect sources. A separate action can still import one `.fx` file directly. The Android importer also accepts a shader-pack `.zip`, extracts supported `.fx`, `.fxh`, texture, and `.ini` assets under `shaders/presets/<pack>/`, preserves their relative folder structure, and rejects absolute paths, `..` traversal, oversized entries, and unrelated executable files.
 
-**An INI preset does not contain shader source code.** Its referenced \`.fx\` files, \`.fxh\` includes, and external textures must be available separately in the shader library or in the configured search paths. The manager reports each technique as:
+**An INI preset does not contain shader source code.** Its referenced `.fx` files, `.fxh` includes, and external textures must be available separately in the shader library or in the configured search paths. The manager reports each technique as:
 
 - **AVAILABLE** — an effect source exposing the technique was found, its dependencies were found, and the vendored FX compiler accepted it. This is source/compiler availability; it does not mean the Vulkan effect pass is currently rendered.
 - **MISSING** — the effect source or a dependency such as an include or external texture was not found.
 - **UNSUPPORTED** — the discovered source could not be parsed/compiled by the current ReShade FX compiler.
 
-Technique toggles update the matching entry in \`[TECHNIQUES]\` in the imported INI. The original preset is retained in \`shaders/presets/\`. Search-path values are resolved relative to the preset and shader library, plus any usable paths configured in the INI.
+Technique toggles update the matching entry in `[TECHNIQUES]` in the imported INI. The original preset is retained in `shaders/presets/`. Search-path values are resolved relative to the preset and shader library, plus any usable paths configured in the INI.
 
 ## Current ReShade runtime status
 
-The native ReShade FX compiler front end is vendored from the official ReShade source tree (BSD-3-Clause, pinned at \`e28ef90f8179f72b4b1dc6b1512c255b0348b6dd\`). The runtime wrapper can preprocess an \`.fx\` file and its relative \`.fxh\` includes, parse technique/pass declarations, expose uniforms and texture metadata, and generate Vulkan-semantics GLSL for individual shader entry points. The preset parser and dependency scanner now read INI technique configuration and validate discovered effect sources.
+The native ReShade FX compiler front end is vendored from the official ReShade source tree (BSD-3-Clause, pinned at `e28ef90f8179f72b4b1dc6b1512c255b0348b6dd`). The runtime wrapper can preprocess an `.fx` file and its relative `.fxh` includes, parse technique/pass declarations, expose uniforms and texture metadata, and generate Vulkan-semantics GLSL for individual shader entry points. The preset parser and dependency scanner now read INI technique configuration and validate discovered effect sources.
 
 This remains a **preset/import/compiler foundation, not complete ReShade rendering support**. The Vulkan renderer still uses the existing single-pass presentation shader for GLSL. ReShade techniques are listed and their INI enablement can be changed, but the Vulkan multi-pass executor, intermediate render targets, pass pipelines, texture/sampler/uniform descriptors, live parameter editor, and full texture loading are not yet connected. Consequently, selecting a ReShade effect or preset does not currently apply its visual effect to the game image. The app's Android implementation does not use the Windows ReShade DLL injector or add-on DLLs.
 
 ## Switching and importing without restarting
 
-Renderer selection is written to \`active_system.txt\` and checked by the presentation renderer on the next presented frame. When the active renderer is not GLSL, the custom GLSL module is bypassed and the built-in presentation path is used until the ReShade Vulkan runtime is connected. The last GLSL filename remains saved for later activation. No restart is required to change the stored renderer selection.
+Renderer selection is written to `active_system.txt` and checked by the presentation renderer on the next presented frame. When the active renderer is not GLSL, the custom GLSL module is bypassed and the built-in presentation path is used until the ReShade Vulkan runtime is connected. The last GLSL filename remains saved for later activation. No restart is required to change the stored renderer selection.
 
 ## Vulkan GLSL interface
 
