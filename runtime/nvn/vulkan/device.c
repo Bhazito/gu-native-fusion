@@ -1476,6 +1476,7 @@ static void create_swapchain(void) {
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
     if (sc_pass && sf.format != g_vk.sc_format) { vkDestroyRenderPass(g_vk.dev, sc_pass, NULL); sc_pass = VK_NULL_HANDLE; }
     g_vk.sc_format = sf.format;
+    g_vk.sc_color_space = sf.colorSpace;
     g_vk.sc_extent = ext;
     sc_phys = phys, sc_transform = transform;
     if (!sc_pass) {  // the window image: cleared, then presented (copied from for screenshots first)

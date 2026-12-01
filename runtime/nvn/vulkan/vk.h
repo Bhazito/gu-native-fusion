@@ -49,6 +49,7 @@ typedef struct {
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;
     VkFormat sc_format;
+    VkColorSpaceKHR sc_color_space;
     VkExtent2D sc_extent;
     uint32_t sc_count;
     VkImage sc_images[VK_SC_MAX];

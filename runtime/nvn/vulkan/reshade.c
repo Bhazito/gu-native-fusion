@@ -530,6 +530,66 @@ static uint32_t format_bytes(VkFormat format) {
     }
 }
 
+static uint32_t reshade_dxgi_format(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return 2;   /* DXGI_FORMAT_R32G32B32A32_FLOAT */
+    case VK_FORMAT_R32G32B32A32_UINT: return 3;
+    case VK_FORMAT_R32G32B32A32_SINT: return 4;
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return 10;
+    case VK_FORMAT_R16G16B16A16_UNORM: return 11;
+    case VK_FORMAT_R32G32_SFLOAT: return 16;
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return 24;
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return 26;
+    case VK_FORMAT_R8G8B8A8_UNORM: return 28;
+    case VK_FORMAT_R8G8B8A8_SRGB: return 29;
+    case VK_FORMAT_R16G16_SFLOAT: return 34;
+    case VK_FORMAT_R16G16_UNORM: return 35;
+    case VK_FORMAT_R32_SFLOAT: return 41;
+    case VK_FORMAT_R32_UINT: return 42;
+    case VK_FORMAT_R32_SINT: return 43;
+    case VK_FORMAT_R8G8_UNORM: return 49;
+    case VK_FORMAT_R16_SFLOAT: return 54;
+    case VK_FORMAT_R16_UNORM: return 56;
+    case VK_FORMAT_R8_UNORM: return 61;
+    case VK_FORMAT_B8G8R8A8_UNORM: return 87;
+    case VK_FORMAT_B8G8R8A8_SRGB: return 91;
+    default: return 0;
+    }
+}
+
+static uint32_t reshade_color_bit_depth(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+        return 10;
+    case VK_FORMAT_R16_SFLOAT:
+    case VK_FORMAT_R16_UNORM:
+    case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R16G16_UNORM:
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R16G16B16A16_UNORM:
+        return 16;
+    case VK_FORMAT_R8_UNORM:
+    case VK_FORMAT_R8G8_UNORM:
+    case VK_FORMAT_R8G8B8A8_UNORM:
+    case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+        return 8;
+    default:
+        return 16; /* Higher-precision floating-point formats use ReShade's 16-bit tier. */
+    }
+}
+
+static uint32_t reshade_color_space(VkColorSpaceKHR color_space) {
+    switch (color_space) {
+    case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: return 1;
+    case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: return 2;
+    case VK_COLOR_SPACE_HDR10_ST2084_EXT: return 3;
+    case VK_COLOR_SPACE_HDR10_HLG_EXT: return 4;
+    default: return 0;
+    }
+}
+
 static VkFormat view_format(VkFormat format, bool srgb, bool *ok) {
     *ok = true;
     if (format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB)
@@ -2197,7 +2257,7 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                    size_t selected_count,
                                    char *reason, size_t reason_capacity) {
     const size_t passes_before = g_reshade.pass_count;
-    diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=vendored-ReShadeFX/Vulkan-SPIR-V preprocessor=__RESHADE__:60800 __RENDERER__:0x20000 BUFFER_WIDTH:%u BUFFER_HEIGHT:%u\n",
+    diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=vendored-ReShadeFX/Vulkan-SPIR-V preprocessor=__RESHADE__:60800 renderer/gpu/color environment supplied from Vulkan device\n",
                     source_path ? source_path : "", input ? input->width : 0,
                     input ? input->height : 0, input ? input->format : 0,
                     extra_include_count, extra_texture_count, preset_parameter_count, selected_count,
@@ -2252,8 +2312,26 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     for (size_t i = 0; i < extra_texture_count; ++i)
         diag_log_detail("[shader][reshade][detail] FX texture search path[%zu]=%s\n",
                         i, extra_texture_paths[i]);
+    MhguReshadeFxEnvironment environment = {
+        .buffer_width = input->width,
+        .buffer_height = input->height,
+        .vendor_id = g_vk.props.vendorID,
+        .device_id = g_vk.props.deviceID,
+        .renderer_id = 0x20000u |
+            (VK_VERSION_MAJOR(g_vk.props.apiVersion) << 12) |
+            (VK_VERSION_MINOR(g_vk.props.apiVersion) << 8),
+        .application_id = 0,
+        .buffer_color_format = reshade_dxgi_format(input->format),
+        .buffer_color_bit_depth = reshade_color_bit_depth(input->format),
+        .buffer_color_space = reshade_color_space(g_vk.sc_color_space)
+    };
+    diag_log_detail("[shader][reshade][detail] FX environment renderer=%#x vendor=%#x device=%#x application=%#x buffer=%ux%u VkFormat=%d DXGI_FORMAT=%u bit_depth=%u color_space=%u\n",
+                    environment.renderer_id, environment.vendor_id, environment.device_id,
+                    environment.application_id, environment.buffer_width, environment.buffer_height,
+                    input->format, environment.buffer_color_format,
+                    environment.buffer_color_bit_depth, environment.buffer_color_space);
     char diagnostic[4096] = {0};
-    MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(source_path, input->width, input->height,
+    MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(source_path, &environment,
                                                          include_paths, include_count,
                                                          diagnostic, sizeof diagnostic);
     if (!effect) {

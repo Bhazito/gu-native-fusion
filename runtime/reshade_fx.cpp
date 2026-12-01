@@ -46,8 +46,7 @@ std::string format_number(uint32_t value) {
 extern "C" {
 
 MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
-                                            uint32_t buffer_width,
-                                            uint32_t buffer_height,
+                                            const MhguReshadeFxEnvironment *environment,
                                             const char *const *include_paths,
                                             size_t include_path_count,
                                             char *error_buffer,
@@ -73,17 +72,27 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                 preprocessor.add_include_path(std::filesystem::u8path(include_paths[i]));
         }
 
-        // Match the standard ReShade FX preprocessor environment. Width/height
-        // are the current presentation dimensions supplied by the host.
-        // ReShade 6.8.0's version encoding and the standard fxc preprocessor mode.
+        /* ReShade 6.8.0 version encoding, Vulkan renderer family, and host GPU/
+           presentation metadata. An Android application has no equivalent
+           desktop executable stem, so __APPLICATION__ is the documented neutral
+           value used by other ReShade FX hosts. */
+        const uint32_t width = environment ? environment->buffer_width : 1;
+        const uint32_t height = environment ? environment->buffer_height : 1;
         preprocessor.add_macro_definition("__RESHADE__", "60800");
-        /* ReShade documents 0x20000 as the Vulkan renderer family. A Vulkan
-           implementation may expose a higher API-version-specific value, but
-           0x20000 is the portable baseline and selects the correct backend path. */
-        preprocessor.add_macro_definition("__RENDERER__", "131072");
+        preprocessor.add_macro_definition("__VENDOR__", std::to_string(environment ? environment->vendor_id : 0));
+        preprocessor.add_macro_definition("__DEVICE__", std::to_string(environment ? environment->device_id : 0));
+        preprocessor.add_macro_definition("__RENDERER__", std::to_string(environment ? environment->renderer_id : 0x20000));
+        preprocessor.add_macro_definition("__APPLICATION__", std::to_string(environment ? environment->application_id : 0));
         preprocessor.add_macro_definition("__RESHADE_PERFORMANCE_MODE__", "0");
-        preprocessor.add_macro_definition("BUFFER_WIDTH", format_number(buffer_width));
-        preprocessor.add_macro_definition("BUFFER_HEIGHT", format_number(buffer_height));
+        preprocessor.add_macro_definition("BUFFER_WIDTH", format_number(width));
+        preprocessor.add_macro_definition("BUFFER_HEIGHT", format_number(height));
+        preprocessor.add_macro_definition("BUFFER_COLOR_FORMAT",
+                                          std::to_string(environment ? environment->buffer_color_format : 0));
+        const uint32_t bit_depth = environment ? environment->buffer_color_bit_depth : 8;
+        preprocessor.add_macro_definition("BUFFER_COLOR_BIT_DEPTH", std::to_string(bit_depth));
+        preprocessor.add_macro_definition("BUFFER_COLOR_DEPTH", std::to_string(bit_depth));
+        preprocessor.add_macro_definition("BUFFER_COLOR_SPACE",
+                                          std::to_string(environment ? environment->buffer_color_space : 0));
         preprocessor.add_macro_definition("BUFFER_RCP_WIDTH", "(1.0 / BUFFER_WIDTH)");
         preprocessor.add_macro_definition("BUFFER_RCP_HEIGHT", "(1.0 / BUFFER_HEIGHT)");
 

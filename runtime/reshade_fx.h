@@ -13,6 +13,20 @@ extern "C" {
 
 typedef struct MhguReshadeFx MhguReshadeFx;
 
+/* Host-provided preprocessor environment. These mirror the public ReShade FX
+ * macros while keeping the runtime independent of a desktop executable path. */
+typedef struct {
+    uint32_t buffer_width;
+    uint32_t buffer_height;
+    uint32_t vendor_id;
+    uint32_t device_id;
+    uint32_t renderer_id;
+    uint32_t application_id;
+    uint32_t buffer_color_format;      /* DXGI_FORMAT numeric value */
+    uint32_t buffer_color_bit_depth;   /* ReShade convention: 8, 10, or 16 */
+    uint32_t buffer_color_space;       /* 0 unknown, 1 sRGB, 2 scRGB, 3 HDR10 PQ, 4 HDR10 HLG */
+} MhguReshadeFxEnvironment;
+
 typedef struct {
     char name[MHGU_RESHADEFX_NAME_MAX];
     uint32_t pass_count;
@@ -81,8 +95,7 @@ typedef struct {
  * Includes are resolved relative to the effect file, its directory, and the supplied search paths.
  * Returns NULL on failure and writes a diagnostic into error_buffer. */
 MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
-                                            uint32_t buffer_width,
-                                            uint32_t buffer_height,
+                                            const MhguReshadeFxEnvironment *environment,
                                             const char *const *include_paths,
                                             size_t include_path_count,
                                             char *error_buffer,
