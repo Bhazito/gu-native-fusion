@@ -2563,12 +2563,12 @@ static bool user_glsl_filename(const std::string &name) {
 }
 
 static bool user_reshade_filename(const std::string &name) {
-    if (name.empty() || name.size() > 480 || !shader_filename_has_extension(name.substr(name.find_last_of("/\\\\") == std::string::npos
-                                                                                           ? 0 : name.find_last_of("/\\\\") + 1),
-                                                                                 ".fx"))
-        return false;
+    if (name.empty() || name.size() > 480) return false;
+    const size_t separator = name.find_last_of("/\\");
+    const std::string leaf = separator == std::string::npos ? name : name.substr(separator + 1);
+    if (!shader_filename_has_extension(leaf, ".fx")) return false;
     std::string portable = name;
-    std::replace(portable.begin(), portable.end(), '\\\\', '/');
+    std::replace(portable.begin(), portable.end(), '\\', '/');
     if (portable.front() == '/' || portable.find(':') != std::string::npos) return false;
     const std::filesystem::path relative = std::filesystem::u8path(portable);
     for (const auto &part : relative)
