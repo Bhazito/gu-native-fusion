@@ -387,7 +387,7 @@ static void asset_profile_source(const File *f, char *out, size_t size) {
         }
         p++;
     }
-    snprintf(out, size, "base");
+    snprintf(out, size, "%s", f->orig ? "merged-mods" : "base");
 }
 
 static void asset_profile_maybe_log(void) {
