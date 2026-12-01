@@ -367,7 +367,7 @@ static bool relocate(Module *m, bool plugin) {
         LOG("[loader] %s: PLT uses RELA: not loaded\n", m->name);
         return false;
     }
-    int unresolved = 0;
+    int host_bound = 0;
     for (int pass = 0; pass < 2; pass++) {
         uint32_t tab = pass ? jmprel : rel, n = (pass ? pltsz : relsz) / 8;
         if (n && !in_module(m, tab - m->base, (uint64_t)n * 8)) {
@@ -401,14 +401,14 @@ static bool relocate(Module *m, bool plugin) {
             case R_ARM_ABS32: {
                 uint32_t s = resolve(m, si, plugin);
                 ST32(where, s ? s + LD32(where) : 0);
-                if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) unresolved++;
+                if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) host_bound++;
                 break;
             }
             case R_ARM_GLOB_DAT:
             case R_ARM_JUMP_SLOT: {
                 uint32_t s = resolve(m, si, plugin);
                 ST32(where, s);
-                if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) unresolved++;
+                if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) host_bound++;
                 break;
             }
             case R_ARM_TLS_TPOFF32: {  // initial-exec __thread data: the variable's offset from the thread pointer
@@ -443,8 +443,8 @@ static bool relocate(Module *m, bool plugin) {
             }
         }
     }
-    LOG("relocated %-5s (%d imports bound to host functions)\n", m->name, unresolved);
-    diag_log_detail("[loader] relocation complete: %s, %d unresolved/fallback import(s)\n", m->name, unresolved);
+    LOG("relocated %-5s (%d imports bound to host functions)\n", m->name, host_bound);
+    diag_log_detail("[loader] relocation complete: %s, %d imports bound to host functions\n", m->name, host_bound);
     return true;
 }
 
