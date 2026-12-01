@@ -560,6 +560,10 @@ void hitch_frame(int th, float step) {
     totals(now);
 }
 
+void hitch_reset(void) {
+    if (HITCH_ON) atomic_fetch_add_explicit(&g_epoch, 1, memory_order_relaxed);
+}
+
 void hitch_detailed_log_set(bool enabled) {
     if (!enabled) {
         if (!g_env_on && __atomic_exchange_n(&g_hitch_on, 0, __ATOMIC_ACQ_REL))
