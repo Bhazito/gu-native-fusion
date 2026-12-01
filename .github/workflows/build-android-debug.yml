@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - perf/dispatch-jit-log-cleanup
+      - perf/bcn-gpu-decode-mali
     paths-ignore:
       - README.md
       - .github/workflows/build-android-debug.yml
