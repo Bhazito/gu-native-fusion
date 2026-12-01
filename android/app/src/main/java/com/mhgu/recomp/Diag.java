@@ -813,8 +813,15 @@ final class Diag {
             w(out, "\n===== the app's folder (names and sizes) =====\n" + listing(home, 1, 200));
             File crash = new File(home, CRASH_FILE);
             if (crash.isFile()) section(out, crash, "Java crashes (" + CRASH_FILE + ")", 0, 48 << 10);
-            section(out, new File(home, "log.txt"), "this session", HEAD_NOW, TAIL_NOW);
-            section(out, new File(home, "log_prev.txt"), "the session before", HEAD_PREV, TAIL_PREV);
+            File currentLog = new File(home, "log.txt");
+            File previousLog = new File(home, "log_prev.txt");
+            section(out, currentLog, "this session", HEAD_NOW, TAIL_NOW);
+            section(out, previousLog, "the session before", HEAD_PREV, TAIL_PREV);
+            // ReShade selection/compile events can be in the middle of a long session.
+            // Include a bounded, tag-filtered excerpt from the whole log so head/tail
+            // trimming cannot discard the shader diagnostics needed to troubleshoot it.
+            shaderDiagnostics(out, currentLog, 1536 << 10, 12000);
+            shaderDiagnostics(out, previousLog, 512 << 10, 4000);
             File prev2 = new File(home, "log_prev2.txt");
             if (prev2.isFile()) section(out, prev2, "two sessions before", HEAD_PREV2, TAIL_PREV2);
             File built = new File(home, "builder_log.txt");  // (the phone builder's last run: its stages, heat and battery)
@@ -864,8 +871,12 @@ final class Diag {
         File home = AppHome.home(c), txt = LogProvider.report(c, false);
         try (OutputStream out = new FileOutputStream(txt)) {
             w(out, header + "(the full report failed: " + why + ")\n");
-            section(out, new File(home, "log.txt"), "this session", 0, 2 << 20);
-            section(out, new File(home, "log_prev.txt"), "the session before", 0, 2 << 20);
+            File currentLog = new File(home, "log.txt");
+            File previousLog = new File(home, "log_prev.txt");
+            section(out, currentLog, "this session", 0, 2 << 20);
+            section(out, previousLog, "the session before", 0, 2 << 20);
+            shaderDiagnostics(out, currentLog, 1 << 20, 8000);
+            shaderDiagnostics(out, previousLog, 512 << 10, 4000);
         } catch (IOException e) {
             Log.e(TAG, "share log: " + e);
         }
@@ -873,6 +884,49 @@ final class Diag {
     }
 
     private static void w(OutputStream out, String s) throws IOException { out.write(s.getBytes(StandardCharsets.UTF_8)); }
+    /**
+     * Keep shader-specific diagnostics even when a long log's middle is omitted by section().
+     * Reads at most the most recent 64 MiB of each source log and writes only ReShade/depth
+     * lines, with independent output and line caps for the share report.
+     */
+    private static void shaderDiagnostics(OutputStream out, File log, int maxBytes, int maxLines) throws IOException {
+        if (log == null || !log.isFile() || log.length() == 0) return;
+        w(out, "\n===== ReShade and scene-depth diagnostics (" + log.getName() + ") =====\n");
+        final long scanLimit = 64L << 20;
+        final long scanStart = Math.max(0L, log.length() - scanLimit);
+        int writtenLines = 0;
+        int writtenBytes = 0;
+        boolean truncated = false;
+        try (FileInputStream file = new FileInputStream(log)) {
+            if (scanStart > 0) {
+                file.getChannel().position(scanStart);
+            }
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(file, StandardCharsets.UTF_8), 1 << 16)) {
+                if (scanStart > 0) reader.readLine(); // discard a possible partial first line
+                for (String line; (line = reader.readLine()) != null; ) {
+                    boolean relevant = line.contains("[shader][reshade]") ||
+                            line.contains("[shader] depthTex:") ||
+                            line.contains("[shader][detail] paired scene depth") ||
+                            line.contains("[shader][detail] scene depth");
+                    if (!relevant) continue;
+                    if (line.length() > 8192) line = line.substring(0, 8192) + " [line truncated]";
+                    int bytes = line.getBytes(StandardCharsets.UTF_8).length + 1;
+                    if (writtenLines >= maxLines || writtenBytes + bytes > maxBytes) {
+                        truncated = true;
+                        break;
+                    }
+                    w(out, line + "\n");
+                    writtenLines++;
+                    writtenBytes += bytes;
+                }
+            }
+        }
+        w(out, "[diag] included " + writtenLines + " shader diagnostic line(s)" +
+                (scanStart > 0 ? "; older than the most recent 64 MiB was not scanned" : "") +
+                (truncated ? "; excerpt reached its size/line limit" : "") + "\n");
+    }
+
 
     private static String indent(String s) { return "     " + s.replace("\n", "\n     ").replaceAll("\\s+$", "") + "\n"; }
 
