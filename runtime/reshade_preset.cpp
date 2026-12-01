@@ -499,7 +499,7 @@ bool load_preset(const std::filesystem::path &preset_path,
             }
         }
         if (technique.status == "MISSING") ++out.missing_technique_count;
-        if (technique.status == "UNSUPPORTED") ++out.unsupported_effect_count;
+        if (technique.status == "UNSUPPORTED") ++out.unsupported_technique_count;
         out.techniques.push_back(std::move(technique));
     }
     return true;
