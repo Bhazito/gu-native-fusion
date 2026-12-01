@@ -2208,7 +2208,7 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
         const bool requires_atomic = atomic_storage_bindings[storage_binding->binding];
         const bool format_atomic_support =
             (vk_format_features(texture->backend.format) & VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT) != 0;
-        diag_log_detail("[shader][reshade][detail] compute storage atomic technique=%s pass=%s binding=%u texture=%s vk_format=%d atomic_required=%u format_atomic_support=%u\\n",
+        diag_log_detail("[shader][reshade][detail] compute storage atomic technique=%s pass=%s binding=%u texture=%s vk_format=%d atomic_required=%u format_atomic_support=%u\n",
                         pass->technique_name, pass->pass_name, storage_binding->binding,
                         texture->info.unique_name, texture->backend.format,
                         (unsigned)requires_atomic, (unsigned)format_atomic_support);
