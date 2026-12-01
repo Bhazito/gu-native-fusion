@@ -414,15 +414,25 @@ bool load_preset(const std::filesystem::path &preset_path,
         } else if (key == "texturesearchpaths") {
             auto paths = split_paths(item.value);
             out.texture_search_paths.insert(out.texture_search_paths.end(), paths.begin(), paths.end());
-        } else if (section == "techniques" && key == "techniquesorting") {
+        } else if (key == "techniquesorting") {
+            // Older ReShade presets place Techniques/TechniqueSorting at the INI root;
+            // newer presets may put them under [TECHNIQUES].
             explicit_sorting = item.value;
+        } else if (key == "techniques" && section != "techniques") {
+            // Legacy format: Techniques is a comma-separated list of enabled
+            // TechniqueName@Effect.fx identifiers, not one boolean per line.
+            for (const auto &name : split_sorting(item.value)) {
+                const std::string canonical = lower(name);
+                if (!enabled.count(canonical)) technique_names.push_back(name);
+                enabled[canonical] = true;
+            }
         } else if (section == "techniques") {
             const std::string canonical = lower(item.key);
             if (!enabled.count(canonical)) technique_names.push_back(item.key);
             enabled[canonical] = ini_bool(item.value);
-        } else if (section != "techniques") {
+        } else {
             // Retain every other preset/effect setting (including GENERAL, VARIABLES,
-            // INPUT, and effect parameter sections) instead of silently discarding fields.
+            // INPUT, hotkeys, and per-effect parameter sections) instead of discarding fields.
             out.parameters.push_back({item.section, item.key, item.value});
         }
     }
