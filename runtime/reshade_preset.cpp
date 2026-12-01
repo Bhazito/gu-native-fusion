@@ -582,12 +582,17 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     MhguReshadePresetTechnique *items,
     size_t item_capacity,
     size_t *item_count,
+    char (*include_paths)[MHGU_RESHADE_PRESET_PATH_MAX],
+    size_t include_capacity,
+    size_t *include_count,
     char *error_buffer,
     size_t error_capacity) {
     if (item_count) *item_count = 0;
+    if (include_count) *include_count = 0;
     if (error_buffer && error_capacity) error_buffer[0] = '\0';
     if (!preset_path || !*preset_path || !shader_root || !items || !item_count ||
-        !item_capacity || !error_buffer || error_capacity < 2) {
+        !item_capacity || !include_paths || !include_capacity || !include_count ||
+        !error_buffer || error_capacity < 2) {
         if (error_buffer && error_capacity)
             std::snprintf(error_buffer, error_capacity, "invalid preset resolver arguments");
         return -1;
@@ -596,6 +601,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     static std::mutex cache_mutex;
     static std::string cached_key;
     static std::vector<MhguReshadePresetTechnique> cached_items;
+    static std::vector<std::string> cached_include_paths;
     static std::string cached_error;
     static int cached_result = 0;
 
@@ -613,10 +619,13 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         key += '\n';
     };
 
-    auto make_cache_key = [&](const std::vector<MhguReshadePresetTechnique> &resolved) {
+    auto make_cache_key = [&](const std::vector<MhguReshadePresetTechnique> &resolved,
+                              const std::vector<std::string> &search_paths) {
         std::string key = std::string(preset_path) + "\n" + shader_root + "\n";
         append_metadata(key, std::filesystem::u8path(preset_path));
         append_metadata(key, std::filesystem::u8path(shader_root));
+        for (const auto &path : search_paths)
+            append_metadata(key, std::filesystem::u8path(path));
         for (const auto &entry : resolved) {
             const auto path = std::filesystem::u8path(entry.effect_path);
             append_metadata(key, path);
@@ -625,26 +634,31 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         return key;
     };
 
-    // The renderer polls this bridge every frame. Cache parsed/compiled preset
-    // metadata, but include source file timestamps so editing an active .fx
-    // invalidates the runtime pipeline without recompiling every frame.
-    if (!cached_key.empty() && cached_key == make_cache_key(cached_items)) {
-        if (cached_items.size() > item_capacity) {
+    // The renderer polls this bridge every frame. Keep parsing and validation
+    // cached, but invalidate when the preset, effect files, or search directories change.
+    if (!cached_key.empty() && cached_key == make_cache_key(cached_items, cached_include_paths)) {
+        if (cached_items.size() > item_capacity ||
+            cached_include_paths.size() > include_capacity) {
             std::snprintf(error_buffer, error_capacity,
-                          "preset has more than %zu enabled techniques", item_capacity);
+                          "preset exceeds the runtime technique/include-path capacity");
             return -1;
         }
         if (!cached_error.empty())
             std::snprintf(error_buffer, error_capacity, "%s", cached_error.c_str());
         if (!cached_items.empty())
             std::copy(cached_items.begin(), cached_items.end(), items);
+        for (size_t i = 0; i < cached_include_paths.size(); ++i)
+            std::snprintf(include_paths[i], MHGU_RESHADE_PRESET_PATH_MAX, "%s",
+                          cached_include_paths[i].c_str());
         *item_count = cached_items.size();
+        *include_count = cached_include_paths.size();
         return cached_result;
     }
 
     mhgu::reshade::PresetInfo preset;
     std::string error;
     std::vector<MhguReshadePresetTechnique> resolved;
+    std::vector<std::string> search_paths;
     int result = 1;
     if (!mhgu::reshade::load_preset(std::filesystem::u8path(preset_path),
                                     std::filesystem::u8path(shader_root),
@@ -652,33 +666,54 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         error = error.empty() ? "could not parse ReShade preset" : error;
         result = -1;
     } else {
-        resolved.reserve(preset.techniques.size());
-        for (const auto &technique : preset.techniques) {
-            if (!technique.enabled) continue;
-            if (technique.status != "AVAILABLE" || technique.source_path.empty()) {
-                error = "enabled technique '" + technique.name + "' is " +
-                        (technique.status.empty() ? std::string("unavailable") : technique.status) +
-                        ": " + technique.diagnostic;
+        const auto roots = mhgu::reshade::build_search_roots(
+            std::filesystem::u8path(preset_path),
+            std::filesystem::u8path(shader_root),
+            preset.effect_search_paths);
+        for (const auto &root : roots) {
+            const std::string path = root.lexically_normal().string();
+            if (path.empty() || path.size() >= MHGU_RESHADE_PRESET_PATH_MAX) {
+                error = "an EffectSearchPaths entry exceeds the runtime path limit";
                 result = -1;
                 break;
             }
-            MhguReshadePresetTechnique entry = {};
-            const std::string path = technique.source_path.lexically_normal().string();
-            if (path.empty() || path.size() >= sizeof(entry.effect_path) ||
-                technique.name.empty() || technique.name.size() >= sizeof(entry.technique_name)) {
-                error = "technique '" + technique.name +
-                        "' has a path or name exceeding the runtime limit";
+            if (search_paths.size() >= include_capacity) {
+                error = "preset has too many EffectSearchPaths entries for the Vulkan runtime";
                 result = -1;
                 break;
             }
-            std::snprintf(entry.effect_path, sizeof(entry.effect_path), "%s", path.c_str());
-            std::snprintf(entry.technique_name, sizeof(entry.technique_name), "%s",
-                          technique.name.c_str());
-            resolved.push_back(entry);
-            if (resolved.size() > item_capacity) {
-                error = "preset has more enabled techniques than the runtime capacity";
-                result = -1;
-                break;
+            search_paths.push_back(path);
+        }
+
+        if (result > 0) {
+            resolved.reserve(preset.techniques.size());
+            for (const auto &technique : preset.techniques) {
+                if (!technique.enabled) continue;
+                if (technique.status != "AVAILABLE" || technique.source_path.empty()) {
+                    error = "enabled technique '" + technique.name + "' is " +
+                            (technique.status.empty() ? std::string("unavailable") : technique.status) +
+                            ": " + technique.diagnostic;
+                    result = -1;
+                    break;
+                }
+                MhguReshadePresetTechnique entry = {};
+                const std::string path = technique.source_path.lexically_normal().string();
+                if (path.empty() || path.size() >= sizeof(entry.effect_path) ||
+                    technique.name.empty() || technique.name.size() >= sizeof(entry.technique_name)) {
+                    error = "technique '" + technique.name +
+                            "' has a path or name exceeding the runtime limit";
+                    result = -1;
+                    break;
+                }
+                std::snprintf(entry.effect_path, sizeof(entry.effect_path), "%s", path.c_str());
+                std::snprintf(entry.technique_name, sizeof(entry.technique_name), "%s",
+                              technique.name.c_str());
+                resolved.push_back(entry);
+                if (resolved.size() > item_capacity) {
+                    error = "preset has more enabled techniques than the runtime capacity";
+                    result = -1;
+                    break;
+                }
             }
         }
         if (result > 0 && resolved.empty()) {
@@ -688,15 +723,20 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     }
 
     cached_items = result > 0 ? resolved : std::vector<MhguReshadePresetTechnique>();
+    cached_include_paths = result >= 0 ? search_paths : std::vector<std::string>();
     cached_error = error;
     cached_result = result;
-    cached_key = make_cache_key(cached_items);
+    cached_key = make_cache_key(cached_items, cached_include_paths);
 
     if (!cached_error.empty())
         std::snprintf(error_buffer, error_capacity, "%s", cached_error.c_str());
     if (!cached_items.empty())
         std::copy(cached_items.begin(), cached_items.end(), items);
+    for (size_t i = 0; i < cached_include_paths.size(); ++i)
+        std::snprintf(include_paths[i], MHGU_RESHADE_PRESET_PATH_MAX, "%s",
+                      cached_include_paths[i].c_str());
     *item_count = cached_items.size();
+    *include_count = cached_include_paths.size();
     return cached_result;
 }
 

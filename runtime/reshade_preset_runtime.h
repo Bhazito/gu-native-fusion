@@ -9,6 +9,7 @@ extern "C" {
 #define MHGU_RESHADE_PRESET_MAX_TECHNIQUES 256
 #define MHGU_RESHADE_PRESET_PATH_MAX 1024
 #define MHGU_RESHADE_PRESET_NAME_MAX 128
+#define MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS 32
 
 typedef struct {
     char effect_path[MHGU_RESHADE_PRESET_PATH_MAX];
@@ -23,6 +24,9 @@ int mhgu_reshade_preset_resolve_runtime(
     MhguReshadePresetTechnique *items,
     size_t item_capacity,
     size_t *item_count,
+    char (*include_paths)[MHGU_RESHADE_PRESET_PATH_MAX],
+    size_t include_capacity,
+    size_t *include_count,
     char *error_buffer,
     size_t error_capacity);
 
