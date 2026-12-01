@@ -87,6 +87,21 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
         preprocessor.add_macro_definition("BUFFER_RCP_WIDTH", "(1.0 / BUFFER_WIDTH)");
         preprocessor.add_macro_definition("BUFFER_RCP_HEIGHT", "(1.0 / BUFFER_HEIGHT)");
 
+        /* Preserve the compatibility aliases used by older ReShade/GShade FX packs.
+           These are the same legacy sampling aliases injected by ReShade's runtime. */
+        if (!preprocessor.append_string(
+                "#define tex2Doffset(s, coords, offset) tex2D(s, coords, offset)\n"
+                "#define tex2Dlodoffset(s, coords, offset) tex2Dlod(s, coords, offset)\n"
+                "#define tex2Dgather(s, t, c) tex2Dgather##c(s, t)\n"
+                "#define tex2Dgatheroffset(s, t, o, c) tex2Dgather##c(s, t, o)\n"
+                "#define tex2Dgather0 tex2DgatherR\n"
+                "#define tex2Dgather1 tex2DgatherG\n"
+                "#define tex2Dgather2 tex2DgatherB\n"
+                "#define tex2Dgather3 tex2DgatherA\n")) {
+            copy_text(error_buffer, error_capacity, preprocessor.errors());
+            return nullptr;
+        }
+
         if (!preprocessor.append_file(effect->source_path)) {
             copy_text(error_buffer, error_capacity, preprocessor.errors());
             return nullptr;
