@@ -1506,7 +1506,7 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
         }
         sampler->filter = (uint32_t)sampler_info.filter;
         sampler->anisotropy_requested = (sampler->filter & 0x40u) != 0;
-        sampler->linear_filter_requested = (sampler->filter & (0x04u | 0x10u | 0x40u)) != 0;
+        sampler->linear_filter_requested = (sampler->filter & (0x01u | 0x04u | 0x10u | 0x40u)) != 0;
         sampler->sampler = create_reshade_sampler(&sampler_info, source_levels, false,
                                                    &sampler->anisotropy_active);
         if (!sampler->sampler) {
@@ -2225,7 +2225,8 @@ void vk_reshade_poll(TexBackend *input) {
                                 (unsigned)sampler->scene_depth, (unsigned)sampler->srgb,
                                 sampler->filter, (unsigned)sampler->linear_filter_requested,
                                 (unsigned)(sampler->nearest_sampler != VK_NULL_HANDLE),
-                                (unsigned)sampler->anisotropy_requested, (unsigned)sampler->anisotropy_active,
+                                (unsigned)sampler->anisotropy_requested,
+                                (unsigned)(sampler->anisotropy_active && !sampler->filter_fallback_active),
                                 (unsigned)sampler->filter_fallback_active);
             }
         }
