@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <new>
@@ -62,8 +63,9 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
 
         // Match the standard ReShade FX preprocessor environment. Width/height
         // are the current presentation dimensions supplied by the host.
+        // ReShade 6.8.0's version encoding and the standard fxc preprocessor mode.
         preprocessor.add_macro_definition("__RESHADE__", "60800");
-        preprocessor.add_macro_definition("__RESHADE_PERFORMANCE_MODE__", "1");
+        preprocessor.add_macro_definition("__RESHADE_PERFORMANCE_MODE__", "0");
         preprocessor.add_macro_definition("BUFFER_WIDTH", format_number(buffer_width));
         preprocessor.add_macro_definition("BUFFER_HEIGHT", format_number(buffer_height));
         preprocessor.add_macro_definition("BUFFER_RCP_WIDTH", "(1.0 / BUFFER_WIDTH)");
