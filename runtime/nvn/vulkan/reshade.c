@@ -240,7 +240,6 @@ static bool format_supports_target(VkFormat format, uint32_t levels) {
                                  VK_IMAGE_USAGE_SAMPLED_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (levels > 1) required |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (vk_usage_supported(format, required) != required) return false;
     if (levels > 1) {
         VkFormatFeatureFlags features = vk_format_features(format);
@@ -324,6 +323,7 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = format,
         .extent = {width, height, 1},

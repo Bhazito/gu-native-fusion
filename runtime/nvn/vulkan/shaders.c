@@ -271,7 +271,7 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
         i += wc;
     }
     int cnt = 0;
-    for (uint32_t id = 0; id < bound && cnt < max; id++) {
+    for (uint32_t id = 0; id < bound; id++) {
         if (op[id] != OP_VARIABLE || binding[id] < 0) continue;
         uint32_t t = ref[ref[id]];  // pointee
         while (t < bound && (op[t] == OP_TYPE_ARRAY || op[t] == OP_TYPE_RUNTIME_ARRAY)) t = ref[t];
@@ -283,10 +283,12 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
         else if (op[t] == OP_TYPE_STRUCT && (sc[id] == SC_STORAGE_BUFFER || (flags[t] & 2))) dt = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         else if (op[t] == OP_TYPE_STRUCT && sc[id] == SC_UNIFORM) dt = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         else continue;
-        out[cnt++] = (VkBindingInfo){(uint32_t)(set[id] < 0 ? 0 : set[id]), (uint32_t)binding[id], dt};
+        if (cnt < max)
+            out[cnt] = (VkBindingInfo){(uint32_t)(set[id] < 0 ? 0 : set[id]), (uint32_t)binding[id], dt};
+        cnt++;
     }
     free(binding); free(set); free(flags); free(op); free(ref); free(sc);
-    return cnt;
+    return cnt > max ? max + 1 : cnt;
 }
 
 VkDescriptorSetLayout vk_set_layout(const VkBindingInfo *b, int n, uint32_t set, VkShaderStageFlags stages) {
