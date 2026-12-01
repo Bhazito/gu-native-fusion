@@ -2580,6 +2580,24 @@ static bool user_shader_filename(const std::string &name) {
     return user_glsl_filename(name) || user_reshade_filename(name);
 }
 
+static bool safe_relative_shader_asset(const std::string &name, const char *extension) {
+    if (name.empty() || name.size() > 480) return false;
+    const size_t separator = name.find_last_of("/\\");
+    const std::string leaf = separator == std::string::npos ? name : name.substr(separator + 1);
+    if (!shader_filename_has_extension(leaf, extension)) return false;
+    std::string portable = name;
+    std::replace(portable.begin(), portable.end(), '\\', '/');
+    if (portable.front() == '/' || portable.find(':') != std::string::npos) return false;
+    const std::filesystem::path relative = std::filesystem::u8path(portable);
+    for (const auto &part : relative)
+        if (part == ".." || part == "." || part.empty()) return false;
+    return true;
+}
+
+static bool user_reshade_preset_filename(const std::string &name) {
+    return safe_relative_shader_asset(name, ".ini");
+}
+
 static std::string read_shader_marker(const char *filename) {
     const auto marker = user_shader_directory() / filename;
     char value[512] = {0};
@@ -2605,9 +2623,7 @@ static std::string selected_reshade_effect_name() {
 
 static std::string selected_reshade_preset_name() {
     const std::string name = read_shader_marker("active_preset.txt");
-    if (name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos)
-        return {};
-    return shader_filename_has_extension(name, ".ini") ? name : std::string();
+    return user_reshade_preset_filename(name) ? name : std::string();
 }
 
 static std::string active_reshade_kind() {
@@ -2872,8 +2888,7 @@ static bool set_active_reshade_effect(const std::string &name) {
 }
 
 static bool set_active_reshade_preset(const std::string &name) {
-    if (!shader_filename_has_extension(name, ".ini") ||
-        name.find('/') != std::string::npos || name.find('\\') != std::string::npos) return false;
+    if (!user_reshade_preset_filename(name)) return false;
     if (!save_user_shader_marker("active_preset.txt", name)) return false;
     if (!save_user_shader_marker("active_reshade_kind.txt", "preset")) return false;
     return set_active_shader_system("reshade");
