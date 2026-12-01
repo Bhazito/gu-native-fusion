@@ -241,7 +241,9 @@ enum { SC_UNIFORM_CONSTANT = 0, SC_UNIFORM = 2, SC_STORAGE_BUFFER = 12 };
 int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
     if (!spv || n < 5 || spv[0] != 0x07230203 || !out || max < 0) return -1;
     const uint32_t bound = spv[3];
-    if (!bound || bound > (1u << 20)) return -1;
+    /* Bound temporary SPIR-V reflection memory on mobile; normal ReShade entries
+       are far below this ID count, while malformed modules cannot force huge arrays. */
+    if (!bound || bound > (1u << 18)) return -1;
 
     int32_t *binding = malloc((size_t)bound * sizeof *binding);
     int32_t *set = malloc((size_t)bound * sizeof *set);
