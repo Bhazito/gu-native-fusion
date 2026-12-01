@@ -151,7 +151,7 @@ set_source_files_properties(${IMGUI_SRC} ${S}/runtime/overlay.cpp ${S}/runtime/s
   ${S}/runtime/perfstats.cpp ${S}/runtime/hunt_overlay.cpp PROPERTIES
   COMPILE_OPTIONS "-O2;-fvisibility=hidden;-w")
 set_source_files_properties(${S}/runtime/nvn/vulkan/vma.cpp PROPERTIES COMPILE_OPTIONS "-O2;-w")
-set_source_files_properties(${S}/runtime/reshade_fx.cpp ${RESHADEFX_SRC} PROPERTIES
+set_source_files_properties(${S}/runtime/reshade_fx.cpp ${S}/runtime/reshade_preset.cpp ${RESHADEFX_SRC} PROPERTIES
   COMPILE_OPTIONS "-O2;-w;-std=c++17")
 set_source_files_properties(${FSR_C} PROPERTIES COMPILE_OPTIONS "-O2;-w;-std=c11")
 if(WIN32)
