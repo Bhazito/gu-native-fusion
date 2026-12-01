@@ -794,9 +794,11 @@ static void SDLCALL shader_picked(void *ud, const char *const *list, int filter)
     bool ok = true;
     if (reshade) {
         ok = shader_write_marker("shaders/reshade_active.txt", name) &&
+             shader_write_marker("shaders/active_reshade_kind.txt", "effect") &&
              shader_write_marker("shaders/active_system.txt", "reshade");
     } else if (preset) {
         ok = shader_write_marker("shaders/active_preset.txt", name) &&
+             shader_write_marker("shaders/active_reshade_kind.txt", "preset") &&
              shader_write_marker("shaders/active_system.txt", "reshade");
     }
     if (!ok) {
