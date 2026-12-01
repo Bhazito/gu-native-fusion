@@ -8,6 +8,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #ifdef __ANDROID__
+#include <errno.h>
+#include <dirent.h>
+#include <strings.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <dlfcn.h>
@@ -218,6 +221,180 @@ static bool safe_asset_relative(const char *source, char *out, size_t capacity) 
     out[length] = '\0';
     return true;
 }
+
+#ifdef __ANDROID__
+#define RESHADE_MAX_TEXTURE_ROOTS 160
+#define RESHADE_MAX_PACKAGE_SCAN_ENTRIES 4096
+#define RESHADE_MAX_PACKAGE_SCAN_DEPTH 12
+
+static void add_texture_root(char roots[RESHADE_MAX_TEXTURE_ROOTS][1600],
+                             size_t *count, const char *directory) {
+    if (!roots || !count || !directory || !*directory ||
+        *count >= RESHADE_MAX_TEXTURE_ROOTS) return;
+    size_t length = strlen(directory);
+    while (length > 1 && (directory[length - 1] == '/' || directory[length - 1] == '\\')) --length;
+    if (!length || length >= sizeof roots[0]) return;
+    char candidate[1600];
+    memcpy(candidate, directory, length);
+    candidate[length] = '\0';
+    for (size_t i = 0; i < *count; ++i)
+        if (same_text_ci(roots[i], candidate)) return;
+    snprintf(roots[*count], sizeof roots[*count], "%s", candidate);
+    ++*count;
+}
+
+static void add_texture_root_child(char roots[RESHADE_MAX_TEXTURE_ROOTS][1600],
+                                   size_t *count, const char *directory,
+                                   const char *child) {
+    if (!directory || !*directory || !child || !*child ||
+        *count >= RESHADE_MAX_TEXTURE_ROOTS) return;
+    char path[1600];
+    int n = snprintf(path, sizeof path, "%s/%s", directory, child);
+    if (n > 0 && (size_t)n < sizeof path) add_texture_root(roots, count, path);
+}
+
+static bool derive_library_package_root(const char *effect_path, const char *shader_root,
+                                        char *package_root, size_t capacity) {
+    if (!effect_path || !shader_root || !package_root || !capacity) return false;
+    package_root[0] = '\0';
+    size_t root_length = strlen(shader_root);
+    if (!root_length || strncmp(effect_path, shader_root, root_length) != 0 ||
+        effect_path[root_length] != '/') return false;
+    const char *relative = effect_path + root_length + 1;
+    if (strlen(relative) < 9 ||
+        tolower((unsigned char)relative[0]) != 'l' ||
+        tolower((unsigned char)relative[1]) != 'i' ||
+        tolower((unsigned char)relative[2]) != 'b' ||
+        tolower((unsigned char)relative[3]) != 'r' ||
+        tolower((unsigned char)relative[4]) != 'a' ||
+        tolower((unsigned char)relative[5]) != 'r' ||
+        tolower((unsigned char)relative[6]) != 'y' ||
+        relative[7] != '/')
+        return false;
+    const char *name = relative + 8;
+    const char *slash = strchr(name, '/');
+    if (!slash || slash == name) return false;
+    size_t name_length = (size_t)(slash - name);
+    int n = snprintf(package_root, capacity, "%s/library/%.*s",
+                     shader_root, (int)name_length, name);
+    return n > 0 && (size_t)n < capacity;
+}
+
+/* Resolve each component case-insensitively without following symlinks. This handles
+   Windows-authored TextureSearchPaths on Android's case-sensitive filesystem. */
+static bool resolve_asset_case_insensitive(const char *root, const char *relative,
+                                           char *resolved, size_t resolved_capacity) {
+    if (!root || !*root || !relative || !*relative || !resolved || !resolved_capacity)
+        return false;
+    struct stat root_stat = {0};
+    if (lstat(root, &root_stat) != 0 || !S_ISDIR(root_stat.st_mode) || S_ISLNK(root_stat.st_mode))
+        return false;
+
+    char current[1600];
+    if (snprintf(current, sizeof current, "%s", root) <= 0) return false;
+    size_t root_length = strlen(current);
+    while (root_length > 1 && current[root_length - 1] == '/') current[--root_length] = '\0';
+
+    const char *part = relative;
+    while (*part) {
+        const char *slash = strchr(part, '/');
+        size_t part_length = slash ? (size_t)(slash - part) : strlen(part);
+        if (!part_length || part_length >= 512) return false;
+
+        DIR *directory = opendir(current);
+        if (!directory) return false;
+        char match[512] = {0};
+        size_t matches = 0;
+        struct dirent *entry;
+        while ((entry = readdir(directory)) != NULL) {
+            if (entry->d_name[0] == '.' && (!entry->d_name[1] ||
+                (entry->d_name[1] == '.' && !entry->d_name[2]))) continue;
+            if (strlen(entry->d_name) == part_length &&
+                strncasecmp(entry->d_name, part, part_length) == 0) {
+                if (++matches > 1) break;
+                snprintf(match, sizeof match, "%s", entry->d_name);
+            }
+        }
+        closedir(directory);
+        if (matches != 1 || !match[0]) return false;
+
+        size_t current_length = strlen(current);
+        int n = snprintf(current + current_length, sizeof current - current_length,
+                         "%s%s", current_length == 1 && current[0] == '/' ? "" : "/", match);
+        if (n <= 0 || (size_t)n >= sizeof current - current_length) return false;
+
+        struct stat item_stat = {0};
+        if (lstat(current, &item_stat) != 0 || S_ISLNK(item_stat.st_mode)) return false;
+        if (slash) {
+            if (!S_ISDIR(item_stat.st_mode)) return false;
+            part = slash + 1;
+        } else {
+            if (!S_ISREG(item_stat.st_mode) || item_stat.st_size <= 0 ||
+                (uint64_t)item_stat.st_size > (64u << 20)) return false;
+            if (strlen(current) + 1 > resolved_capacity) return false;
+            snprintf(resolved, resolved_capacity, "%s", current);
+            return true;
+        }
+    }
+    return false;
+}
+
+typedef struct {
+    const char *wanted;
+    char *match;
+    size_t match_capacity;
+    size_t entries;
+    size_t matches;
+} TextureBasenameSearch;
+
+static void find_texture_basename_recursive(const char *root, const char *directory,
+                                            unsigned depth, TextureBasenameSearch *search) {
+    (void)root; // All child paths are formed only beneath the already selected package root.
+    if (!root || !directory || !search || depth > RESHADE_MAX_PACKAGE_SCAN_DEPTH ||
+        search->entries >= RESHADE_MAX_PACKAGE_SCAN_ENTRIES || search->matches > 1)
+        return;
+    DIR *dir = opendir(directory);
+    if (!dir) return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL &&
+           search->entries < RESHADE_MAX_PACKAGE_SCAN_ENTRIES && search->matches <= 1) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") ||
+            entry->d_name[0] == '.') continue;
+        ++search->entries;
+        char path[1600];
+        int n = snprintf(path, sizeof path, "%s/%s", directory, entry->d_name);
+        if (n <= 0 || (size_t)n >= sizeof path) continue;
+        struct stat item_stat = {0};
+        if (lstat(path, &item_stat) != 0 || S_ISLNK(item_stat.st_mode)) continue;
+        if (S_ISDIR(item_stat.st_mode)) {
+            find_texture_basename_recursive(root, path, depth + 1, search);
+        } else if (S_ISREG(item_stat.st_mode) && item_stat.st_size > 0 &&
+                   (uint64_t)item_stat.st_size <= (64u << 20) &&
+                   same_text_ci(entry->d_name, search->wanted)) {
+            ++search->matches;
+            if (search->matches == 1 && strlen(path) + 1 <= search->match_capacity)
+                snprintf(search->match, search->match_capacity, "%s", path);
+        }
+    }
+    closedir(dir);
+}
+
+static bool find_unique_texture_basename(const char *package_root, const char *relative,
+                                         char *resolved, size_t resolved_capacity) {
+    if (!package_root || !*package_root || !relative || !*relative ||
+        !resolved || !resolved_capacity) return false;
+    resolved[0] = ' ';
+    struct stat root_stat = {0};
+    if (lstat(package_root, &root_stat) != 0 || !S_ISDIR(root_stat.st_mode) ||
+        S_ISLNK(root_stat.st_mode)) return false;
+    const char *leaf = strrchr(relative, '/');
+    leaf = leaf ? leaf + 1 : relative;
+    TextureBasenameSearch search = {leaf, resolved, resolved_capacity, 0, 0};
+    find_texture_basename_recursive(package_root, package_root, 0, &search);
+    return search.matches == 1 && resolved[0] != '\0';
+}
+
+#endif
 
 static bool backbuffer_semantic(const MhguReshadeFxTextureInfo *texture) {
     if (!texture) return false;
@@ -444,6 +621,164 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
 }
 
 #ifdef __ANDROID__
+static uint32_t dds_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint8_t dds_channel(uint32_t value, uint32_t mask, uint8_t fallback) {
+    if (!mask) return fallback;
+    unsigned shift = 0;
+    while (shift < 32 && ((mask >> shift) & 1u) == 0) ++shift;
+    uint32_t channel_mask = mask >> shift;
+    uint32_t channel = (value & mask) >> shift;
+    if (!channel_mask) return fallback;
+    return (uint8_t)(((uint64_t)channel * 255u + channel_mask / 2u) / channel_mask);
+}
+
+static bool read_exact_fd(int fd, void *buffer, size_t bytes) {
+    uint8_t *out = (uint8_t *)buffer;
+    size_t done = 0;
+    while (done < bytes) {
+        ssize_t n = read(fd, out + done, bytes - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += (size_t)n;
+    }
+    return true;
+}
+
+/* The supplied Stormshade SMAA assets use ordinary DDS RGB24 and L8 data.
+   Decode only the base image to RGBA8; ReShade samples these LUTs without mip chains. */
+static bool decode_dds_texture_rgba(const char *path, uint32_t max_dimension,
+                                    uint8_t **pixels_out, uint32_t *width_out,
+                                    uint32_t *height_out, size_t *stride_out,
+                                    char *reason, size_t reason_capacity) {
+    if (pixels_out) *pixels_out = NULL;
+    if (width_out) *width_out = 0;
+    if (height_out) *height_out = 0;
+    if (stride_out) *stride_out = 0;
+
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(reason, reason_capacity, "could not open DDS texture '%s'", path);
+        return false;
+    }
+    struct stat st = {0};
+    uint8_t header[128];
+    bool ok = false;
+    uint8_t *row = NULL, *pixels = NULL;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof header ||
+        (uint64_t)st.st_size > (64u << 20)) {
+        snprintf(reason, reason_capacity, "DDS file is truncated or exceeds the 64 MB safety limit");
+        goto done;
+    }
+    if (!read_exact_fd(fd, header, sizeof header)) {
+        snprintf(reason, reason_capacity, "could not read the DDS header");
+        goto done;
+    }
+    if (memcmp(header, "DDS ", 4) != 0 || dds_u32(header + 4) != 124 ||
+        dds_u32(header + 76) != 32) {
+        snprintf(reason, reason_capacity, "DDS header or pixel-format header is invalid");
+        goto done;
+    }
+
+    uint32_t flags = dds_u32(header + 8);
+    uint32_t height = dds_u32(header + 12);
+    uint32_t width = dds_u32(header + 16);
+    uint32_t pitch_or_linear = dds_u32(header + 20);
+    uint32_t pixel_flags = dds_u32(header + 80);
+    uint32_t fourcc = dds_u32(header + 84);
+    uint32_t bits = dds_u32(header + 88);
+    uint32_t red_mask = dds_u32(header + 92);
+    uint32_t green_mask = dds_u32(header + 96);
+    uint32_t blue_mask = dds_u32(header + 100);
+    uint32_t alpha_mask = dds_u32(header + 104);
+    const bool rgb = (pixel_flags & 0x40u) != 0;
+    const bool luminance = (pixel_flags & 0x20000u) != 0;
+    if (!width || !height || width > max_dimension || height > max_dimension ||
+        (uint64_t)width * height > (16ull << 20)) {
+        snprintf(reason, reason_capacity, "DDS dimensions are invalid or exceed the 16-megapixel safety limit");
+        goto done;
+    }
+    if ((pixel_flags & 0x4u) || fourcc != 0) {
+        snprintf(reason, reason_capacity, "compressed/DX10 DDS formats are not supported by the Android LUT decoder");
+        goto done;
+    }
+    if ((!rgb && !luminance) || (bits != 8 && bits != 16 && bits != 24 && bits != 32) ||
+        (bits & 7u) != 0 || !red_mask || (rgb && (!green_mask || !blue_mask))) {
+        snprintf(reason, reason_capacity, "DDS pixel format is unsupported (flags=%#x, bits=%u)", pixel_flags, bits);
+        goto done;
+    }
+
+    const size_t source_bpp = bits / 8u;
+    if ((size_t)width > SIZE_MAX / source_bpp || (size_t)width > SIZE_MAX / 4u) {
+        snprintf(reason, reason_capacity, "DDS row size overflows the address space");
+        goto done;
+    }
+    const size_t minimum_pitch = (size_t)width * source_bpp;
+    size_t source_pitch = (flags & 0x8u) ? (size_t)pitch_or_linear : minimum_pitch;
+    if (source_pitch < minimum_pitch || source_pitch > (64u << 20) ||
+        (uint64_t)sizeof header + (uint64_t)source_pitch * height > (uint64_t)st.st_size) {
+        snprintf(reason, reason_capacity, "DDS row pitch or pixel payload is invalid");
+        goto done;
+    }
+    const size_t output_stride = (size_t)width * 4u;
+    if ((size_t)height > SIZE_MAX / output_stride ||
+        output_stride * (size_t)height > (64u << 20)) {
+        snprintf(reason, reason_capacity, "decoded DDS exceeds the 64 MB RGBA upload limit");
+        goto done;
+    }
+    row = (uint8_t *)malloc(source_pitch);
+    pixels = (uint8_t *)malloc(output_stride * (size_t)height);
+    if (!row || !pixels) {
+        snprintf(reason, reason_capacity, "could not allocate DDS decode buffers");
+        goto done;
+    }
+
+    for (uint32_t y = 0; y < height; ++y) {
+        if (!read_exact_fd(fd, row, source_pitch)) {
+            snprintf(reason, reason_capacity, "DDS pixel data ended before row %u", y);
+            goto done;
+        }
+        uint8_t *dst = pixels + (size_t)y * output_stride;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint8_t *src = row + (size_t)x * source_bpp;
+            uint32_t value = src[0];
+            if (source_bpp > 1) value |= (uint32_t)src[1] << 8;
+            if (source_bpp > 2) value |= (uint32_t)src[2] << 16;
+            if (source_bpp > 3) value |= (uint32_t)src[3] << 24;
+            uint8_t r, g, b;
+            if (luminance) {
+                r = dds_channel(value, red_mask, 0);
+                g = b = r;
+            } else {
+                r = dds_channel(value, red_mask, 0);
+                g = dds_channel(value, green_mask, 0);
+                b = dds_channel(value, blue_mask, 0);
+            }
+            dst[x * 4u + 0u] = r;
+            dst[x * 4u + 1u] = g;
+            dst[x * 4u + 2u] = b;
+            dst[x * 4u + 3u] = dds_channel(value, alpha_mask, 255);
+        }
+    }
+
+    *pixels_out = pixels;
+    *width_out = width;
+    *height_out = height;
+    *stride_out = output_stride;
+    pixels = NULL;
+    ok = true;
+done:
+    free(row);
+    free(pixels);
+    close(fd);
+    return ok;
+}
+#endif
+
+#ifdef __ANDROID__
 typedef int (*MhguImageDecoderCreateFromFd)(int, AImageDecoder **);
 typedef void (*MhguImageDecoderDelete)(AImageDecoder *);
 typedef const AImageDecoderHeaderInfo *(*MhguImageDecoderGetHeader)(const AImageDecoder *);
@@ -457,6 +792,10 @@ static bool decode_android_texture_rgba(const char *path, uint32_t max_dimension
                                         uint8_t **pixels_out, uint32_t *width_out,
                                         uint32_t *height_out, size_t *stride_out,
                                         char *reason, size_t reason_capacity) {
+    const char *extension = path ? strrchr(path, '.') : NULL;
+    if (extension && same_text_ci(extension, ".dds"))
+        return decode_dds_texture_rgba(path, max_dimension, pixels_out, width_out,
+                                       height_out, stride_out, reason, reason_capacity);
     if (pixels_out) *pixels_out = NULL;
     if (width_out) *width_out = 0;
     if (height_out) *height_out = 0;
@@ -588,6 +927,7 @@ static bool resolve_external_texture_path(const char *source, const char *effect
         return false;
     }
 
+#ifdef __ANDROID__
     char effect_directory[1600] = {0};
     if (effect_path && *effect_path) {
         snprintf(effect_directory, sizeof effect_directory, "%s", effect_path);
@@ -602,8 +942,63 @@ static bool resolve_external_texture_path(const char *source, const char *effect
         }
     }
 
-    const size_t directory_count = 1 + texture_search_count + 1;
-    for (size_t i = 0; i < directory_count; ++i) {
+    char package_root[1600] = {0};
+    const bool has_package_root = derive_library_package_root(
+        effect_path, shader_root, package_root, sizeof package_root);
+    char roots[RESHADE_MAX_TEXTURE_ROOTS][1600] = {{0}};
+    size_t root_count = 0;
+    add_texture_root(roots, &root_count, effect_directory);
+
+    /* ReShade/GShade commonly place Shaders (or Shader Library) beside Textures.
+       Walk only the selected package's ancestors, never another installed package. */
+    if (has_package_root) {
+        char ancestor[1600];
+        snprintf(ancestor, sizeof ancestor, "%s", effect_directory);
+        for (unsigned depth = 0; depth <= RESHADE_MAX_PACKAGE_SCAN_DEPTH; ++depth) {
+            add_texture_root(roots, &root_count, ancestor);
+            add_texture_root_child(roots, &root_count, ancestor, "Textures");
+            add_texture_root_child(roots, &root_count, ancestor, "textures");
+            if (same_text_ci(ancestor, package_root)) break;
+            char *separator = strrchr(ancestor, '/');
+            if (!separator || separator < ancestor + strlen(package_root)) break;
+            if (separator == ancestor) separator[1] = '\0';
+            else *separator = '\0';
+            if (strlen(ancestor) < strlen(package_root)) break;
+        }
+        add_texture_root(roots, &root_count, package_root);
+        add_texture_root_child(roots, &root_count, package_root, "Textures");
+        add_texture_root_child(roots, &root_count, package_root, "textures");
+    }
+
+    for (size_t i = 0; i < texture_search_count; ++i) {
+        add_texture_root(roots, &root_count, texture_search_paths[i]);
+        add_texture_root_child(roots, &root_count, texture_search_paths[i], "Textures");
+        add_texture_root_child(roots, &root_count, texture_search_paths[i], "textures");
+    }
+    add_texture_root(roots, &root_count, shader_root);
+    add_texture_root_child(roots, &root_count, shader_root, "Textures");
+    add_texture_root_child(roots, &root_count, shader_root, "textures");
+
+    for (size_t i = 0; i < root_count; ++i) {
+        if (resolve_asset_case_insensitive(roots[i], relative, resolved, resolved_capacity))
+            return true;
+    }
+    if (has_package_root &&
+        find_unique_texture_basename(package_root, relative, resolved, resolved_capacity))
+        return true;
+#else
+    char effect_directory[1600] = {0};
+    if (effect_path && *effect_path) {
+        snprintf(effect_directory, sizeof effect_directory, "%s", effect_path);
+        char *slash = strrchr(effect_directory, '/');
+        char *backslash = strrchr(effect_directory, '\\');
+        if (!slash || (backslash && backslash > slash)) slash = backslash;
+        if (slash) {
+            if (slash == effect_directory) slash[1] = '\0';
+            else *slash = '\0';
+        }
+    }
+    for (size_t i = 0; i < texture_search_count + 2; ++i) {
         const char *directory = i == 0 ? effect_directory
             : i <= texture_search_count ? texture_search_paths[i - 1] : shader_root;
         if (!directory || !*directory) continue;
@@ -611,11 +1006,12 @@ static bool resolve_external_texture_path(const char *source, const char *effect
         if (n <= 0 || (size_t)n >= resolved_capacity) continue;
         struct stat st = {0};
         if (stat(resolved, &st) == 0 && st.st_size > 0 &&
-            (uint64_t)st.st_size <= (64u << 20))
-            return true;
+            (uint64_t)st.st_size <= (64u << 20)) return true;
     }
+#endif
 
-    snprintf(reason, reason_capacity, "external texture '%s' was not found in the effect folder or TextureSearchPaths",
+    snprintf(reason, reason_capacity,
+             "external texture '%s' was not found in the effect folder, package Textures folders, or TextureSearchPaths",
              relative);
     return false;
 }
