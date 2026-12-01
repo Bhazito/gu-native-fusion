@@ -4,8 +4,7 @@
 // runs the monster (its owner) applies them: a client's swing, or the arrow its copy fires on the owner's game, counts only
 // if that copy also connects. Here the hunter's own game reports each weapon hit it saw, and the owner applies the report
 // and ignores what its copy of that hunter does (a copy's arrows still fly and show their sparks there). Each hit is counted
-// once: the owner drops its copy's hit in full, and a report travels the reliable link (ldn_send_aux, or in crossplay
-// a UDP broadcast: below), once. A shot that
+// once: the owner drops its copy's hit in full, and a report travels the reliable native Local Play link once. A shot that
 // hits several times (Rapid's arrows, Pierce) reports each hit. Only direct weapon hits and bow / bowgun shells on large
 // monsters: kinsects, phials, gunlance shells, thrown items, cannons and Palicoes stay as they are.
 //
@@ -38,8 +37,7 @@
 // Reports are the hunter's own game's word, so an owner stops using them for the rest of the quest, and counts that
 // hunter's copy's hits as the original game does, from a hunter who plays something this game doesn't have (a mod it
 // lacks; with the same mods on both games nothing changes) or whose reports don't fit what its copy does (trust_*):
-//   - a weapon class or weapon this game has no data for (equipcheck.c stands a Great Sword in, or the game swaps the
-//     weapon for an empty one), or a hunting style with no w<class>_m<style> archive here;
+//   - a weapon class or weapon this game has no hunter/data for, or a hunting style with no w<class>_m<style> archive;
 //   - two weapon actions within a minute that this game's code has nothing for (the weapon's action switch, player
 //     vtable +0x324, or +0x7cc for 800 and up: past its last case, or a case that is its default, which ends the
 //     action), that this game's own hunter hasn't run either, and that this game then ended at once. A mod's new move
@@ -747,7 +745,7 @@ bool hitsync_aux_received(const void *data, uint32_t len) {
         if (h.slot >= 4 || h.on > 1 || (h.caps & (uint8_t)~HELLO_SHOTS)) return false;
         if ((int)h.slot != local_slot()) {
             if (g_log && h.on && !g_hello[h.slot])
-                LOG("[hitsync] slot %u reports its hits (native Local Play)\\n", h.slot);
+                LOG("[hitsync] slot %u reports its hits (native Local Play)\n", h.slot);
             g_caps[h.slot] = h.caps, g_hello[h.slot] = h.on ? plat_now_ns() : 0;
         } else return false;
         return true;
@@ -765,7 +763,7 @@ bool hitsync_aux_received(const void *data, uint32_t len) {
     if (g_nq < QUEUE) {
         g_q[g_nq].r = r, g_q[g_nq].at = plat_now_ns();
         __atomic_store_n(&g_nq, g_nq + 1, __ATOMIC_RELEASE);
-    } else if (g_log) LOG("[hitsync] queue full: report %u dropped\\n", r.seq);
+    } else if (g_log) LOG("[hitsync] queue full: report %u dropped\n", r.seq);
     pthread_mutex_unlock(&g_lock);
     return true;
 }

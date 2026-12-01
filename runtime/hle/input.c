@@ -78,8 +78,8 @@ uint64_t input_npad_state(int32_t sticks[4]) {
 // stick, u32 attributes. GetNpadState(state *, const NpadId &)
 static void fill_state(Cpu *c) {
     emsync_tick();  // (multiplayer small monster sync: on the game's thread, once a frame is plenty)
-    hpscale_tick();
-    hitsync_tick();  // (native Local Play hit reports and integrity checks)  // (the hub host's [Monster HP] settings to the others)
+    hpscale_tick();  // (the hub host's [Monster HP] settings to the others)
+    hitsync_tick();  // (native Local Play hit reports and integrity checks)
     chat_tick(c);  // (a line typed after "/": sent as a shoutout is, runtime/hle/chat.c)
     presence_tick();  // (Discord Rich Presence, once a second: runtime/hle/presence.c)
     uint8_t *s = ARGP(0);
