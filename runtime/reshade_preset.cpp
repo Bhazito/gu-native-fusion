@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstddef>
 #include <fstream>
 #include <map>
 #include <set>
@@ -93,7 +94,16 @@ bool parse_ini(const std::string &text, std::vector<IniItem> &items, std::string
         if (equal == std::string::npos) continue;
         std::string key = trim(line.substr(0, equal));
         std::string value = trim(line.substr(equal + 1));
-        const size_t comment = value.find_first_of(";#");
+        // Semicolons also delimit ReShade search paths, so only strip an inline
+        // comment when it is separated from the value by whitespace.
+        size_t comment = std::string::npos;
+        for (size_t i = 1; i < value.size(); ++i) {
+            if ((value[i] == ';' || value[i] == '#') &&
+                std::isspace(static_cast<unsigned char>(value[i - 1]))) {
+                comment = i;
+                break;
+            }
+        }
         if (comment != std::string::npos) value = trim(value.substr(0, comment));
         if (key.empty()) continue;
         items.push_back({section, key, value});
@@ -491,41 +501,46 @@ bool set_technique_enabled(const std::filesystem::path &preset_path,
     while (std::getline(input, line)) lines.push_back(line);
 
     bool in_techniques = false, found_section = false, found_key = false;
-    for (auto &entry : lines) {
-        const std::string t = trim(entry);
+    size_t technique_insert_at = lines.size();
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string t = trim(lines[i]);
         if (t.size() >= 2 && t.front() == '[' && t.back() == ']') {
-            in_techniques = lower(trim(t.substr(1, t.size() - 2))) == "techniques";
-            found_section |= in_techniques;
+            const bool is_techniques = lower(trim(t.substr(1, t.size() - 2))) == "techniques";
+            if (in_techniques && !is_techniques) {
+                technique_insert_at = i;
+                in_techniques = false;
+            }
+            if (is_techniques) {
+                found_section = true;
+                in_techniques = true;
+                technique_insert_at = i + 1;
+            }
             continue;
         }
         if (!in_techniques) continue;
-        const size_t equal = entry.find('=');
-        if (equal == std::string::npos || lower(trim(entry.substr(0, equal))) != lower(technique)) continue;
-        const size_t comment = entry.find_first_of(";#", equal + 1);
-        const std::string suffix = comment == std::string::npos ? std::string() : " " + trim(entry.substr(comment));
-        entry = entry.substr(0, equal + 1) + (enabled ? " true" : " false") + suffix;
+        const size_t equal = lines[i].find('=');
+        if (equal == std::string::npos || lower(trim(lines[i].substr(0, equal))) != lower(technique)) continue;
+        size_t comment = std::string::npos;
+        for (size_t j = equal + 1; j < lines[i].size(); ++j) {
+            if ((lines[i][j] == ';' || lines[i][j] == '#') && j > 0 &&
+                std::isspace(static_cast<unsigned char>(lines[i][j - 1]))) {
+                comment = j;
+                break;
+            }
+        }
+        const std::string suffix = comment == std::string::npos ? std::string() : " " + trim(lines[i].substr(comment));
+        lines[i] = lines[i].substr(0, equal + 1) + (enabled ? " true" : " false") + suffix;
         found_key = true;
         break;
     }
 
-    if (!found_section) {
-        if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
-        lines.emplace_back("[TECHNIQUES]");
-        found_section = true;
-    }
     if (!found_key) {
-        size_t insert_at = lines.size();
-        for (size_t i = 0; i < lines.size(); ++i) {
-            const std::string t = trim(lines[i]);
-            if (t.size() >= 2 && t.front() == '[' && t.back() == ']' &&
-                lower(trim(t.substr(1, t.size() - 2))) != "techniques" &&
-                i > 0 && lower(trim(lines[i - 1])) == "[techniques]") {
-                insert_at = i;
-                break;
-            }
+        if (!found_section) {
+            if (!lines.empty() && !trim(lines.back()).empty()) lines.emplace_back();
+            lines.emplace_back("[TECHNIQUES]");
+            technique_insert_at = lines.size();
         }
-        if (!found_section) lines.emplace_back("[TECHNIQUES]");
-        lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insert_at),
+        lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(technique_insert_at),
                      technique + (enabled ? "=true" : "=false"));
     }
 
