@@ -2562,18 +2562,10 @@ static bool user_glsl_filename(const std::string &name) {
     return shader_filename_has_extension(name, ".glsl");
 }
 
+static bool safe_relative_shader_asset(const std::string &name, const char *extension);
+
 static bool user_reshade_filename(const std::string &name) {
-    if (name.empty() || name.size() > 480) return false;
-    const size_t separator = name.find_last_of("/\\");
-    const std::string leaf = separator == std::string::npos ? name : name.substr(separator + 1);
-    if (!shader_filename_has_extension(leaf, ".fx")) return false;
-    std::string portable = name;
-    std::replace(portable.begin(), portable.end(), '\\', '/');
-    if (portable.front() == '/' || portable.find(':') != std::string::npos) return false;
-    const std::filesystem::path relative = std::filesystem::u8path(portable);
-    for (const auto &part : relative)
-        if (part == ".." || part == "." || part.empty()) return false;
-    return true;
+    return safe_relative_shader_asset(name, ".fx");
 }
 
 static bool user_shader_filename(const std::string &name) {
@@ -2632,7 +2624,9 @@ static std::string selected_reshade_preset_name() {
 static std::string active_reshade_kind() {
     const std::string kind = read_shader_marker("active_reshade_kind.txt");
     if (kind == "preset" || kind == "effect") return kind;
-    return selected_reshade_effect_name().empty() ? "preset" : "effect";
+    if (!selected_reshade_effect_name().empty()) return "effect";
+    if (!selected_reshade_preset_name().empty()) return "preset";
+    return {};
 }
 
 static std::mutex g_reshade_preset_mutex;
@@ -3120,7 +3114,10 @@ void user_shader_rows(std::vector<Row> &r) {
         note(r, "shader.active",
              renderer == "reshade" ? (active_reshade_kind() == "preset"
                                             ? en_es("Active renderer: ReShade preset.", "Motor activo: preset ReShade.")
-                                            : en_es("Active renderer: ReShade FX effect.", "Motor activo: efecto ReShade FX."))
+                                            : active_reshade_kind() == "effect"
+                                                  ? en_es("Active renderer: ReShade FX effect.", "Motor activo: efecto ReShade FX.")
+                                                  : en_es("ReShade selected, but no preset or FX effect is selected.",
+                                                          "ReShade seleccionado, pero no hay preset ni efecto FX seleccionado."))
                                    : en_es("ReShade is inactive. Selecting a preset or effect switches away from GLSL.",
                                             "ReShade está inactivo. Seleccionar un preset o efecto cambiará desde GLSL."));
         header(r, "shader.preset", en_es("ReShade preset", "Preset ReShade"));
