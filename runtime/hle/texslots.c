@@ -36,9 +36,9 @@ static pthread_mutex_t g_slot_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_keep = true;   // keep_live_slots (MHGU_TEXSLOT_KEEP=0: off, to compare)
 static bool g_free_stats;    // (debug) MHGU_TEXSLOT_STATS=1
 static _Atomic uint32_t g_inside_fn, g_inside_thread;  // who holds it (for the log)
-static atomic_int g_met;
+static atomic_int g_met;  // times two threads met here
 static uint64_t g_diag_calls[4], g_diag_contended, g_diag_wait_ns, g_diag_wait_max_ns;
-static uint64_t g_diag_kept, g_diag_live_free, g_diag_dead_free, g_diag_next_ns;                               // times two threads met here
+static uint64_t g_diag_kept, g_diag_live_free, g_diag_dead_free, g_diag_next_ns;
 
 static const char *fn_name(uint32_t fn) {
     return fn == FN_TEX_ALLOC ? "texture slot taken" : fn == FN_SMP_ALLOC ? "sampler slot taken"
@@ -148,15 +148,16 @@ static void run_locked(Cpu *c, uint32_t fn) {
             uint64_t tf = __atomic_exchange_n(&g_diag_calls[2], 0, __ATOMIC_RELAXED);
             uint64_t sf = __atomic_exchange_n(&g_diag_calls[3], 0, __ATOMIC_RELAXED);
             uint64_t contended = __atomic_exchange_n(&g_diag_contended, 0, __ATOMIC_RELAXED);
+            uint64_t total_calls = ta + sa + tf + sf;
             uint64_t waited = __atomic_exchange_n(&g_diag_wait_ns, 0, __ATOMIC_RELAXED);
             uint64_t max_wait = __atomic_exchange_n(&g_diag_wait_max_ns, 0, __ATOMIC_RELAXED);
             uint64_t kept = __atomic_exchange_n(&g_diag_kept, 0, __ATOMIC_RELAXED);
             uint64_t live = __atomic_exchange_n(&g_diag_live_free, 0, __ATOMIC_RELAXED);
             uint64_t dead = __atomic_exchange_n(&g_diag_dead_free, 0, __ATOMIC_RELAXED);
             diag_log_detail("[texslots] 10 s: texture alloc/free %llu/%llu, sampler alloc/free %llu/%llu; lock contention %llu, "
-                            "wait total/avg/max %.2f/%.2f/%.2f ms; live slots preserved %llu; freed slots still registered/finalized %llu/%llu\n",
+                            "wait total/per-op avg/max %.2f/%.2f/%.2f ms; live slots preserved %llu; freed slots still registered/finalized %llu/%llu\n",
                             (unsigned long long)ta, (unsigned long long)tf, (unsigned long long)sa, (unsigned long long)sf,
-                            (unsigned long long)contended, waited / 1e6, contended ? waited / (double)contended / 1e6 : 0.0,
+                            (unsigned long long)contended, waited / 1e6, total_calls ? waited / (double)total_calls / 1e6 : 0.0,
                             max_wait / 1e6, (unsigned long long)kept, (unsigned long long)live, (unsigned long long)dead);
         }
     }
