@@ -199,9 +199,9 @@ public final class ShaderImportActivity extends Activity {
         int entries = 0, assets = 0;
         String firstPreset = null, firstEffect = null;
 
-        try (InputStream raw = getContentResolver().openInputStream(uri);
-             ZipInputStream zip = new ZipInputStream(raw)) {
-            if (raw == null) throw new Exception("Cannot read the selected ZIP file.");
+        InputStream raw = getContentResolver().openInputStream(uri);
+        if (raw == null) throw new Exception("Cannot read the selected ZIP file.");
+        try (InputStream input = raw; ZipInputStream zip = new ZipInputStream(input)) {
             byte[] buffer = new byte[32 * 1024];
             for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
                 if (++entries > maxEntries) throw new Exception("The ZIP contains too many entries.");
@@ -282,7 +282,7 @@ public final class ShaderImportActivity extends Activity {
                 if (backup.exists()) backup.delete();
 
                 if (ini && firstPreset == null) firstPreset = target.getName();
-                if (lower.endsWith(".fx") && firstEffect == null) firstEffect = target.getName();
+                if (lower.endsWith(".fx") && firstEffect == null) firstEffect = relative;
                 assets++;
                 zip.closeEntry();
             }
