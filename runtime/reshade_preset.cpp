@@ -1,0 +1,538 @@
+#include "reshade_preset.h"
+
+#include "reshade_fx.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <system_error>
+
+namespace mhgu {
+namespace reshade {
+namespace {
+
+constexpr size_t MAX_PRESET_BYTES = 4u * 1024u * 1024u;
+constexpr size_t MAX_EFFECT_BYTES = 8u * 1024u * 1024u;
+constexpr size_t MAX_EFFECT_FILES = 256;
+constexpr size_t MAX_TECHNIQUES = 2048;
+constexpr size_t MAX_SEARCH_DEPTH = 7;
+
+struct IniItem {
+    std::string section;
+    std::string key;
+    std::string value;
+};
+
+struct EffectRecord {
+    std::filesystem::path path;
+    std::vector<std::string> techniques;
+    std::string compile_error;
+    std::string missing_dependency;
+    bool compiled = false;
+};
+
+std::string trim(std::string value) {
+    const size_t first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const size_t last = value.find_last_not_of(" \t\r\n");
+    return value.substr(first, last - first + 1);
+}
+
+std::string lower(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+}
+
+bool read_text(const std::filesystem::path &path, size_t limit, std::string &out, std::string &error) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec) {
+        error = "cannot stat " + path.string() + ": " + ec.message();
+        return false;
+    }
+    if (size == 0 || size > limit) {
+        error = size == 0 ? "file is empty: " + path.string() : "file exceeds size limit: " + path.string();
+        return false;
+    }
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        error = "cannot open " + path.string();
+        return false;
+    }
+    out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    if (out.size() != size) {
+        error = "short read from " + path.string();
+        return false;
+    }
+    return true;
+}
+
+bool parse_ini(const std::string &text, std::vector<IniItem> &items, std::string &error) {
+    std::istringstream input(text);
+    std::string line, section;
+    size_t line_number = 0;
+    while (std::getline(input, line)) {
+        ++line_number;
+        if (line_number == 1 && line.size() >= 3 &&
+            static_cast<unsigned char>(line[0]) == 0xEF &&
+            static_cast<unsigned char>(line[1]) == 0xBB &&
+            static_cast<unsigned char>(line[2]) == 0xBF)
+            line.erase(0, 3);
+        line = trim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            section = trim(line.substr(1, line.size() - 2));
+            continue;
+        }
+        const size_t equal = line.find('=');
+        if (equal == std::string::npos) continue;
+        std::string key = trim(line.substr(0, equal));
+        std::string value = trim(line.substr(equal + 1));
+        const size_t comment = value.find_first_of(";#");
+        if (comment != std::string::npos) value = trim(value.substr(0, comment));
+        if (key.empty()) continue;
+        items.push_back({section, key, value});
+    }
+    if (items.empty()) {
+        error = "preset has no readable key/value entries";
+        return false;
+    }
+    return true;
+}
+
+bool ini_bool(const std::string &value) {
+    const std::string v = lower(trim(value));
+    return v == "1" || v == "true" || v == "on" || v == "yes" || v == "enabled";
+}
+
+std::vector<std::string> split_paths(const std::string &value) {
+    std::vector<std::string> result;
+    std::string part;
+    for (char c : value) {
+        if (c == ';' || c == '|') {
+            part = trim(part);
+            if (!part.empty()) result.push_back(part);
+            part.clear();
+        } else {
+            part.push_back(c);
+        }
+    }
+    part = trim(part);
+    if (!part.empty()) result.push_back(part);
+    return result;
+}
+
+std::vector<std::string> split_sorting(const std::string &value) {
+    std::vector<std::string> result;
+    std::string part;
+    for (char c : value) {
+        if (c == ',' || c == ';' || c == '|') {
+            part = trim(part);
+            if (!part.empty()) result.push_back(part);
+            part.clear();
+        } else {
+            part.push_back(c);
+        }
+    }
+    part = trim(part);
+    if (!part.empty()) result.push_back(part);
+    return result;
+}
+
+bool is_absolute_any(const std::filesystem::path &path) {
+    if (path.is_absolute()) return true;
+    const std::string s = path.string();
+    return s.size() > 2 && std::isalpha(static_cast<unsigned char>(s[0])) && s[1] == ':';
+}
+
+std::filesystem::path normalise_path(std::string value) {
+    std::replace(value.begin(), value.end(), '\\', '/');
+    while (value.rfind("./", 0) == 0) value.erase(0, 2);
+    return std::filesystem::u8path(value).lexically_normal();
+}
+
+void add_unique_path(std::vector<std::filesystem::path> &paths, const std::filesystem::path &path) {
+    if (path.empty()) return;
+    std::error_code ec;
+    auto candidate = std::filesystem::absolute(path, ec);
+    if (ec) candidate = path;
+    candidate = candidate.lexically_normal();
+    for (const auto &existing : paths)
+        if (lower(existing.generic_string()) == lower(candidate.generic_string())) return;
+    paths.push_back(std::move(candidate));
+}
+
+std::vector<std::filesystem::path> build_search_roots(
+    const std::filesystem::path &preset_path,
+    const std::filesystem::path &shader_root,
+    const std::vector<std::string> &configured) {
+    std::vector<std::filesystem::path> roots;
+    add_unique_path(roots, preset_path.parent_path());
+    add_unique_path(roots, shader_root);
+    for (const auto &item : configured) {
+        std::string value = item;
+        std::replace(value.begin(), value.end(), '\\', '/');
+        const bool recursive = value.find("**") != std::string::npos;
+        const size_t wildcard = value.find('*');
+        if (wildcard != std::string::npos) value.resize(wildcard);
+        while (!value.empty() && (value.back() == '/' || value.back() == '\\')) value.pop_back();
+        std::filesystem::path relative = normalise_path(value);
+        if (relative.empty()) continue;
+        if (is_absolute_any(relative)) {
+            add_unique_path(roots, relative);
+        } else {
+            add_unique_path(roots, preset_path.parent_path() / relative);
+            add_unique_path(roots, shader_root / relative);
+            add_unique_path(roots, shader_root.parent_path() / relative);
+        }
+        (void)recursive; // all roots are walked recursively with a bounded depth below
+    }
+    return roots;
+}
+
+bool has_extension(const std::filesystem::path &path, const char *extension) {
+    return lower(path.extension().string()) == extension;
+}
+
+void enumerate_fx_files(const std::vector<std::filesystem::path> &roots,
+                        std::vector<std::filesystem::path> &files) {
+    std::set<std::string> seen;
+    for (const auto &root : roots) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(root, ec) || ec) continue;
+        std::filesystem::recursive_directory_iterator it(
+            root, std::filesystem::directory_options::skip_permission_denied, ec), end;
+        while (!ec && it != end && files.size() < MAX_EFFECT_FILES) {
+            const auto depth = it.depth();
+            if (depth > static_cast<int>(MAX_SEARCH_DEPTH)) {
+                it.disable_recursion_pending();
+                it.increment(ec);
+                continue;
+            }
+            std::error_code file_ec;
+            if (it->is_regular_file(file_ec) && !file_ec && has_extension(it->path(), ".fx")) {
+                const std::string key = lower(it->path().lexically_normal().generic_string());
+                if (seen.insert(key).second) files.push_back(it->path());
+            }
+            it.increment(ec);
+        }
+    }
+}
+
+bool resolve_dependency(const std::filesystem::path &effect_file,
+                        const std::string &dependency,
+                        const std::vector<std::filesystem::path> &roots) {
+    if (dependency.empty()) return true;
+    const auto relative = normalise_path(dependency);
+    if (is_absolute_any(relative)) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(relative, ec) && !ec;
+    }
+    std::vector<std::filesystem::path> candidates;
+    add_unique_path(candidates, effect_file.parent_path() / relative);
+    for (const auto &root : roots) add_unique_path(candidates, root / relative);
+    for (const auto &candidate : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec) return true;
+    }
+    return false;
+}
+
+std::string missing_dependencies(const std::filesystem::path &effect_file,
+                                 const std::vector<std::filesystem::path> &effect_roots,
+                                 const std::vector<std::filesystem::path> &texture_roots) {
+    std::string source, error;
+    if (!read_text(effect_file, MAX_EFFECT_BYTES, source, error)) return error;
+    std::istringstream lines(source);
+    std::string line;
+    while (std::getline(lines, line)) {
+        const std::string folded = lower(line);
+        const size_t include = folded.find("#include");
+        if (include != std::string::npos) {
+            const size_t first = line.find_first_of("\"<", include + 8);
+            if (first != std::string::npos) {
+                const char close = line[first] == '<' ? '>' : '"';
+                const size_t last = line.find(close, first + 1);
+                if (last != std::string::npos) {
+                    const std::string dep = trim(line.substr(first + 1, last - first - 1));
+                    if (!resolve_dependency(effect_file, dep, effect_roots))
+                        return "missing include: " + dep;
+                }
+            }
+        }
+        // ReShade texture declarations normally reference external images by quoted filename.
+        for (size_t pos = 0; (pos = line.find('"', pos)) != std::string::npos;) {
+            const size_t end = line.find('"', pos + 1);
+            if (end == std::string::npos) break;
+            const std::string value = trim(line.substr(pos + 1, end - pos - 1));
+            const std::string ext = lower(std::filesystem::u8path(value).extension().string());
+            if (ext == ".png" || ext == ".dds" || ext == ".jpg" || ext == ".jpeg" ||
+                ext == ".bmp" || ext == ".tga" || ext == ".hdr" || ext == ".tif" || ext == ".tiff") {
+                if (!resolve_dependency(effect_file, value, texture_roots) &&
+                    !resolve_dependency(effect_file, value, effect_roots))
+                    return "missing texture: " + value;
+            }
+            pos = end + 1;
+        }
+    }
+    return {};
+}
+
+std::string compile_effect(const std::filesystem::path &path, std::vector<std::string> &techniques) {
+    char diagnostic[4096] = {};
+    MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(path.string().c_str(), 1280, 720,
+                                                         diagnostic, sizeof diagnostic);
+    if (!effect) return diagnostic[0] ? diagnostic : "ReShade FX compiler rejected this effect";
+    const size_t count = mhgu_reshade_fx_technique_count(effect);
+    for (size_t i = 0; i < count; ++i) {
+        MhguReshadeFxTechniqueInfo info = {};
+        if (mhgu_reshade_fx_get_technique(effect, i, &info) && info.name[0])
+            techniques.emplace_back(info.name);
+    }
+    mhgu_reshade_fx_destroy(effect);
+    return techniques.empty() ? "effect contains no usable techniques" : std::string();
+}
+
+std::string lookup_source(const std::string &technique,
+                          const std::map<std::string, size_t> &technique_sources,
+                          const std::vector<EffectRecord> &effects) {
+    const auto it = technique_sources.find(lower(technique));
+    return it == technique_sources.end() ? std::string() : effects[it->second].path.filename().string();
+}
+
+bool write_atomic(const std::filesystem::path &path, const std::string &content, std::string &error) {
+    auto temp = path;
+    temp += ".tmp";
+    {
+        std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+        if (!file) {
+            error = "cannot write temporary preset: " + temp.string();
+            return false;
+        }
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+        file.flush();
+        if (!file) {
+            error = "failed writing temporary preset: " + temp.string();
+            file.close();
+            std::error_code remove_ec;
+            std::filesystem::remove(temp, remove_ec);
+            return false;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+    if (!ec) return true;
+    // Windows does not replace an existing file with rename; keep a recoverable backup.
+    auto backup = path;
+    backup += ".previous";
+    std::error_code backup_ec;
+    std::filesystem::remove(backup, backup_ec);
+    backup_ec.clear();
+    const bool had_original = std::filesystem::exists(path, backup_ec) && !backup_ec;
+    if (had_original) {
+        std::filesystem::rename(path, backup, backup_ec);
+        if (backup_ec) {
+            std::filesystem::remove(temp, ec);
+            error = "cannot back up the existing preset: " + backup_ec.message();
+            return false;
+        }
+    }
+    ec.clear();
+    std::filesystem::rename(temp, path, ec);
+    if (ec) {
+        if (had_original) {
+            std::error_code restore_ec;
+            std::filesystem::rename(backup, path, restore_ec);
+        }
+        std::filesystem::remove(temp, backup_ec);
+        error = "cannot replace preset: " + ec.message();
+        return false;
+    }
+    std::filesystem::remove(backup, backup_ec);
+    return true;
+}
+
+} // namespace
+
+bool load_preset(const std::filesystem::path &preset_path,
+                 const std::filesystem::path &shader_root,
+                 PresetInfo &out,
+                 std::string &error) {
+    out = {};
+    error.clear();
+    std::string text;
+    if (!read_text(preset_path, MAX_PRESET_BYTES, text, error)) return false;
+
+    std::vector<IniItem> items;
+    if (!parse_ini(text, items, error)) return false;
+    out.name = preset_path.stem().string();
+    out.source_path = preset_path;
+
+    std::map<std::string, bool> enabled;
+    std::vector<std::string> technique_names;
+    std::string explicit_sorting;
+    for (const auto &item : items) {
+        const std::string section = lower(item.section);
+        const std::string key = lower(item.key);
+        if (key == "effectsearchpaths") {
+            auto paths = split_paths(item.value);
+            out.effect_search_paths.insert(out.effect_search_paths.end(), paths.begin(), paths.end());
+        } else if (key == "texturesearchpaths") {
+            auto paths = split_paths(item.value);
+            out.texture_search_paths.insert(out.texture_search_paths.end(), paths.begin(), paths.end());
+        } else if (section == "techniques" && key == "techniquesorting") {
+            explicit_sorting = item.value;
+        } else if (section == "techniques") {
+            const std::string canonical = lower(item.key);
+            if (!enabled.count(canonical)) technique_names.push_back(item.key);
+            enabled[canonical] = ini_bool(item.value);
+        } else if (!item.section.empty() && section != "general" && section != "variables" &&
+                   section != "input") {
+            out.parameters.push_back({item.section, item.key, item.value});
+        }
+    }
+
+    out.technique_sorting = split_sorting(explicit_sorting);
+    if (!out.technique_sorting.empty()) {
+        std::vector<std::string> ordered;
+        std::set<std::string> used;
+        for (const auto &name : out.technique_sorting) {
+            const std::string key = lower(name);
+            if (enabled.count(key) && used.insert(key).second) ordered.push_back(name);
+        }
+        for (const auto &name : technique_names)
+            if (used.insert(lower(name)).second) ordered.push_back(name);
+        technique_names.swap(ordered);
+    } else {
+        out.technique_sorting = technique_names;
+    }
+    if (technique_names.size() > MAX_TECHNIQUES) {
+        error = "preset has too many techniques";
+        return false;
+    }
+
+    const auto effect_roots = build_search_roots(preset_path, shader_root, out.effect_search_paths);
+    const auto texture_roots = build_search_roots(preset_path, shader_root, out.texture_search_paths);
+    std::vector<std::filesystem::path> effect_files;
+    enumerate_fx_files(effect_roots, effect_files);
+    out.source_effect_count = effect_files.size();
+
+    std::vector<EffectRecord> effects;
+    effects.reserve(effect_files.size());
+    std::map<std::string, size_t> technique_sources;
+    for (const auto &path : effect_files) {
+        EffectRecord record;
+        record.path = path;
+        record.missing_dependency = missing_dependencies(path, effect_roots, texture_roots);
+        record.compile_error = compile_effect(path, record.techniques);
+        record.compiled = record.compile_error.empty();
+        const size_t index = effects.size();
+        for (const auto &name : record.techniques)
+            technique_sources.emplace(lower(name), index);
+        effects.push_back(std::move(record));
+    }
+
+    for (const auto &name : technique_names) {
+        PresetTechnique technique;
+        technique.name = name;
+        const auto enabled_it = enabled.find(lower(name));
+        technique.enabled = enabled_it != enabled.end() && enabled_it->second;
+        const auto source_it = technique_sources.find(lower(name));
+        if (source_it == technique_sources.end()) {
+            // Best-effort filename matching gives a useful MISSING row even if the file cannot be compiled.
+            const std::string wanted = lower(name);
+            for (const auto &effect : effects) {
+                if (lower(effect.path.stem().string()) == wanted) {
+                    technique.effect_file = effect.path.filename().string();
+                    technique.status = effect.missing_dependency.empty() ? "UNSUPPORTED" : "MISSING";
+                    technique.diagnostic = effect.missing_dependency.empty() ? effect.compile_error : effect.missing_dependency;
+                    break;
+                }
+            }
+            if (technique.status.empty()) {
+                technique.status = "MISSING";
+                technique.diagnostic = "no .fx file exposing this technique was found in EffectSearchPaths";
+            }
+        } else {
+            const auto &effect = effects[source_it->second];
+            technique.effect_file = effect.path.filename().string();
+            if (!effect.missing_dependency.empty()) {
+                technique.status = "MISSING";
+                technique.diagnostic = effect.missing_dependency;
+            } else if (!effect.compiled) {
+                technique.status = "UNSUPPORTED";
+                technique.diagnostic = effect.compile_error;
+            } else {
+                technique.status = "AVAILABLE";
+            }
+        }
+        if (technique.status == "MISSING") ++out.missing_dependency_count;
+        if (technique.status == "UNSUPPORTED") ++out.unsupported_effect_count;
+        out.techniques.push_back(std::move(technique));
+    }
+    return true;
+}
+
+bool set_technique_enabled(const std::filesystem::path &preset_path,
+                           const std::string &technique,
+                           bool enabled,
+                           std::string &error) {
+    error.clear();
+    std::string text;
+    if (!read_text(preset_path, MAX_PRESET_BYTES, text, error)) return false;
+    std::istringstream input(text);
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(input, line)) lines.push_back(line);
+
+    bool in_techniques = false, found_section = false, found_key = false;
+    for (auto &entry : lines) {
+        const std::string t = trim(entry);
+        if (t.size() >= 2 && t.front() == '[' && t.back() == ']') {
+            in_techniques = lower(trim(t.substr(1, t.size() - 2))) == "techniques";
+            found_section |= in_techniques;
+            continue;
+        }
+        if (!in_techniques) continue;
+        const size_t equal = entry.find('=');
+        if (equal == std::string::npos || lower(trim(entry.substr(0, equal))) != lower(technique)) continue;
+        const size_t comment = entry.find_first_of(";#", equal + 1);
+        const std::string suffix = comment == std::string::npos ? std::string() : " " + trim(entry.substr(comment));
+        entry = entry.substr(0, equal + 1) + (enabled ? " true" : " false") + suffix;
+        found_key = true;
+        break;
+    }
+
+    if (!found_section) {
+        if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
+        lines.emplace_back("[TECHNIQUES]");
+        found_section = true;
+    }
+    if (!found_key) {
+        size_t insert_at = lines.size();
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const std::string t = trim(lines[i]);
+            if (t.size() >= 2 && t.front() == '[' && t.back() == ']' &&
+                lower(trim(t.substr(1, t.size() - 2))) != "techniques" &&
+                i > 0 && lower(trim(lines[i - 1])) == "[techniques]") {
+                insert_at = i;
+                break;
+            }
+        }
+        if (!found_section) lines.emplace_back("[TECHNIQUES]");
+        lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insert_at),
+                     technique + (enabled ? "=true" : "=false"));
+    }
+
+    std::string output;
+    for (const auto &entry : lines) output += entry + "\n";
+    return write_atomic(preset_path, output, error);
+}
+
+} // namespace reshade
+} // namespace mhgu
