@@ -959,6 +959,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(face_buttons);
     SAME(ldn_port);
     SAME(sync_small_monsters);
+    SAME(lag_compensation);
     SAME(bonus_content);
     SAME(flex_cancel);  // (Gameplay > Comforts)
     SAME(village_in_hub);
@@ -3990,12 +3991,14 @@ void reset_multiplayer_lan_10() {
 }
 MENU_ENTRY("multiplayer/lan", 10, rows_multiplayer_lan_10, reset_multiplayer_lan_10);
 void rows_multiplayer_hub_10(std::vector<Row> &r) {
+    add_bool(r, "lag", "Lag compensation", &s.draft.lag_compensation, ini("LagCompensation"));
     add_bool(r, "sync", "Sync small monsters", &s.draft.sync_small_monsters, ini("SyncSmallMonsters"));
     add_bool(r, "village", "Village quests in Hub", &s.draft.village_in_hub, ini("VillageQuestsInHub"));
 }
 void reset_multiplayer_hub_10() {
     Config f = config_defaults();
     s.draft.sync_small_monsters = f.sync_small_monsters;
+    s.draft.lag_compensation = f.lag_compensation;
     s.draft.village_in_hub = f.village_in_hub;
 }
 MENU_ENTRY("multiplayer/hub", 10, rows_multiplayer_hub_10, reset_multiplayer_hub_10);

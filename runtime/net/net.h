@@ -44,6 +44,7 @@ void ldn_send_aux(const void *data, uint32_t len);  // the port's own message to
 // runtime/chat_port.cpp: an F_AUX message, if it is a line of the port's hub chat ("MHPC", signed): shown, and true if it
 // may go on to the other games (the host passes on only lines whose signature holds); any other message: true
 bool chat_aux_received(const void *data, uint32_t len);
+bool hitsync_aux_received(const void *data, uint32_t len);  // validated 0xE7 lag-compensation message
 // The hub server (internet hubs) for the settings menu: its last known state for these settings (ini Server, Key),
 // from a search, a hosted hub or a check; ms: the answer's round trip, hubs: listed for the key (-1: not known).
 enum { HUB_UNKNOWN, HUB_CHECKING, HUB_OFF, HUB_ONLINE, HUB_NOT_FOUND, HUB_UNREACHABLE, HUB_LOST, HUB_NO_ANSWER,
@@ -65,6 +66,8 @@ void emsync_aux_received(const void *data, uint32_t len);  // an F_AUX message f
 // hle/hpscale.c: large monster HP by the number of hunters; the host's settings go to the others
 void hpscale_tick(void);            // each frame, from the game's input polling
 void hpscale_aux_received(const void *data, uint32_t len);
+void hitsync_tick(void);  // each frame, from the game's input polling
+void hitsync_init(void);  // installs hit / aggro / monster-apply hooks
 
 // ---- Crossplay with emulators (ini [Multiplayer] Crossplay). With it on, the local play network is not the port's own
 // (the hubs above) but an emulator's online play, so players of the port meet players of emulators running the game:

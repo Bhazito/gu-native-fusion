@@ -226,6 +226,7 @@ typedef struct {
     int hud_shrink;            // [Display] HUDSize: 0..40, 100 minus this value
     int detailed_log;          // [Application] DetailedLog: opt-in subsystem diagnostics for Forge, graphics, input, audio, network, imports and saves
     int jit;                  // [Performance] JIT: use the Android ARM64 interpreter JIT for Forge/mod code
+    int lag_compensation;      // [Multiplayer] LagCompensation: native Local Play hit reports and integrity checks
 } Config;
 // The crossplay settings as the network threads read them (config_live_crossplay)
 typedef struct {
@@ -415,6 +416,7 @@ void config_colour_test(const int *values);
 void config_live_test(const Config *c);  // (config.c: a test run's overrides of Shadows, Bloom, Grass, FPS; not saved)
 void config_live_ldn(char *server, size_t server_size, char *key, size_t key_size);  // [Multiplayer] Server, Key
 int config_live_online_notice(void);  // [Multiplayer] OnlineNoticeShown
+int config_live_lag_compensation(void);  // [Multiplayer] LagCompensation
 void config_live_crossplay(XplayLive *out);  // [Multiplayer] Crossplay, Room, RoomPassword, Nickname, Ryujinx*
 bool config_restart_required(const Config *draft); // Raw cold fields vs this process's startup INI values.
 float config_audio_gain(void);  // atomic, safe on audio threads; 0 while muted in the background

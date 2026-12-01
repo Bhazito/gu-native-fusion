@@ -112,7 +112,9 @@ void hle_override(uint32_t guest_addr, HostFn fn, const char *name);
 // in every function's entry (FN_ENTER, cpu.h). fnhook_call_original runs the function itself; a trampoline address
 // (fnhook_add_trampoline) does the same when guest code calls it (original), or runs addr (a hook's predecessor).
 bool fnhook_set(uint32_t addr, uint32_t detour);
+bool fnhook_set_outer(uint32_t addr, uint32_t detour);  // host layer before mods/plugins
 uint32_t fnhook_get(uint32_t addr);
+void fnhook_call_next(Cpu *c, uint32_t addr);  // from outer: next hook, or original
 void fnhook_call_original(Cpu *c, uint32_t addr);
 bool fnhook_add_trampoline(uint32_t at, uint32_t addr, bool original);  // false: the table is full
 bool fnhook_room(uint32_t addr, bool tramp);  // a hook at addr (with a trampoline) fits in the tables (1024 each)
