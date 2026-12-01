@@ -31,7 +31,7 @@ struct PresetInfo {
     std::vector<PresetParameter> parameters;
     size_t source_effect_count = 0;
     size_t missing_technique_count = 0;
-    size_t unsupported_effect_count = 0;
+    size_t unsupported_technique_count = 0;
 };
 
 // Parses the ReShade INI, resolves effect search paths, maps configured techniques to
