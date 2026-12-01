@@ -144,6 +144,7 @@ static int wt_runs, wt_max_runs;                  // read-only runs (as last cou
 static _Atomic int wt_splits;                     // armed blocks made writable since that count (each may split a run)
 static uint64_t wt_lo_b = ~0ull, wt_hi_b;         // blocks ever queried: [lo, hi)
 static _Atomic uint64_t wt_n_query, wt_n_armed, wt_n_fault, wt_n_host, wt_n_efault, wt_n_idle;
+static _Atomic uint64_t wt_faults_total;  // cumulative, not reset by the periodic statistics log
 
 static void wt_spin(int i) {
     if (i > 64) sched_yield();
@@ -208,7 +209,10 @@ static bool wt_fault(uint64_t a) {
         armed += r2 == 1;
         r |= r2;
     }
-    if (armed) atomic_fetch_add_explicit(&wt_n_fault, (uint64_t)armed, memory_order_relaxed);
+    if (armed) {
+        atomic_fetch_add_explicit(&wt_n_fault, (uint64_t)armed, memory_order_relaxed);
+        atomic_fetch_add_explicit(&wt_faults_total, (uint64_t)armed, memory_order_relaxed);
+    }
     return r != 0;
 }
 
@@ -306,6 +310,8 @@ static void wt_arm(uint64_t rb, uint64_t re, uint64_t lo, uint64_t hi) {
                 strerror(err), wt_runs);
     }
 }
+
+static pthread_once_t wt_once = PTHREAD_ONCE_INIT;
 
 static void wt_init(void) {
     int on = 0, mmc = 65530;
@@ -417,8 +423,7 @@ void plat_commit(uint64_t addr, uint64_t size) {
 
 // Reports what GetWriteWatch would, in 4 KB pages, and arms what it reports (see "page write tracking" above).
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
-    pthread_once(&once, wt_init);
+    pthread_once(&wt_once, wt_init);
     if (atomic_load(&g_wt) <= 0 || addr < g_lo || addr > g_hi || size > g_hi - addr || max <= 0) return -1;
     *page = PLAT_PAGE;
     uint64_t now = plat_now_ns();
@@ -492,6 +497,17 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
                         "armed only as others are written or go idle\n", wt_max_runs);
     }
     return n;
+}
+
+const char *plat_write_watch_mode(void) {
+    pthread_once(&wt_once, wt_init);
+    if (atomic_load(&g_wt) <= 0) return "off (mprotect page write tracking)";
+    if (atomic_load(&g_wt_dead)) return "mprotect, 16 KB blocks (stopped after protection failure)";
+    return "mprotect, 16 KB blocks";
+}
+
+uint64_t plat_write_watch_faults(void) {
+    return atomic_load_explicit(&wt_faults_total, memory_order_relaxed);
 }
 
 // pread for buffers that may be guest memory: an armed page there makes the kernel fail (EFAULT) or stop short where a

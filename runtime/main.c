@@ -91,6 +91,7 @@ static void boot(const char *root) {
     inflate_init();  // (zlib's inflate_fast as host code, for loading: runtime/hle/inflate.c)
     movelog_init();  // (debug, MHGU_LOG_MOVES: runtime/hle/movelog.c)
     quickhunt_init();  // (debug, MHGU_QUICKHUNT: runtime/hle/quickhunt.c)
+    { void texslots_init(void); texslots_init(); }  // lock NVN descriptor allocation/free and preserve live slots
     camjit_init();  // (FSR: the main camera and its jitter: runtime/hle/camera_jitter.c)
     mousecam_init();  // (mouse look on the hunt camera's angles: runtime/hle/mousecam.c)
     itembar_init();  // (the mouse wheel on the item bar: runtime/hle/itembar.c)

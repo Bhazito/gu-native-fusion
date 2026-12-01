@@ -31,8 +31,12 @@ void plat_commit(uint64_t host_addr, uint64_t size);
 // short read (short only at the end of the file). Elsewhere: pread.
 #ifdef __ANDROID__
 ssize_t plat_pread(int fd, void *buf, size_t n, off_t off);
+const char *plat_write_watch_mode(void);
+uint64_t plat_write_watch_faults(void);
 #else
 #define plat_pread pread
+static inline const char *plat_write_watch_mode(void) { return "platform default"; }
+static inline uint64_t plat_write_watch_faults(void) { return 0; }
 #endif
 enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };
 int plat_protect(uint64_t host_addr, uint64_t size, int prot);

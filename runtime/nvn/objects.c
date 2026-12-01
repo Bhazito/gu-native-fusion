@@ -522,6 +522,15 @@ NVN(nvnSamplerGetDebugID) { RET64(A(0)); }
 // ================================================================== descriptor pools
 NvnDescPool *g_texture_pools[64], *g_sampler_pools[64];
 
+// The descriptor entries are the authoritative mapping from a game's pool slot to its live NVN texture.
+// guest_pool is the guest NVNtexturePool object, whose host descriptor pool is stored at offset zero.
+NvnTexture *nvn_texture_slot(uint32_t guest_pool, int id) {
+    if (!guest_pool) return NULL;
+    NvnDescPool *d = HOST(NvnDescPool, guest_pool);
+    if (!d || !d->entries || id < 0 || id >= d->count) return NULL;
+    return ((NvnTexEntry *)d->entries)[id].tex;
+}
+
 static NvnDescPool *desc_pool_init(uint64_t guest, uint64_t pool, uint64_t off, int count, size_t entry, NvnDescPool **reg) {
     NvnDescPool *d = calloc(1, sizeof *d);
     d->addr = HOST(NvnPool, pool)->storage + off;

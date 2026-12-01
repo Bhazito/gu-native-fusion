@@ -1320,7 +1320,20 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
         }
     }
     const uint8_t *mem = (const uint8_t *)G2H((uint32_t)t->addr);
-    bool full = b->dynamic || !b->uploaded;
+    static int ww_verify = -1;
+    static uint64_t ww_t0, ww_checked, ww_missed;
+    if (ww_verify < 0) ww_verify = getenv("MHGU_WW_VERIFY") != NULL;
+    if (ww_verify) {
+        uint64_t now_ns = plat_now_ns();
+        if (!ww_t0) ww_t0 = now_ns;
+        if (now_ns - ww_t0 >= 2000000000ull) {
+            LOG("[ww] 2s: %llu unchanged textures verified, %llu missed writes, %llu write faults (%s)\n",
+                (unsigned long long)ww_checked, (unsigned long long)ww_missed,
+                (unsigned long long)plat_write_watch_faults(), plat_write_watch_mode());
+            ww_t0 = now_ns, ww_checked = 0;
+        }
+    }
+    bool full = b->dynamic || !b->uploaded || ww_verify;
     uint64_t net_due = tex_net_ns + (((uintptr_t)b >> 6) & 255) * 8000000ull;  // (MHGU_PERF_TEXNET: staggered)
     bool periodic = tex_check ? tex_t - b->full_t >= TEX_CHECK_NS
                   : tex_net   ? tex_t - b->full_t >= net_due && full_hash_budget >= total
@@ -1331,7 +1344,15 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     int ch = vk_pages_changed(t->addr, total, b->wgen, &now);
     if (ch >= 0) {
         b->wgen = now;
-        if (!ch && b->uploaded && !periodic) return;
+        if (!ch && b->uploaded && !periodic) {
+            if (!ww_verify) return;
+            ww_checked++;
+            if (plan(t, b, mem, P_HASH, NULL, false) == b->data_hash) return;
+            if (ww_missed++ < 20)
+                LOG("[ww] missed write: texture at %08llx (%llu bytes) changed without a reported page write\n",
+                    (unsigned long long)t->addr, (unsigned long long)total);
+            full = true;  // bypass the sample-hash early out and let the normal upload path handle the change
+        }
     }
     if (!full) {
         uint64_t sh = fnv_sample(mem, total);
