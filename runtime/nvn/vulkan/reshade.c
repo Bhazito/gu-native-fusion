@@ -85,6 +85,7 @@ typedef struct {
     uint32_t output_count;
     bool clear_output;
     bool generate_mipmaps;
+    bool srgb_write;
     bool uses_uniforms;
     size_t texture_base;
     size_t texture_count;
@@ -1583,8 +1584,8 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         snprintf(reason, reason_capacity, "custom dispatch dimensions are not supported");
         return false;
     }
-    if (info->flags & (4u | 8u | 16u)) {
-        snprintf(reason, reason_capacity, "sRGB output, blending, or stencil state is not supported");
+    if (info->flags & (8u | 16u)) {
+        snprintf(reason, reason_capacity, "blending or stencil state is not supported by the current graphics pass executor");
         return false;
     }
     if (mhgu_reshade_fx_pass_storage_binding_count(effect, technique_index, pass_index) != 0) {
@@ -1627,6 +1628,13 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         pass->output_count = 1;
         pass->output_textures[0] = -1; /* the ping-pong default backbuffer */
     }
+    if (pass->output_count > g_vk.props.limits.maxColorAttachments) {
+        snprintf(reason, reason_capacity,
+                 "pass requests %u color attachments but this Vulkan device supports %u",
+                 pass->output_count, g_vk.props.limits.maxColorAttachments);
+        return false;
+    }
+    pass->srgb_write = (info->flags & 4u) != 0;
 
     TexBackend *output_backend = pass->output_textures[0] >= 0
         ? &g_reshade.textures[pass->output_textures[0]].backend
@@ -1763,9 +1771,25 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     VkFormat output_formats[MHGU_RESHADEFX_RENDER_TARGETS];
     for (uint32_t i = 0; i < pass->output_count; ++i) {
         const int32_t texture_index = pass->output_textures[i];
-        output_formats[i] = texture_index >= 0
-            ? g_reshade.textures[texture_index].backend.format
-            : g_reshade.backbuffer_format;
+        TexBackend *target = texture_index >= 0
+            ? &g_reshade.textures[texture_index].backend
+            : &g_reshade.backbuffers[0].backend;
+        bool view_ok = true;
+        output_formats[i] = view_format(target->format, pass->srgb_write, &view_ok);
+        if (!view_ok) {
+            snprintf(reason, reason_capacity,
+                     "sRGB output is unsupported for attachment %u format %d",
+                     i, target->format);
+            return false;
+        }
+        if (pass->srgb_write &&
+            vk_usage_supported(output_formats[i], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) !=
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
+            snprintf(reason, reason_capacity,
+                     "Vulkan device does not support sRGB color-attachment usage for slot %u format %d",
+                     i, output_formats[i]);
+            return false;
+        }
     }
     pass->render_pass = vk_render_pass(output_formats, pass->output_count,
                                        VK_FORMAT_UNDEFINED, 1);
@@ -1830,12 +1854,13 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         return false;
     }
     pass->vertex_count = info->num_vertices;
-    diag_log_detail("[shader][reshade][detail] pass ready technique=%s index=%zu pass=%s pass_index=%zu vertex=%s pixel=%s topology=%u vertices=%u output_count=%u first_output=%s clear=%u mipmaps=%u samplers=%zu uniforms=%u\n",
+    diag_log_detail("[shader][reshade][detail] pass ready technique=%s index=%zu pass=%s pass_index=%zu vertex=%s pixel=%s topology=%u vertices=%u output_count=%u first_output=%s clear=%u mipmaps=%u srgb_write=%u samplers=%zu uniforms=%u\n",
                     pass->technique_name, technique_index, pass->pass_name, pass_index,
                     info->vertex_entry, info->pixel_entry, info->topology, info->num_vertices,
                     pass->output_count,
                     info->render_targets[0][0] ? info->render_targets[0] : "BackBuffer",
-                    (unsigned)pass->clear_output, (unsigned)pass->generate_mipmaps, pass->sampler_count,
+                    (unsigned)pass->clear_output, (unsigned)pass->generate_mipmaps,
+                    (unsigned)pass->srgb_write, pass->sampler_count,
                     pass->uses_uniforms ? 1u : 0u);
     return true;
 }
@@ -2252,11 +2277,12 @@ void vk_reshade_poll(TexBackend *input) {
         }
         for (size_t i = 0; i < g_reshade.pass_count; ++i) {
             const ReshadePass *pass = &g_reshade.passes[i];
-            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u output_count=%u first_output_texture=%d samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
+            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u output_count=%u first_output_texture=%d srgb_write=%u samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
                             i, pass->technique_name, pass->technique_order,
                             pass->pass_name, pass->pass_order, pass->output_count,
-                            pass->output_textures[0], pass->sampler_count,
-                            pass->uniform_size, pass->topology, pass->vertex_count);
+                            pass->output_textures[0], (unsigned)pass->srgb_write,
+                            pass->sampler_count, pass->uniform_size,
+                            pass->topology, pass->vertex_count);
             for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index)
                 diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] output[%u]=%d\n",
                                 i, output_index, pass->output_textures[output_index]);
@@ -2657,8 +2683,14 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
 
     VkImageView output_views[MHGU_RESHADEFX_RENDER_TARGETS] = {0};
     for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index) {
+        bool view_ok = true;
+        VkFormat output_format = view_format(outputs[output_index]->format,
+                                             pass->srgb_write, &view_ok);
+        if (!view_ok)
+            return execute_pass_fail(failure_reason, failure_capacity,
+                                     "output attachment cannot create the requested sRGB view");
         output_views[output_index] = vk_image_view(outputs[output_index], VK_IMAGE_VIEW_TYPE_2D,
-                                                   outputs[output_index]->format, 0, 1, 0, 1,
+                                                   output_format, 0, 1, 0, 1,
                                                    identity, VK_IMAGE_ASPECT_COLOR_BIT);
         if (!output_views[output_index])
             return execute_pass_fail(failure_reason, failure_capacity,
