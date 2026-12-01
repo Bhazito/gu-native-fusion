@@ -2177,6 +2177,11 @@ void vk_reshade_poll(TexBackend *input) {
         for (size_t i = 0; i < preset_count; ++i)
             diag_log_detail("[shader][reshade][detail] preset technique[%zu]=%s effect=%s\n",
                             i, preset_items[i].technique_name, preset_items[i].effect_path);
+        for (size_t i = 0; i < preset_parameter_count; ++i) {
+            const MhguReshadePresetParameter *parameter = &preset_parameter_storage[i];
+            diag_log_detail("[shader][reshade][detail] preset value section=%s name=%s value=%s\n",
+                            parameter->section, parameter->name, parameter->value);
+        }
     }
 
     if (g_reshade.key_valid && g_reshade.key == key) {
