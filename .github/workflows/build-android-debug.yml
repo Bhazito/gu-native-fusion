@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - perf/dispatch-jit-log-cleanup
+    paths-ignore:
+      - README.md
+      - .github/workflows/build-android-debug.yml
 
 permissions:
   contents: read
