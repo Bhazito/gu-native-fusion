@@ -740,6 +740,7 @@ static bool load_external_texture(ReshadeTexture *texture,
         free(pixels);
         return false;
     }
+    texture->allocated = true;
     VkSpan staging = vk_transient_copy(pixels, stride * (uint64_t)height, 16);
     free(pixels);
     if (!staging.buf) {
@@ -1220,6 +1221,8 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                    TexBackend *input,
                                    const char *const *extra_include_paths,
                                    size_t extra_include_count,
+                                   const char *const *extra_texture_paths,
+                                   size_t extra_texture_count,
                                    const char *const *selected_techniques,
                                    const uint32_t *selected_orders,
                                    size_t selected_count,
@@ -1368,8 +1371,9 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
         g_reshade.uniform_size = aligned + local_uniform_size;
     }
 
-    if (!load_effect_textures(effect, input, &texture_base, &texture_count,
-                              reason, reason_capacity))
+    if (!load_effect_textures(effect, input, source_path, root,
+                              extra_texture_paths, extra_texture_count,
+                              &texture_base, &texture_count, reason, reason_capacity))
         goto done;
 
     for (size_t selected = 0; selected < execute_count; ++selected) {
@@ -1486,21 +1490,28 @@ void vk_reshade_poll(TexBackend *input) {
 
     static MhguReshadePresetTechnique preset_item_storage[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
     static char preset_search_path_storage[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS][MHGU_RESHADE_PRESET_PATH_MAX];
+    static char preset_texture_path_storage[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS][MHGU_RESHADE_PRESET_PATH_MAX];
     static uint64_t preset_cache_generation = 0;
     MhguReshadePresetTechnique *preset_items = preset_item_storage;
     char (*preset_search_paths)[MHGU_RESHADE_PRESET_PATH_MAX] = preset_search_path_storage;
+    char (*preset_texture_paths)[MHGU_RESHADE_PRESET_PATH_MAX] = preset_texture_path_storage;
     const char *preset_search_path_ptrs[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS];
-    size_t preset_count = 0, preset_search_path_count = 0;
+    const char *preset_texture_path_ptrs[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS];
+    size_t preset_count = 0, preset_search_path_count = 0, preset_texture_path_count = 0;
     char preset_error[2048] = {0};
     int preset_result = 0;
     if (valid_preset && preset_ok) {
         preset_result = mhgu_reshade_preset_resolve_runtime(
             preset_path, root, preset_items, MHGU_RESHADE_PRESET_MAX_TECHNIQUES,
             &preset_count, preset_search_paths, MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS,
-            &preset_search_path_count, &preset_cache_generation,
+            &preset_search_path_count,
+            preset_texture_paths, MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS,
+            &preset_texture_path_count, &preset_cache_generation,
             preset_error, sizeof preset_error);
         for (size_t i = 0; i < preset_search_path_count; ++i)
             preset_search_path_ptrs[i] = preset_search_paths[i];
+        for (size_t i = 0; i < preset_texture_path_count; ++i)
+            preset_texture_path_ptrs[i] = preset_texture_paths[i];
 
         key = reshade_hash_bytes(key, &preset_cache_generation, sizeof preset_cache_generation);
         if (preset_result <= 0)
@@ -1565,6 +1576,7 @@ void vk_reshade_poll(TexBackend *input) {
             }
             if (!compile_effect_runtime(preset_items[first].effect_path, root, input,
                                         preset_search_path_ptrs, preset_search_path_count,
+                                        preset_texture_path_ptrs, preset_texture_path_count,
                                         selected_names, selected_orders, selected_count,
                                         reason, sizeof reason)) {
                 preset_compile_ok = false;
@@ -1611,7 +1623,8 @@ void vk_reshade_poll(TexBackend *input) {
         return;
     }
 
-    if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, NULL, 0, reason, sizeof reason)) {
+    if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, 0,
+                                 NULL, NULL, 0, reason, sizeof reason)) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
             relative, reason[0] ? reason : "unsupported effect");
         reshade_release(false);
