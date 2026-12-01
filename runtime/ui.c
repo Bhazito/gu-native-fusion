@@ -362,12 +362,21 @@ int ui_run(void) {
             waits[busy]++;
             got = SDL_PollEvent(&e);
             if (now - since >= 60000000000ull) {  // (once a minute: how the loop went, and what kept the 3 ms pace)
-                LOG("[perf] input loop: %llu passes after a wait, after 3 ms %llu for an event, %llu the touch controls, %llu a "
-                    "button or stick, %llu a controller, %llu the rumble, %llu a menu, %llu a script (a minute)\n",
-                    (unsigned long long)waits[0], (unsigned long long)waits[HIB_EVENT], (unsigned long long)waits[HIB_TOUCH],
-                    (unsigned long long)waits[HIB_OUTPUT], (unsigned long long)waits[HIB_PAD],
-                    (unsigned long long)waits[HIB_RUMBLE], (unsigned long long)(waits[HIB_MENU] + waits[HIB_PADMAP]),
-                    (unsigned long long)waits[HIB_SCRIPT]);
+                if (diag_detailed_log_enabled())
+                    diag_log_detail("[input-loop] 60 s: passes after wait %llu, 3 ms passes for event/touch/output/controller/rumble/menu/script "
+                                    "%llu/%llu/%llu/%llu/%llu/%llu/%llu\n",
+                                    (unsigned long long)waits[0], (unsigned long long)waits[HIB_EVENT],
+                                    (unsigned long long)waits[HIB_TOUCH], (unsigned long long)waits[HIB_OUTPUT],
+                                    (unsigned long long)waits[HIB_PAD], (unsigned long long)waits[HIB_RUMBLE],
+                                    (unsigned long long)(waits[HIB_MENU] + waits[HIB_PADMAP]),
+                                    (unsigned long long)waits[HIB_SCRIPT]);
+                else
+                    LOG("[perf] input loop: %llu passes after a wait, after 3 ms %llu for an event, %llu the touch controls, %llu a "
+                        "button or stick, %llu a controller, %llu the rumble, %llu a menu, %llu a script (a minute)\n",
+                        (unsigned long long)waits[0], (unsigned long long)waits[HIB_EVENT], (unsigned long long)waits[HIB_TOUCH],
+                        (unsigned long long)waits[HIB_OUTPUT], (unsigned long long)waits[HIB_PAD],
+                        (unsigned long long)waits[HIB_RUMBLE], (unsigned long long)(waits[HIB_MENU] + waits[HIB_PADMAP]),
+                        (unsigned long long)waits[HIB_SCRIPT]);
                 memset(waits, 0, sizeof waits), since = now;
             }
         }
@@ -405,14 +414,25 @@ int ui_run(void) {
         if (action == 12) activity_call("showSaveFolder");
         if (action == 20) { diag_log_detail("[import] Android image picker requested by the layout editor\n"); activity_call("importPictures"); }
         const char *method = (const char *)SDL_SetAtomicPointer(&requested_activity, NULL);
-        if (method) activity_call(method);
+        if (method) {
+            diag_log_detail("[ui] Android activity requested: %s\n", method);
+            activity_call(method);
+        }
         if (action == 13) activity_call("showBuilder");
         static float screen_for = -1;  // (the screen's refresh rate follows the FPS limit: GameActivity.setFrameCap)
         float fps_now = config_live_fps();
-        if (fps_now != screen_for) screen_for = fps_now, frame_cap_to_activity(fps_now);
+        if (fps_now != screen_for) {
+            screen_for = fps_now;
+            diag_log_detail("[display] Android frame cap changed to %.2f FPS; requesting a matching display refresh rate\n", fps_now);
+            frame_cap_to_activity(fps_now);
+        }
         static int screen_fg = -1;  // (and frame generation's: twice the limit, GameActivity.setFrameGen)
         int fg_now = config_live_frame_gen() ? 1 : 0;
-        if (fg_now != screen_fg) screen_fg = fg_now, frame_gen_to_activity(fg_now);
+        if (fg_now != screen_fg) {
+            screen_fg = fg_now;
+            diag_log_detail("[display] Android frame generation %s; requesting a new display refresh rate\n", fg_now ? "enabled" : "disabled");
+            frame_gen_to_activity(fg_now);
+        }
 #else
         // (a desktop: the system's dialogs, runtime/pc_actions.c; the licenses are a page of the menu itself)
         if (action == 4) pc_choose_game_folder();
