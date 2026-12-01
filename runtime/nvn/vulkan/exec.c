@@ -8470,13 +8470,7 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     config_live_colour(&colour);
     const bool hdr = vk_window_hdr();
     const bool ps1 = vk_ps1_on(PS1_SCANLINES);
-    const int turn = vk_window_turn();
-    // ReShade is a separate FX renderer. It may replace presentation only when its
-    // Vulkan pass was fully prepared; otherwise the stock/GLSL path below remains intact.
-    if (!hdr && vk_reshade_draw(cb, b, vx, vy, vw, vh, turn)) {
-        ss.known &= ~SS_SETS;
-        return;
-    }  // ([Graphics] PS1Filter: the scanlines, below)
+    // ReShade effects execute before the swapchain pass in device.c; only presentation remains here.
     const int stock_kind = hdr ? 2 : colour_neutral(&colour) && !ps1 ? 0 : 1;
     int kind = stock_kind;
     VkPipeline p = VK_NULL_HANDLE;

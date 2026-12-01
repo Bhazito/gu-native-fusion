@@ -1893,9 +1893,11 @@ void backend_present(NvnTexture *t) {
     if (shader_needs_depth)
         vk_present_depth_resolve();  // make the paired scene depth sampleable before presentation
     vk_present_shader_poll();    // compile/switch GLSL before frame_begin opens the swapchain pass
-    extern void vk_reshade_poll(TexBackend *input, VkRenderPass render_pass);
-    vk_reshade_poll(b, sc_pass);  // compile SPIR-V and prepare the separate ReShade FX pipeline
-    vk_user_shader_hud_mask_upload(b);  // rasterise/upload HUD bounds at the final image resolution
+    extern void vk_reshade_poll(TexBackend *input);
+    extern TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input);
+    vk_reshade_poll(b);  // compile SPIR-V and prepare every ReShade technique/pass
+    vk_user_shader_hud_mask_upload(b);  // keep HUD capture paired with the original game image
+    b = vk_reshade_execute(vk_cmd(), b);  // execute multipass effects before the swapchain render pass  // rasterise/upload HUD bounds at the final image resolution
     overlay_user_textures_prepare(user_tex_view);
 #ifdef __ANDROID__
     if (vk_framegen_enabled()) present_made(b, (double)t->width / t->height);  // FRAMEGEN: (framegen.c)
