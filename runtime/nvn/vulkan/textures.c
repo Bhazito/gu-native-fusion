@@ -1544,7 +1544,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
         const char *verify = getenv("MHGU_WW_VERIFY");
         ww_verify = verify && !strcmp(verify, "1");
         if (ww_verify)
-            LOG("[ww] verification enabled: static textures get a full hash at most every 2 s; changed pages are also fully checked\\n");
+            LOG("[ww] verification enabled: full hash of each static texture on its 2 s check cadence (test mode; can be expensive)\\n");
     }
     if (ww_verify) {
         uint64_t now_ns = plat_now_ns();
@@ -1560,13 +1560,12 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     bool periodic = tex_check ? tex_t - b->full_t >= TEX_CHECK_NS
                   : tex_net   ? tex_t - b->full_t >= net_due && full_hash_budget >= total
                               : frame - b->full_frame >= 120 && full_hash_budget >= total;  // (safety net: a full hash now and then)
-    // The explicit verifier shares the normal byte budget. It therefore checks
-    // every static texture eventually without forcing an unbounded full scan.
-    bool verify_due = ww_verify && b->uploaded && !periodic &&
-                      full_hash_budget >= total &&
+    // WW_VERIFY is an exhaustive diagnostic: unlike production safety-net
+    // hashing, it deliberately bypasses the byte budget to validate every
+    // uploaded static texture when its per-texture check interval expires.
+    bool verify_due = ww_verify && b->uploaded &&
                       (!b->full_t || tex_t - b->full_t >= TEX_CHECK_NS);
-    bool full = b->dynamic || !b->uploaded;
-    if (verify_due) { full = true; full_hash_budget -= total; }
+    bool full = b->dynamic || !b->uploaded || verify_due;
     if (!full && periodic) { full = true; full_hash_budget -= full_hash_budget >= total ? total : full_hash_budget; }
     // page write tracking: texture memory the CPU hasn't written since the last check is not hashed at all
     uint32_t now = 0, since = b->wgen;
@@ -1574,7 +1573,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (ch >= 0) {
         b->wgen = now;
         // No reported dirty page means a static texture can be skipped until its
-        // bounded verification or the normal periodic safety-net hash is due.
+        // explicit diagnostic verification or normal periodic safety-net hash is due.
         if (!ch && b->uploaded && !periodic && !verify_due) return;
         // In verification mode, validate every reported write with a whole hash;
         // sample hashing alone could hide a change outside its sample points.
