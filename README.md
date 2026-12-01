@@ -89,6 +89,10 @@ The touch interface provides configurable controls for hunting and menu navigati
 
 The layout editor can also reposition supported HUD elements. Layouts are saved in the app configuration and can be backed up with the app's data.
 
+### Map Button
+
+The optional **Map Button** appears during a hunt and toggles the in-game minimap between visible and hidden. It can be enabled or disabled in the touch-button list, then moved and resized with **Customize controls and HUD**. It is a separate control from the minimap itself and does not change map or quest data.
+
 ### 15 Combined Buttons
 
 The app provides **15 configurable combined-button slots**. Each slot can trigger multiple game inputs together while held. Combined buttons can be assigned to supported touch controls or controller inputs. Their button combinations are configurable from the Controls settings.
@@ -112,11 +116,26 @@ Graphics and performance options are exposed under **Graphics & Audio**. Availab
 
 The renderer uses Vulkan. It probes device capabilities and logs relevant GPU features. Unsupported optional capabilities are not assumed to exist simply because the device uses a recent Android version.
 
+### HUD Size and Text Outline
+
+- **HUD Size** scales the game's quest HUD from 100% down to 60%, in 5% steps. The setting changes the overall HUD scale rather than individually resizing each HUD element.
+- **Text Outline** adds a dark outline around quest dialogue and help-box lettering to improve readability over bright backgrounds. It does not outline every label or every piece of text in the game.
+
 ### Texture format compatibility
 
 Some game textures use BCn or ASTC compression. When the GPU does not support the required format or view, the runtime can decode supported BCn/ASTC formats on the CPU and upload a compatible image. This is a compatibility fallback, not a performance improvement: it can increase CPU time, memory use and texture-upload work.
 
 The runtime also includes texture upload workers, Vulkan resource tracking and NVN texture-slot protection. These systems are intended to improve robustness and make texture-related stalls or resource problems easier to diagnose. Their effect must be measured on the target device.
+
+### Hunting Aids
+
+The **Hunting Aids** page contains optional overlays that read game state and draw additional information over the game image:
+
+- **Monsters always on the map** shows large monsters on the map from the start of a solo quest, as though they had been painted. In quests with other hunters, the map behaves as the game normally provides it.
+- **Damage Numbers** displays the damage from each hit on a large monster. Numbers rise and fade after appearing. The page offers Small, Medium and Large sizes, plus White, Yellow, Red, Light Blue and Green colours. Numbers have a dark outline for contrast.
+- **Monster Health Bars** displays a bar for each large monster with its name, remaining health and maximum health. A bar is dimmer while its monster is in another area. These bars also work in multiplayer and can be moved or resized with **Customize controls and HUD**.
+
+These overlays are optional and do not alter the game's damage calculation or monster health values.
 
 ### Audio output timing
 
@@ -210,6 +229,8 @@ Implemented Forge filesystem functions include:
 - `forge_fs_closeFile`
 
 The filesystem calls use the game's own SDK and mounted filesystems. The runtime tracks files opened through the Forge API to help identify plugin file operations during a crash. Detailed Log can profile these calls per plugin without printing paths or file contents.
+
+A compatibility alias for `forge_mem_getMainRoDataAddr` is also registered for plugins that import that spelling, including plugin builds such as the Weapon Tree mod. This only resolves that API name; it is not a blanket compatibility guarantee for every version of that plugin or every Forge API it may call.
 
 This is not a guarantee that every Forge plugin or every Forge API is compatible. Plugins may depend on APIs that are not yet implemented. Native plugins can affect stability and execute code with the app's permissions; use only trusted plugins.
 
