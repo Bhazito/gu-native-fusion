@@ -81,7 +81,8 @@ typedef struct {
     size_t sampler_count;
     uint32_t vertex_count;
     VkPrimitiveTopology topology;
-    int32_t output_texture; /* -1 = default backbuffer */
+    int32_t output_textures[MHGU_RESHADEFX_RENDER_TARGETS]; /* -1 = default backbuffer */
+    uint32_t output_count;
     bool clear_output;
     bool generate_mipmaps;
     bool uses_uniforms;
@@ -1547,7 +1548,8 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
                                 ReshadePass *pass,
                                 char *reason, size_t reason_capacity) {
     memset(pass, 0, sizeof *pass);
-    pass->output_texture = -1;
+    for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i)
+        pass->output_textures[i] = -1;
     pass->texture_base = texture_base;
     pass->texture_count = texture_count;
     pass->uniform_offset = uniform_offset;
@@ -1589,33 +1591,55 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         snprintf(reason, reason_capacity, "storage image bindings require the storage/compute executor");
         return false;
     }
+    bool render_target_gap = false;
     for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
-        if (info->render_target_write_mask[i] != 0x0F) {
-            snprintf(reason, reason_capacity, "partial render-target channel masks are not supported");
+        if (!info->render_targets[i][0]) {
+            render_target_gap = true;
+            continue;
+        }
+        if (render_target_gap) {
+            snprintf(reason, reason_capacity,
+                     "render-target slots must be contiguous from RenderTarget0 (gap before slot %zu)", i);
             return false;
         }
-    }
-
-    if (info->render_targets[0][0]) {
-        int output = find_texture_index(info->render_targets[0], texture_base, texture_count);
+        if ((info->render_target_write_mask[i] & ~0x0Fu) != 0) {
+            snprintf(reason, reason_capacity, "render-target slot %zu has invalid channel mask %#x",
+                     i, info->render_target_write_mask[i]);
+            return false;
+        }
+        int output = find_texture_index(info->render_targets[i], texture_base, texture_count);
         if (output < 0 || !g_reshade.textures[output].allocated ||
             !g_reshade.textures[output].info.render_target) {
-            snprintf(reason, reason_capacity, "pass output '%s' is not an allocated render target",
-                     info->render_targets[0]);
+            snprintf(reason, reason_capacity, "pass output slot %zu ('%s') is not an allocated render target",
+                     i, info->render_targets[i]);
             return false;
         }
-        pass->output_texture = output;
+        for (uint32_t previous = 0; previous < pass->output_count; ++previous) {
+            if (pass->output_textures[previous] == output) {
+                snprintf(reason, reason_capacity, "pass binds render target '%s' to more than one output slot",
+                         info->render_targets[i]);
+                return false;
+            }
+        }
+        pass->output_textures[pass->output_count++] = output;
     }
-    for (size_t i = 1; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i) {
-        if (info->render_targets[i][0]) {
-            snprintf(reason, reason_capacity, "multiple simultaneous render targets are not supported");
-            return false;
-        }
+    if (pass->output_count == 0) {
+        pass->output_count = 1;
+        pass->output_textures[0] = -1; /* the ping-pong default backbuffer */
     }
 
-    TexBackend *output_backend = pass->output_texture >= 0
-        ? &g_reshade.textures[pass->output_texture].backend
+    TexBackend *output_backend = pass->output_textures[0] >= 0
+        ? &g_reshade.textures[pass->output_textures[0]].backend
         : &g_reshade.backbuffers[0].backend;
+    for (uint32_t i = 1; i < pass->output_count; ++i) {
+        TexBackend *other = &g_reshade.textures[pass->output_textures[i]].backend;
+        if (other->width != output_backend->width || other->height != output_backend->height) {
+            snprintf(reason, reason_capacity,
+                     "MRT attachments have mismatched dimensions: slot 0 is %ux%u, slot %u is %ux%u",
+                     output_backend->width, output_backend->height, i, other->width, other->height);
+            return false;
+        }
+    }
     if ((info->viewport_width && info->viewport_width != output_backend->width) ||
         (info->viewport_height && info->viewport_height != output_backend->height)) {
         snprintf(reason, reason_capacity, "pass viewport dimensions do not match its selected output target");
@@ -1624,14 +1648,20 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
 
     pass->clear_output = (info->flags & 2u) != 0;
     pass->generate_mipmaps = (info->flags & 1u) != 0;
-    if (pass->output_texture >= 0 && pass->generate_mipmaps &&
-        g_reshade.textures[pass->output_texture].backend.levels > 1) {
-        VkFormatFeatureFlags features = vk_format_features(g_reshade.textures[pass->output_texture].backend.format);
-        if (!(features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
-            !(features & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
-            snprintf(reason, reason_capacity, "render target '%s' cannot generate mipmaps on this GPU",
-                     info->render_targets[0]);
-            return false;
+    if (pass->generate_mipmaps) {
+        for (uint32_t i = 0; i < pass->output_count; ++i) {
+            const int32_t texture_index = pass->output_textures[i];
+            if (texture_index < 0) continue;
+            TexBackend *target = &g_reshade.textures[texture_index].backend;
+            if (target->levels <= 1) continue;
+            VkFormatFeatureFlags features = vk_format_features(target->format);
+            if (!(features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+                !(features & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+                snprintf(reason, reason_capacity,
+                         "render target slot %u ('%s') cannot generate mipmaps on this GPU",
+                         i, info->render_targets[i]);
+                return false;
+            }
         }
     }
 
@@ -1730,10 +1760,15 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         return false;
     }
 
-    VkFormat output_format = pass->output_texture >= 0
-        ? g_reshade.textures[pass->output_texture].backend.format
-        : g_reshade.backbuffer_format;
-    pass->render_pass = vk_render_pass(&output_format, 1, VK_FORMAT_UNDEFINED, 1);
+    VkFormat output_formats[MHGU_RESHADEFX_RENDER_TARGETS];
+    for (uint32_t i = 0; i < pass->output_count; ++i) {
+        const int32_t texture_index = pass->output_textures[i];
+        output_formats[i] = texture_index >= 0
+            ? g_reshade.textures[texture_index].backend.format
+            : g_reshade.backbuffer_format;
+    }
+    pass->render_pass = vk_render_pass(output_formats, pass->output_count,
+                                       VK_FORMAT_UNDEFINED, 1);
 
     VkPipelineShaderStageCreateInfo stages[2] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
@@ -1763,12 +1798,14 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT
     };
-    VkPipelineColorBlendAttachmentState blend_attachment = {
-        .blendEnable = VK_FALSE, .colorWriteMask = 0x0F
-    };
+    VkPipelineColorBlendAttachmentState blend_attachments[MHGU_RESHADEFX_RENDER_TARGETS] = {0};
+    for (uint32_t i = 0; i < pass->output_count; ++i) {
+        blend_attachments[i].blendEnable = VK_FALSE;
+        blend_attachments[i].colorWriteMask = info->render_target_write_mask[i] & 0x0F;
+    }
     VkPipelineColorBlendStateCreateInfo blend = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = 1, .pAttachments = &blend_attachment
+        .attachmentCount = pass->output_count, .pAttachments = blend_attachments
     };
     VkDynamicState dynamic_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic = {
@@ -1793,9 +1830,10 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         return false;
     }
     pass->vertex_count = info->num_vertices;
-    diag_log_detail("[shader][reshade][detail] pass ready technique=%s index=%zu pass=%s pass_index=%zu vertex=%s pixel=%s topology=%u vertices=%u output=%s clear=%u mipmaps=%u samplers=%zu uniforms=%u\n",
+    diag_log_detail("[shader][reshade][detail] pass ready technique=%s index=%zu pass=%s pass_index=%zu vertex=%s pixel=%s topology=%u vertices=%u output_count=%u first_output=%s clear=%u mipmaps=%u samplers=%zu uniforms=%u\n",
                     pass->technique_name, technique_index, pass->pass_name, pass_index,
                     info->vertex_entry, info->pixel_entry, info->topology, info->num_vertices,
+                    pass->output_count,
                     info->render_targets[0][0] ? info->render_targets[0] : "BackBuffer",
                     (unsigned)pass->clear_output, (unsigned)pass->generate_mipmaps, pass->sampler_count,
                     pass->uses_uniforms ? 1u : 0u);
@@ -2214,10 +2252,14 @@ void vk_reshade_poll(TexBackend *input) {
         }
         for (size_t i = 0; i < g_reshade.pass_count; ++i) {
             const ReshadePass *pass = &g_reshade.passes[i];
-            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u output_texture=%d samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
+            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u output_count=%u first_output_texture=%d samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
                             i, pass->technique_name, pass->technique_order,
-                            pass->pass_name, pass->pass_order, pass->output_texture,
-                            pass->sampler_count, pass->uniform_size, pass->topology, pass->vertex_count);
+                            pass->pass_name, pass->pass_order, pass->output_count,
+                            pass->output_textures[0], pass->sampler_count,
+                            pass->uniform_size, pass->topology, pass->vertex_count);
+            for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index)
+                diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] output[%u]=%d\n",
+                                i, output_index, pass->output_textures[output_index]);
             for (size_t j = 0; j < pass->sampler_count; ++j) {
                 const ReshadeSampler *sampler = &pass->samplers[j];
                 diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] sampler[%zu] binding=%u texture_index=%d scene_depth=%u srgb=%u filter=%#x linear_requested=%u nearest_fallback=%u anisotropy_requested=%u anisotropy_active=%u filter_fallback_active=%u\n",
@@ -2411,17 +2453,6 @@ void vk_reshade_poll(TexBackend *input) {
                     (unsigned)g_reshade.needs_depth);
 }
 
-static TexBackend *pass_output_target(const ReshadePass *pass, int current_backbuffer,
-                                      int *next_backbuffer) {
-    if (pass->output_texture >= 0) {
-        *next_backbuffer = current_backbuffer;
-        return &g_reshade.textures[pass->output_texture].backend;
-    }
-    int output = current_backbuffer == 0 ? 1 : 0;
-    *next_backbuffer = output;
-    return &g_reshade.backbuffers[output].backend;
-}
-
 static TexBackend *sampler_source(const ReshadeSampler *sampler,
                                   TexBackend *current_color) {
     if (sampler->texture_index == -2) return vk_present_depth_texture();
@@ -2471,9 +2502,31 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
                          TexBackend **next_color, int *next_backbuffer,
                          char *failure_reason, size_t failure_capacity) {
     if (failure_reason && failure_capacity) failure_reason[0] = '\0';
-    TexBackend *output = pass_output_target(pass, current_backbuffer, next_backbuffer);
-    if (!output) return execute_pass_fail(failure_reason, failure_capacity, "output target is missing");
-    if (!output->image) return execute_pass_fail(failure_reason, failure_capacity, "output target has no Vulkan image");
+    if (!pass->output_count || pass->output_count > MHGU_RESHADEFX_RENDER_TARGETS)
+        return execute_pass_fail(failure_reason, failure_capacity, "pass has an invalid output attachment count");
+    TexBackend *outputs[MHGU_RESHADEFX_RENDER_TARGETS] = {0};
+    if (pass->output_count == 1 && pass->output_textures[0] < 0) {
+        const int output_index = current_backbuffer == 0 ? 1 : 0;
+        *next_backbuffer = output_index;
+        outputs[0] = &g_reshade.backbuffers[output_index].backend;
+    } else {
+        *next_backbuffer = current_backbuffer;
+        for (uint32_t i = 0; i < pass->output_count; ++i) {
+            const int32_t texture_index = pass->output_textures[i];
+            if (texture_index < 0 || (size_t)texture_index >= g_reshade.texture_count)
+                return execute_pass_fail(failure_reason, failure_capacity, "MRT output references an invalid effect texture");
+            outputs[i] = &g_reshade.textures[texture_index].backend;
+        }
+    }
+    TexBackend *output = outputs[0];
+    if (!output || !output->image)
+        return execute_pass_fail(failure_reason, failure_capacity, "first output attachment has no Vulkan image");
+    for (uint32_t i = 1; i < pass->output_count; ++i) {
+        if (!outputs[i] || !outputs[i]->image)
+            return execute_pass_fail(failure_reason, failure_capacity, "an MRT output attachment has no Vulkan image");
+        if (outputs[i]->width != output->width || outputs[i]->height != output->height)
+            return execute_pass_fail(failure_reason, failure_capacity, "MRT output dimensions changed after pass compilation");
+    }
     if (!pass->pipeline) return execute_pass_fail(failure_reason, failure_capacity, "graphics pipeline is missing");
 
     VkDescriptorSet sets[3] = {
@@ -2507,8 +2560,11 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
             return execute_pass_fail(failure_reason, failure_capacity, "sampler source texture is unavailable");
         if (!source->image)
             return execute_pass_fail(failure_reason, failure_capacity, "sampler source has no Vulkan image");
-        if (source == output)
-            return execute_pass_fail(failure_reason, failure_capacity, "pass has a read/write feedback loop on the same image");
+        for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index) {
+            if (source == outputs[output_index])
+                return execute_pass_fail(failure_reason, failure_capacity,
+                                         "pass has a read/write feedback loop on one of its output images");
+        }
         bool view_ok = true;
         VkFormat fmt = sampler->scene_depth ? source->format
                                             : view_format(source->format, sampler->srgb, &view_ok);
@@ -2563,9 +2619,11 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     if (pass->clear_output) {
         VkClearColorValue zero = {{0.0f, 0.0f, 0.0f, 0.0f}};
         VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cb, output->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+        for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index)
+            vkCmdClearColorImage(cb, outputs[output_index]->image, VK_IMAGE_LAYOUT_GENERAL,
+                                 &zero, 1, &range);
         vk_full_barrier(cb);
-    } else if (pass->output_texture < 0) {
+    } else if (pass->output_count == 1 && pass->output_textures[0] < 0) {
         /* The default ReShade backbuffer is persistent. Preserve pixels a pass discards
            by copying the current COLOR input into the ping-pong output before drawing. */
         VkImageUsageFlags source_usage = vk_usage_supported(current_color->format, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -2597,13 +2655,17 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
         vk_full_barrier(cb);
     }
 
-    VkImageView output_view = vk_image_view(output, VK_IMAGE_VIEW_TYPE_2D,
-                                            output->format, 0, 1, 0, 1,
-                                            identity, VK_IMAGE_ASPECT_COLOR_BIT);
-    if (!output_view)
-        return execute_pass_fail(failure_reason, failure_capacity, "could not create output image view");
-    VkFramebuffer framebuffer = vk_framebuffer(pass->render_pass, &output_view, 1,
-                                                output->width, output->height);
+    VkImageView output_views[MHGU_RESHADEFX_RENDER_TARGETS] = {0};
+    for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index) {
+        output_views[output_index] = vk_image_view(outputs[output_index], VK_IMAGE_VIEW_TYPE_2D,
+                                                   outputs[output_index]->format, 0, 1, 0, 1,
+                                                   identity, VK_IMAGE_ASPECT_COLOR_BIT);
+        if (!output_views[output_index])
+            return execute_pass_fail(failure_reason, failure_capacity,
+                                     "could not create an MRT output image view");
+    }
+    VkFramebuffer framebuffer = vk_framebuffer(pass->render_pass, output_views,
+                                                pass->output_count, output->width, output->height);
     if (!framebuffer)
         return execute_pass_fail(failure_reason, failure_capacity, "could not create output framebuffer");
     VkRenderPassBeginInfo begin = {
@@ -2625,11 +2687,17 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     vkCmdEndRenderPass(cb);
     vk_full_barrier(cb);
 
-    if (pass->generate_mipmaps && output->levels > 1 &&
-        !generate_target_mipmaps(cb, output))
-        return execute_pass_fail(failure_reason, failure_capacity, "render-target mipmap generation failed");
+    if (pass->generate_mipmaps) {
+        for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index) {
+            if (outputs[output_index]->levels > 1 &&
+                !generate_target_mipmaps(cb, outputs[output_index]))
+                return execute_pass_fail(failure_reason, failure_capacity,
+                                         "MRT render-target mipmap generation failed");
+        }
+    }
 
-    *next_color = pass->output_texture >= 0 ? current_color : output;
+    *next_color = (pass->output_count == 1 && pass->output_textures[0] < 0)
+        ? output : current_color;
     return true;
 }
 
