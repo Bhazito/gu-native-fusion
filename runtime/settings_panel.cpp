@@ -3043,7 +3043,7 @@ void user_shader_rows(std::vector<Row> &r) {
             const bool active = selected && renderer == "glsl";
             Row item;
             item.id = "shader.file." + name;
-            item.title = name;
+            item.title = effect_path.filename().string();
             item.value = active ? en_es("ACTIVE", "ACTIVO") : selected ? en_es("SAVED", "GUARDADO") : "";
             item.current = active;
             item.action = true;
@@ -3238,9 +3238,18 @@ void user_shader_rows(std::vector<Row> &r) {
         header(r, "shader.reshade.effects", en_es("Installed ReShade FX effects", "Efectos ReShade FX instalados"));
         const auto &shaders = user_shader_files();
         size_t shown = 0;
+        std::string last_effect_group;
         for (const auto &name : shaders) {
             if (!user_reshade_filename(name)) continue;
             shown++;
+            const std::filesystem::path effect_path = std::filesystem::u8path(name);
+            const std::string group = effect_path.has_parent_path()
+                                          ? effect_path.parent_path().generic_string()
+                                          : en_es("Root effects", "Efectos raíz");
+            if (group != last_effect_group) {
+                header(r, "shader.reshade.group." + group, group);
+                last_effect_group = group;
+            }
             const bool selected = selected_fx == name;
             const bool active = selected && renderer == "reshade" && active_reshade_kind() == "effect";
             Row item;
@@ -3256,8 +3265,9 @@ void user_shader_rows(std::vector<Row> &r) {
                     LOG("[shader] could not select ReShade FX effect: %s\n", name.c_str());
             };
 #ifdef __ANDROID__
-            item.help = en_es("Select this effect for the ReShade engine. Rendering is not connected yet. Press and hold to remove it.",
-                              "Selecciona este efecto para el motor ReShade. El renderizado aún no está conectado. Mantén pulsado para eliminarlo.");
+            item.help = en_es("Library path: ", "Ruta de biblioteca: ") + name +
+                        en_es(". Select it for the ReShade engine. Rendering is not connected yet. Press and hold to remove it.",
+                              ". Selecciónalo para el motor ReShade. El renderizado aún no está conectado. Mantén pulsado para eliminarlo.");
             item.long_press = [name]() {
                 s.shader_remove_name = name;
                 push(View::ShaderRemove, "dialog.cancel");
