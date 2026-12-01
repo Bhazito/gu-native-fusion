@@ -429,7 +429,7 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
     if (diag_detailed_log_enabled()) {
         static int detailed_count;
         if (detailed_count++ < 64)
-            diag_log_detail("[tex] BC GPU decode recorded: %s %ux%u, %llu -> %llu bytes, CPU deswizzle/copy %.2f ms\n",
+            diag_log_detail("[tex] BC GPU decode recorded: %s %ux%u, %llu -> %llu bytes, CPU prepare/record %.2f ms\n",
                             bc_kind_name(kind), width, height, (unsigned long long)source_size,
                             (unsigned long long)output_size, prep_ns / 1e6);
     }
