@@ -6,6 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#ifdef __ANDROID__
+#include <android/bitmap.h>
+#include <android/imagedecoder.h>
+#endif
 
 #include "../../diag.h"
 #include "../../reshade_fx.h"
@@ -31,6 +38,7 @@ typedef struct {
     TexBackend backend;
     VmaAllocation memory;
     bool allocated;
+    bool external;
 } ReshadeTexture;
 
 typedef struct {
@@ -164,6 +172,27 @@ static bool safe_fx_relative(const char *source, char *out, size_t capacity) {
 
 static bool safe_ini_relative(const char *source, char *out, size_t capacity) {
     return safe_shader_relative(source, out, capacity, ".ini");
+}
+
+static bool safe_asset_relative(const char *source, char *out, size_t capacity) {
+    if (!source || !*source || !out || capacity < 2) return false;
+    size_t length = strlen(source);
+    if (length > 480 || source[0] == '/' || source[0] == '\\') return false;
+    size_t part_start = 0;
+    for (size_t i = 0; i <= length; ++i) {
+        unsigned char ch = (unsigned char)source[i];
+        if (i < length && (ch < 0x20 || ch == 0x7f || ch == ':')) return false;
+        if (i < length && ch != '/' && ch != '\\') continue;
+        size_t part_length = i - part_start;
+        if (!part_length || (part_length == 1 && source[part_start] == '.') ||
+            (part_length == 2 && source[part_start] == '.' && source[part_start + 1] == '.'))
+            return false;
+        part_start = i + 1;
+    }
+    if (length + 1 > capacity) return false;
+    for (size_t i = 0; i < length; ++i) out[i] = source[i] == '\\' ? '/' : source[i];
+    out[length] = '\0';
+    return true;
 }
 
 static bool backbuffer_semantic(const MhguReshadeFxTextureInfo *texture) {
@@ -390,6 +419,178 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
     return true;
 }
 
+#ifdef __ANDROID__
+typedef int (*MhguImageDecoderCreateFromFd)(int, AImageDecoder **);
+typedef void (*MhguImageDecoderDelete)(AImageDecoder *);
+typedef const AImageDecoderHeaderInfo *(*MhguImageDecoderGetHeader)(const AImageDecoder *);
+typedef int32_t (*MhguImageDecoderGetDimension)(const AImageDecoderHeaderInfo *);
+typedef int (*MhguImageDecoderSetFormat)(AImageDecoder *, int32_t);
+typedef int (*MhguImageDecoderSetUnpremultiplied)(AImageDecoder *, bool);
+typedef size_t (*MhguImageDecoderGetStride)(AImageDecoder *);
+typedef int (*MhguImageDecoderDecode)(AImageDecoder *, void *, size_t, size_t);
+
+static bool decode_android_texture_rgba(const char *path, uint32_t max_dimension,
+                                        uint8_t **pixels_out, uint32_t *width_out,
+                                        uint32_t *height_out, size_t *stride_out,
+                                        char *reason, size_t reason_capacity) {
+    if (pixels_out) *pixels_out = NULL;
+    if (width_out) *width_out = 0;
+    if (height_out) *height_out = 0;
+    if (stride_out) *stride_out = 0;
+
+    void *library = dlopen("libjnigraphics.so", RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        snprintf(reason, reason_capacity, "Android ImageDecoder is unavailable on this OS version");
+        return false;
+    }
+
+    MhguImageDecoderCreateFromFd create_from_fd =
+        (MhguImageDecoderCreateFromFd)dlsym(library, "AImageDecoder_createFromFd");
+    MhguImageDecoderDelete destroy =
+        (MhguImageDecoderDelete)dlsym(library, "AImageDecoder_delete");
+    MhguImageDecoderGetHeader get_header =
+        (MhguImageDecoderGetHeader)dlsym(library, "AImageDecoder_getHeaderInfo");
+    MhguImageDecoderGetDimension get_width =
+        (MhguImageDecoderGetDimension)dlsym(library, "AImageDecoderHeaderInfo_getWidth");
+    MhguImageDecoderGetDimension get_height =
+        (MhguImageDecoderGetDimension)dlsym(library, "AImageDecoderHeaderInfo_getHeight");
+    MhguImageDecoderSetFormat set_format =
+        (MhguImageDecoderSetFormat)dlsym(library, "AImageDecoder_setAndroidBitmapFormat");
+    MhguImageDecoderSetUnpremultiplied set_unpremultiplied =
+        (MhguImageDecoderSetUnpremultiplied)dlsym(library, "AImageDecoder_setUnpremultipliedRequired");
+    MhguImageDecoderGetStride get_stride =
+        (MhguImageDecoderGetStride)dlsym(library, "AImageDecoder_getMinimumStride");
+    MhguImageDecoderDecode decode =
+        (MhguImageDecoderDecode)dlsym(library, "AImageDecoder_decodeImage");
+
+    if (!create_from_fd || !destroy || !get_header || !get_width || !get_height ||
+        !set_format || !set_unpremultiplied || !get_stride || !decode) {
+        dlclose(library);
+        snprintf(reason, reason_capacity, "Android ImageDecoder symbols are unavailable (API 30 or newer required)");
+        return false;
+    }
+
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        dlclose(library);
+        snprintf(reason, reason_capacity, "could not open external texture source '%s'", path);
+        return false;
+    }
+
+    AImageDecoder *decoder = NULL;
+    int result = create_from_fd(fd, &decoder);
+    if (result != 0 || !decoder) {
+        close(fd);
+        dlclose(library);
+        snprintf(reason, reason_capacity, "Android ImageDecoder rejected '%s' (error %d)", path, result);
+        return false;
+    }
+
+    bool ok = false;
+    uint8_t *pixels = NULL;
+    const AImageDecoderHeaderInfo *header = get_header(decoder);
+    int32_t width = header ? get_width(header) : 0;
+    int32_t height = header ? get_height(header) : 0;
+    if (width <= 0 || height <= 0 || (uint32_t)width > max_dimension ||
+        (uint32_t)height > max_dimension ||
+        (uint64_t)width * (uint64_t)height > (16ull << 20)) {
+        snprintf(reason, reason_capacity, "external texture dimensions are invalid or exceed the 16-megapixel safety limit");
+        goto done;
+    }
+    result = set_format(decoder, ANDROID_BITMAP_FORMAT_RGBA_8888);
+    if (result != 0) {
+        snprintf(reason, reason_capacity, "Android ImageDecoder cannot output RGBA8888 (error %d)", result);
+        goto done;
+    }
+    result = set_unpremultiplied(decoder, true);
+    if (result != 0) {
+        snprintf(reason, reason_capacity, "Android ImageDecoder cannot preserve straight alpha (error %d)", result);
+        goto done;
+    }
+
+    size_t stride = get_stride(decoder);
+    if (stride < (size_t)width * 4 || (stride & 3u) != 0 ||
+        (size_t)height > SIZE_MAX / stride) {
+        snprintf(reason, reason_capacity, "Android ImageDecoder returned an invalid RGBA stride");
+        goto done;
+    }
+    size_t bytes = stride * (size_t)height;
+    if (bytes > (64u << 20)) {
+        snprintf(reason, reason_capacity, "decoded external texture exceeds the 64 MB upload limit");
+        goto done;
+    }
+    pixels = (uint8_t *)malloc(bytes);
+    if (!pixels) {
+        snprintf(reason, reason_capacity, "could not allocate external texture decode buffer");
+        goto done;
+    }
+    result = decode(decoder, pixels, stride, bytes);
+    if (result != 0) {
+        snprintf(reason, reason_capacity, "Android ImageDecoder failed to decode '%s' (error %d)", path, result);
+        goto done;
+    }
+
+    *pixels_out = pixels;
+    *width_out = (uint32_t)width;
+    *height_out = (uint32_t)height;
+    *stride_out = stride;
+    pixels = NULL;
+    ok = true;
+
+done:
+    free(pixels);
+    destroy(decoder);
+    close(fd);
+    dlclose(library);
+    return ok;
+}
+#endif
+
+static bool resolve_external_texture_path(const char *source, const char *effect_path,
+                                           const char *shader_root,
+                                           const char *const *texture_search_paths,
+                                           size_t texture_search_count,
+                                           char *resolved, size_t resolved_capacity,
+                                           char *reason, size_t reason_capacity) {
+    char relative[512] = {0};
+    if (!safe_asset_relative(source, relative, sizeof relative)) {
+        snprintf(reason, reason_capacity, "external texture source path is unsafe or invalid: '%s'",
+                 source ? source : "");
+        return false;
+    }
+
+    char effect_directory[1600] = {0};
+    if (effect_path && *effect_path) {
+        snprintf(effect_directory, sizeof effect_directory, "%s", effect_path);
+        char *slash = strrchr(effect_directory, '/');
+        char *backslash = strrchr(effect_directory, '\\');
+        if (!slash || (backslash && backslash > slash)) slash = backslash;
+        if (slash) {
+            if (slash == effect_directory) slash[1] = '\0';
+            else *slash = '\0';
+        } else {
+            effect_directory[0] = '\0';
+        }
+    }
+
+    const size_t directory_count = 1 + texture_search_count + 1;
+    for (size_t i = 0; i < directory_count; ++i) {
+        const char *directory = i == 0 ? effect_directory
+            : i <= texture_search_count ? texture_search_paths[i - 1] : shader_root;
+        if (!directory || !*directory) continue;
+        int n = snprintf(resolved, resolved_capacity, "%s/%s", directory, relative);
+        if (n <= 0 || (size_t)n >= resolved_capacity) continue;
+        struct stat st = {0};
+        if (stat(resolved, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+            (uint64_t)st.st_size <= (64u << 20))
+            return true;
+    }
+
+    snprintf(reason, reason_capacity, "external texture '%s' was not found in the effect folder or TextureSearchPaths",
+             relative);
+    return false;
+}
+
 static VkSamplerAddressMode address_mode(int32_t mode, bool *ok) {
     switch (mode) {
     case 1: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -507,7 +708,77 @@ static bool create_set_layout(const VkBindingInfo *bindings, int binding_count,
     return vkCreateDescriptorSetLayout(g_vk.dev, &info, NULL, layout) == VK_SUCCESS;
 }
 
+static bool load_external_texture(ReshadeTexture *texture,
+                                   const char *effect_path, const char *shader_root,
+                                   const char *const *texture_search_paths,
+                                   size_t texture_search_count,
+                                   uint64_t *estimated_bytes,
+                                   char *reason, size_t reason_capacity) {
+    if (!texture || !texture->info.source[0]) {
+        snprintf(reason, reason_capacity, "external texture '%s' has no Source annotation",
+                 texture ? texture->info.name : "<unknown>");
+        return false;
+    }
+    char source_path[1600] = {0};
+    if (!resolve_external_texture_path(texture->info.source, effect_path, shader_root,
+                                       texture_search_paths, texture_search_count,
+                                       source_path, sizeof source_path, reason, reason_capacity))
+        return false;
+
+#ifdef __ANDROID__
+    uint8_t *pixels = NULL;
+    uint32_t width = 0, height = 0;
+    size_t stride = 0;
+    if (!decode_android_texture_rgba(source_path, g_vk.props.limits.maxImageDimension2D,
+                                     &pixels, &width, &height, &stride,
+                                     reason, reason_capacity))
+        return false;
+
+    if (!create_target(&texture->backend, &texture->memory, width, height, 1,
+                       VK_FORMAT_R8G8B8A8_UNORM, estimated_bytes,
+                       reason, reason_capacity)) {
+        free(pixels);
+        return false;
+    }
+    VkSpan staging = vk_transient_copy(pixels, stride * (uint64_t)height, 16);
+    free(pixels);
+    if (!staging.buf) {
+        snprintf(reason, reason_capacity, "could not stage external texture '%s'", texture->info.source);
+        return false;
+    }
+    VkBufferImageCopy copy = {
+        .bufferOffset = staging.off,
+        .bufferRowLength = (uint32_t)(stride / 4),
+        .bufferImageHeight = height,
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .imageExtent = {width, height, 1}
+    };
+    VkCommandBuffer cb = vk_cmd();
+    vkCmdCopyBufferToImage(cb, staging.buf, texture->backend.image,
+                           VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    vk_full_barrier(cb);
+
+    texture->info.width = width;
+    texture->info.height = height;
+    texture->info.levels = 1;
+    texture->info.format = 28; /* DXGI_FORMAT_R8G8B8A8_UNORM */
+    texture->info.type = 2;
+    texture->external = true;
+    texture->allocated = true;
+    LOG("[shader][reshade] loaded external texture %s (%ux%u RGBA8)\n",
+        texture->info.source, width, height);
+    return true;
+#else
+    (void)estimated_bytes;
+    snprintf(reason, reason_capacity, "external ReShade textures currently require the Android ImageDecoder runtime");
+    return false;
+#endif
+}
+
 static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
+                                 const char *effect_path, const char *shader_root,
+                                 const char *const *texture_search_paths,
+                                 size_t texture_search_count,
                                  size_t *texture_base, size_t *texture_count,
                                  char *reason, size_t reason_capacity) {
     size_t count = mhgu_reshade_fx_texture_count(effect);
@@ -529,36 +800,55 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             snprintf(reason, reason_capacity, "could not read texture metadata %zu", i);
             return false;
         }
-        if (!texture->info.render_target || backbuffer_semantic(&texture->info)) continue;
+        if (backbuffer_semantic(&texture->info)) continue;
+
+        if (texture->info.render_target) {
+            if (texture->info.storage_access || texture->info.type != 2) {
+                snprintf(reason, reason_capacity, "render target '%s' is not a supported 2D color texture",
+                         texture->info.name);
+                return false;
+            }
+            uint32_t width = texture->info.width ? texture->info.width : input->width;
+            uint32_t height = texture->info.height ? texture->info.height : input->height;
+            uint32_t levels = texture->info.levels ? texture->info.levels : 1;
+            VkFormat format = reshade_vk_format(texture->info.format);
+            if (format == VK_FORMAT_UNDEFINED) {
+                snprintf(reason, reason_capacity, "texture '%s' uses unsupported DXGI format %d",
+                         texture->info.name, texture->info.format);
+                return false;
+            }
+            if (!width || !height || width > max_dimension || height > max_dimension) {
+                snprintf(reason, reason_capacity, "texture '%s' dimensions exceed Vulkan device limits",
+                         texture->info.name);
+                return false;
+            }
+            uint32_t max_levels = 1, dimension = width > height ? width : height;
+            while (dimension > 1) { dimension >>= 1; max_levels++; }
+            if (levels > max_levels) {
+                snprintf(reason, reason_capacity, "texture '%s' requests too many mip levels", texture->info.name);
+                return false;
+            }
+            if (!create_target(&texture->backend, &texture->memory, width, height, levels,
+                               format, &estimated, reason, reason_capacity))
+                return false;
+            texture->allocated = true;
+            continue;
+        }
+
         if (texture->info.storage_access || texture->info.type != 2) {
-            snprintf(reason, reason_capacity, "render target '%s' is not a supported 2D color texture",
+            snprintf(reason, reason_capacity, "external texture '%s' is not a supported 2D sampled texture",
                      texture->info.name);
             return false;
         }
-        uint32_t width = texture->info.width ? texture->info.width : input->width;
-        uint32_t height = texture->info.height ? texture->info.height : input->height;
-        uint32_t levels = texture->info.levels ? texture->info.levels : 1;
-        VkFormat format = reshade_vk_format(texture->info.format);
-        if (format == VK_FORMAT_UNDEFINED) {
-            snprintf(reason, reason_capacity, "texture '%s' uses unsupported DXGI format %d",
-                     texture->info.name, texture->info.format);
-            return false;
-        }
-        if (!width || !height || width > max_dimension || height > max_dimension) {
-            snprintf(reason, reason_capacity, "texture '%s' dimensions exceed Vulkan device limits",
+        if (!texture->info.source[0]) {
+            snprintf(reason, reason_capacity, "non-render-target texture '%s' has no external Source annotation",
                      texture->info.name);
             return false;
         }
-        uint32_t max_levels = 1, dimension = width > height ? width : height;
-        while (dimension > 1) { dimension >>= 1; max_levels++; }
-        if (levels > max_levels) {
-            snprintf(reason, reason_capacity, "texture '%s' requests too many mip levels", texture->info.name);
+        if (!load_external_texture(texture, effect_path, shader_root,
+                                   texture_search_paths, texture_search_count,
+                                   &estimated, reason, reason_capacity))
             return false;
-        }
-        if (!create_target(&texture->backend, &texture->memory, width, height, levels,
-                           format, &estimated, reason, reason_capacity))
-            return false;
-        texture->allocated = true;
     }
 
     VkFormat backbuffer_format = input->format;
@@ -613,7 +903,8 @@ static bool resolve_sampler_texture(const char *texture_name,
         *is_backbuffer = true;
         return true;
     }
-    if (!texture->info.render_target || !texture->allocated || !texture->backend.image ||
+    if ((!texture->info.render_target && !texture->external) ||
+        !texture->allocated || !texture->backend.image ||
         texture->info.storage_access || texture->info.type != 2) {
         snprintf(reason, reason_capacity, "sampler '%s' references an external or unsupported texture",
                  texture_name);
