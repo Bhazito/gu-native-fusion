@@ -1552,6 +1552,23 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     pass->texture_count = texture_count;
     pass->uniform_offset = uniform_offset;
     pass->uniform_size = uniform_size;
+    MhguReshadeFxTechniqueInfo detail_technique = {0};
+    (void)mhgu_reshade_fx_get_technique(effect, technique_index, &detail_technique);
+    snprintf(pass->technique_name, sizeof pass->technique_name, "%s", detail_technique.name);
+    snprintf(pass->pass_name, sizeof pass->pass_name, "%s", info->name);
+    diag_log_detail("[shader][reshade][detail] pass metadata technique=%s technique_index=%zu pass=%s pass_index=%zu vertex=%s pixel=%s compute=%s topology=%u vertices=%u flags=%#x viewport=%ux%u dispatch_z=%u targets=%s masks=%02x/%02x/%02x/%02x/%02x/%02x/%02x/%02x sampler_bindings=%zu texture_bindings=%zu storage_bindings=%zu\n",
+                    pass->technique_name, technique_index, pass->pass_name, pass_index,
+                    info->vertex_entry, info->pixel_entry, info->compute_entry,
+                    info->topology, info->num_vertices, info->flags,
+                    info->viewport_width, info->viewport_height, info->viewport_dispatch_z,
+                    info->render_targets[0][0] ? info->render_targets[0] : "BackBuffer",
+                    info->render_target_write_mask[0], info->render_target_write_mask[1],
+                    info->render_target_write_mask[2], info->render_target_write_mask[3],
+                    info->render_target_write_mask[4], info->render_target_write_mask[5],
+                    info->render_target_write_mask[6], info->render_target_write_mask[7],
+                    mhgu_reshade_fx_pass_sampler_binding_count(effect, technique_index, pass_index),
+                    mhgu_reshade_fx_pass_texture_binding_count(effect, technique_index, pass_index),
+                    mhgu_reshade_fx_pass_storage_binding_count(effect, technique_index, pass_index));
     if (!info->vertex_entry[0] || !info->pixel_entry[0] || info->compute_entry[0]) {
         snprintf(reason, reason_capacity, "only vertex + pixel graphics passes are supported");
         return false;
@@ -1776,12 +1793,8 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         return false;
     }
     pass->vertex_count = info->num_vertices;
-    MhguReshadeFxTechniqueInfo detail_technique = {0};
-    (void)mhgu_reshade_fx_get_technique(effect, technique_index, &detail_technique);
-    snprintf(pass->technique_name, sizeof pass->technique_name, "%s", detail_technique.name);
-    snprintf(pass->pass_name, sizeof pass->pass_name, "%s", info->name);
     diag_log_detail("[shader][reshade][detail] pass ready technique=%s index=%zu pass=%s pass_index=%zu vertex=%s pixel=%s topology=%u vertices=%u output=%s clear=%u mipmaps=%u samplers=%zu uniforms=%u\n",
-                    detail_technique.name, technique_index, info->name, pass_index,
+                    pass->technique_name, technique_index, pass->pass_name, pass_index,
                     info->vertex_entry, info->pixel_entry, info->topology, info->num_vertices,
                     info->render_targets[0][0] ? info->render_targets[0] : "BackBuffer",
                     (unsigned)pass->clear_output, (unsigned)pass->generate_mipmaps, pass->sampler_count,
@@ -2030,11 +2043,17 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                 goto done;
             }
             ReshadePass *runtime_pass = &g_reshade.passes[g_reshade.pass_count++];
+            char pass_reason[4096] = {0};
             if (!build_graphics_pass(effect, t, p, &pass_info,
                                      texture_base, texture_count,
                                      uniform_offset, local_uniform_size,
-                                     runtime_pass, reason, reason_capacity))
+                                     runtime_pass, pass_reason, sizeof pass_reason)) {
+                snprintf(reason, reason_capacity,
+                         "technique '%s' pass %zu ('%s'): %.3500s",
+                         technique.name, p, pass_info.name,
+                         pass_reason[0] ? pass_reason : "unsupported pass configuration");
                 goto done;
+            }
             runtime_pass->technique_order = selected_count
                 ? (selected_orders ? selected_orders[selected] : (uint32_t)selected)
                 : (uint32_t)t;
