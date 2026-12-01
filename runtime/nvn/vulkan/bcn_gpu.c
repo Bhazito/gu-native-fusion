@@ -17,6 +17,7 @@ static VkDescriptorSetLayout bc_set_layout;
 static VkPipelineLayout bc_pipeline_layout;
 static VkPipeline bc_pipeline;
 static int bc_pipeline_state;  // 0: not tried, 1: ready, -1: unavailable
+static const char *bc_pipeline_reason;
 
 static const char *bc_kind_name(int kind) {
     switch (kind) {
@@ -30,6 +31,92 @@ static const char *bc_kind_name(int kind) {
     default: return "BCn";
     }
 }
+
+#define BC_GPU_QUERY_SLOTS 256
+typedef struct {
+    uint64_t seq;
+    uint32_t kind, width, height;
+    bool used;
+} BcGpuQuerySlot;
+static VkQueryPool bc_query_pool;
+static BcGpuQuerySlot bc_query_slots[BC_GPU_QUERY_SLOTS];
+static uint32_t bc_query_cursor;
+static int bc_query_state;  // 0: not tried, 1: ready, -1: unavailable
+static bool bc_query_ring_warned;
+
+static bool bc_gpu_query_init(void) {
+    if (bc_query_state) return bc_query_state > 0;
+    if (!diag_detailed_log_enabled()) return false;
+    bc_query_state = -1;
+    if (!g_vk.props.limits.timestampComputeAndGraphics || !g_vk.timestamp_valid_bits ||
+        !(g_vk.props.limits.timestampPeriod > 0.0f)) {
+        diag_log_detail("[vk] BC GPU timestamps unavailable: queue timestamps unsupported (valid bits %u, compute+graphics %u)\n",
+                        g_vk.timestamp_valid_bits, g_vk.props.limits.timestampComputeAndGraphics);
+        return false;
+    }
+    VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = BC_GPU_QUERY_SLOTS * 2};
+    VkResult r = vkCreateQueryPool(g_vk.dev, &qi, NULL, &bc_query_pool);
+    if (r != VK_SUCCESS) {
+        diag_log_detail("[vk] BC GPU timestamps unavailable: query-pool creation failed (%d)\n", r);
+        return false;
+    }
+    bc_query_state = 1;
+    diag_log_detail("[vk] BC GPU timestamps enabled: %u valid bits, %.4f ns/tick, non-blocking readback\n",
+                    g_vk.timestamp_valid_bits, g_vk.props.limits.timestampPeriod);
+    return true;
+}
+
+void vk_bcn_gpu_poll(void) {
+    if (!bc_query_pool) return;
+    uint64_t done = vk_completed_seq();
+    for (uint32_t i = 0; i < BC_GPU_QUERY_SLOTS; i++) {
+        BcGpuQuerySlot *q = &bc_query_slots[i];
+        if (!q->used || q->seq > done) continue;
+        uint64_t t[2] = {0, 0};
+        VkResult r = vkGetQueryPoolResults(g_vk.dev, bc_query_pool, i * 2, 2, sizeof t, t, sizeof(uint64_t),
+                                           VK_QUERY_RESULT_64_BIT);
+        if (r == VK_NOT_READY) continue;
+        q->used = false;
+        if (r != VK_SUCCESS) {
+            diag_log_detail("[tex] BC GPU timestamp read failed: VkResult %d for %s %ux%u (submission %llu)\n",
+                            r, bc_kind_name(q->kind), q->width, q->height, (unsigned long long)q->seq);
+            continue;
+        }
+        uint32_t bits = g_vk.timestamp_valid_bits;
+        uint64_t ticks = t[1] - t[0];
+        if (bits < 64) ticks &= (1ull << bits) - 1ull;
+        double ns = (double)ticks * (double)g_vk.props.limits.timestampPeriod;
+        if (!(ns >= 0.0) || ns > (double)UINT64_MAX) continue;
+        uint64_t elapsed = (uint64_t)(ns + 0.5);
+        diag_bc_gpu_time_record(elapsed);
+        diag_log_detail("[tex] BC GPU compute: %s %ux%u %.3f ms (submission %llu)\n",
+                        bc_kind_name(q->kind), q->width, q->height, elapsed / 1e6, (unsigned long long)q->seq);
+    }
+}
+
+static int bc_gpu_query_reserve(int kind, uint32_t width, uint32_t height) {
+    if (!diag_detailed_log_enabled() || !bc_gpu_query_init()) return -1;
+    vk_bcn_gpu_poll();
+    for (uint32_t n = 0; n < BC_GPU_QUERY_SLOTS; n++) {
+        uint32_t i = (bc_query_cursor + n) % BC_GPU_QUERY_SLOTS;
+        BcGpuQuerySlot *q = &bc_query_slots[i];
+        if (q->used) continue;
+        q->seq = vk_pending_seq();
+        q->kind = (uint32_t)kind;
+        q->width = width;
+        q->height = height;
+        q->used = true;
+        bc_query_cursor = (i + 1) % BC_GPU_QUERY_SLOTS;
+        return (int)i;
+    }
+    if (!bc_query_ring_warned) {
+        bc_query_ring_warned = true;
+        diag_log_detail("[tex] BC GPU timestamp ring full: compute decoding continues, some timings are omitted\n");
+    }
+    return -1;
+}
+
 
 static const char bc_decode_glsl[] =
     "#version 450\n"
@@ -104,15 +191,18 @@ static const char bc_decode_glsl[] =
 static bool bc_gpu_init(void) {
     if (bc_pipeline_state) return bc_pipeline_state > 0;
     bc_pipeline_state = -1;
+    bc_pipeline_reason = "compute decoder is unavailable";
 
     const char *force_cpu = getenv("MHGU_VK_BC_GPU");
     if (force_cpu && atoi(force_cpu) == 0) {
+        bc_pipeline_reason = "disabled by MHGU_VK_BC_GPU=0";
         LOG("[vk] BC1-BC5 compute decode disabled (MHGU_VK_BC_GPU=0); CPU fallback selected\n");
         return false;
     }
 
     VkShaderModule module = vk_compile_glsl(bc_decode_glsl, STAGE_COMPUTE, "bc_decode");
     if (!module) {
+        bc_pipeline_reason = "compute shader compilation failed";
         LOG("[vk] BC1-BC5 compute decode unavailable: shader compilation failed; CPU fallback selected\n");
         return false;
     }
@@ -129,6 +219,7 @@ static bool bc_gpu_init(void) {
     VkResult result = vkCreateDescriptorSetLayout(g_vk.dev, &dli, NULL, &bc_set_layout);
     if (result != VK_SUCCESS) {
         vkDestroyShaderModule(g_vk.dev, module, NULL);
+        bc_pipeline_reason = "descriptor-set layout creation failed";
         LOG("[vk] BC1-BC5 compute decode unavailable: descriptor layout creation failed (%d); CPU fallback selected\n", result);
         return false;
     }
@@ -146,6 +237,7 @@ static bool bc_gpu_init(void) {
         vkDestroyShaderModule(g_vk.dev, module, NULL);
         vkDestroyDescriptorSetLayout(g_vk.dev, bc_set_layout, NULL);
         bc_set_layout = VK_NULL_HANDLE;
+        bc_pipeline_reason = "pipeline layout creation failed";
         LOG("[vk] BC1-BC5 compute decode unavailable: pipeline layout creation failed (%d); CPU fallback selected\n", result);
         return false;
     }
@@ -167,37 +259,60 @@ static bool bc_gpu_init(void) {
         vkDestroyDescriptorSetLayout(g_vk.dev, bc_set_layout, NULL);
         bc_pipeline_layout = VK_NULL_HANDLE;
         bc_set_layout = VK_NULL_HANDLE;
+        bc_pipeline_reason = "compute pipeline creation failed";
         LOG("[vk] BC1-BC5 compute decode unavailable: pipeline creation failed (%d); CPU fallback selected\n", result);
         return false;
     }
 
     bc_pipeline_state = 1;
+    bc_pipeline_reason = NULL;
     LOG("[vk] BC1-BC5 compute decoder ready; CPU fallback retained for BC6H/BC7 and failed dispatch setup\n");
     return true;
 }
 
 bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_t width, uint32_t height,
                        uint32_t blocks_wide, uint32_t block_rows, uint32_t texel_bytes, bool linear, uint32_t stride,
-                       uint32_t block_height_log2, uint32_t block_depth_log2, VkSpan *output, uint32_t *row_length) {
+                       uint32_t block_height_log2, uint32_t block_depth_log2, VkSpan *output, uint32_t *row_length,
+                       const char **fallback_reason) {
+    if (fallback_reason) *fallback_reason = "invalid or incomplete decode input";
     if (!cb || !src || !output || !row_length || !width || !height || !blocks_wide || !block_rows) return false;
-    if (kind < BCN_BC1 || kind > BCN_BC5S) return false;
-
+    if (kind < BCN_BC1 || kind > BCN_BC5S) {
+        if (fallback_reason) *fallback_reason = "BC6H/BC7 intentionally remain CPU-decoded";
+        return false;
+    }
     if ((kind <= BCN_BC3 && texel_bytes != 4) ||
         ((kind == BCN_BC4U || kind == BCN_BC4S) && texel_bytes != 1) ||
-        ((kind == BCN_BC5U || kind == BCN_BC5S) && texel_bytes != 2)) return false;
-
-    if (!bc_gpu_init()) return false;
+        ((kind == BCN_BC5U || kind == BCN_BC5S) && texel_bytes != 2)) {
+        if (fallback_reason) *fallback_reason = "unsupported decoded texel layout";
+        return false;
+    }
+    if (!bc_gpu_init()) {
+        if (fallback_reason) *fallback_reason = bc_pipeline_reason ? bc_pipeline_reason : "compute pipeline unavailable";
+        return false;
+    }
 
     const uint32_t per_word = texel_bytes == 1 ? 4u : texel_bytes == 2 ? 2u : 1u;
     const uint64_t row_texels64 = ((uint64_t)width + per_word - 1) / per_word * per_word;
-    if (row_texels64 > UINT32_MAX || row_texels64 > UINT64_MAX / texel_bytes) return false;
+    if (row_texels64 > UINT32_MAX || row_texels64 > UINT64_MAX / texel_bytes) {
+        if (fallback_reason) *fallback_reason = "decoded row size overflow";
+        return false;
+    }
     const uint32_t padded_width = (uint32_t)row_texels64;
     const uint64_t pitch = row_texels64 * texel_bytes;
     const uint64_t source_row = (uint64_t)blocks_wide * bcn_block_bytes(kind);
-    if (blocks_wide && source_row / blocks_wide != bcn_block_bytes(kind)) return false;
-    if (block_rows && source_row > UINT64_MAX / block_rows) return false;
+    if (blocks_wide && source_row / blocks_wide != bcn_block_bytes(kind)) {
+        if (fallback_reason) *fallback_reason = "compressed source row size overflow";
+        return false;
+    }
+    if (block_rows && source_row > UINT64_MAX / block_rows) {
+        if (fallback_reason) *fallback_reason = "compressed source size overflow";
+        return false;
+    }
     const uint64_t source_size = source_row * block_rows;
-    if (height && pitch > UINT64_MAX / height) return false;
+    if (height && pitch > UINT64_MAX / height) {
+        if (fallback_reason) *fallback_reason = "decoded output size overflow";
+        return false;
+    }
     const uint64_t output_size = pitch * height;
     const VkPhysicalDeviceLimits *limits = &g_vk.props.limits;
     if (!pitch || !source_size || !output_size ||
@@ -205,6 +320,7 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
         static int nlog;
         if (nlog++ < 8)
             LOG("[vk] BC GPU decode skipped: staging range exceeds maxStorageBufferRange; CPU fallback selected\n");
+        if (fallback_reason) *fallback_reason = "source or output exceeds maxStorageBufferRange";
         return false;
     }
 
@@ -216,6 +332,7 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
         static int nlog;
         if (nlog++ < 8)
             LOG("[vk] BC GPU decode skipped: compute dispatch exceeds device limits; CPU fallback selected\n");
+        if (fallback_reason) *fallback_reason = "compute dispatch exceeds device workgroup limits";
         return false;
     }
 
@@ -223,6 +340,7 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
     if (!set) {
         static int nlog;
         if (nlog++ < 8) LOG("[vk] BC GPU decode skipped: descriptor set allocation failed; CPU fallback selected\n");
+        if (fallback_reason) *fallback_reason = "descriptor set allocation failed";
         return false;
     }
 
@@ -233,6 +351,7 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
     if (!blocks.buf || !blocks.ptr || !texels.buf || !texels.ptr) {
         static int nlog;
         if (nlog++ < 8) LOG("[vk] BC GPU decode skipped: transient buffer unavailable; CPU fallback selected\n");
+        if (fallback_reason) *fallback_reason = "transient storage buffer unavailable";
         return false;
     }
 
@@ -244,6 +363,8 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
         tegra_deswizzle(src, blocks.ptr, blocks_wide, block_rows, 1, bcn_block_bytes(kind),
                         block_height_log2, block_depth_log2);
     }
+
+    int query_slot = bc_gpu_query_reserve(kind, width, height);
 
     VkDescriptorBufferInfo infos[2] = {
         {blocks.buf, blocks.off, source_size},
@@ -280,7 +401,13 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, bc_pipeline_layout, 0, 1, &set, 0, NULL);
     const uint32_t params[5] = {0, padded_width, height, blocks_wide, (uint32_t)kind};
     vkCmdPushConstants(cb, bc_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
+    if (query_slot >= 0) {
+        vkCmdResetQueryPool(cb, bc_query_pool, (uint32_t)query_slot * 2, 2);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, bc_query_pool, (uint32_t)query_slot * 2);
+    }
     vkCmdDispatch(cb, (uint32_t)groups_x64, (uint32_t)groups_y64, 1);
+    if (query_slot >= 0)
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, bc_query_pool, (uint32_t)query_slot * 2 + 1);
 
     VkMemoryBarrier compute_writes = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -292,6 +419,8 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
 
     *output = texels;
     *row_length = padded_width;
+    uint64_t prep_ns = plat_now_ns() - t0;
+    diag_bc_decode_record(true, source_size, output_size, prep_ns);
 
     static int nlog;
     if (nlog++ < 16)
@@ -302,7 +431,7 @@ bool vk_bcn_gpu_decode(VkCommandBuffer cb, int kind, const uint8_t *src, uint32_
         if (detailed_count++ < 64)
             diag_log_detail("[tex] BC GPU decode recorded: %s %ux%u, %llu -> %llu bytes, CPU deswizzle/copy %.2f ms\n",
                             bc_kind_name(kind), width, height, (unsigned long long)source_size,
-                            (unsigned long long)output_size, (plat_now_ns() - t0) / 1e6);
+                            (unsigned long long)output_size, prep_ns / 1e6);
     }
     return true;
 }
