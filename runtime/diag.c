@@ -22,6 +22,18 @@ extern char **environ;
 static uint64_t g_start_ns;
 static atomic_bool g_detailed_log;
 
+typedef struct {
+    _Atomic uint64_t count, source_bytes, output_bytes, cpu_ns, cpu_max;
+} BcDecodeStats;
+static BcDecodeStats bc_gpu_stats, bc_cpu_stats;
+static _Atomic uint64_t bc_gpu_time_count, bc_gpu_time_ns, bc_gpu_time_max;
+
+static void diag_atomic_max(_Atomic uint64_t *value, uint64_t n) {
+    uint64_t old = atomic_load_explicit(value, memory_order_relaxed);
+    while (n > old && !atomic_compare_exchange_weak_explicit(value, &old, n,
+                                                              memory_order_relaxed, memory_order_relaxed)) {}
+}
+
 void diag_detailed_log_set(bool enabled) {
     bool previous = atomic_exchange_explicit(&g_detailed_log, enabled, memory_order_acq_rel);
     if (previous != enabled)
@@ -36,6 +48,49 @@ void diag_log_detail(const char *fmt, ...) {
     va_start(ap, fmt);
     rt_vlogf(fmt, ap);
     va_end(ap);
+}
+
+void diag_bc_decode_record(bool gpu, uint64_t source_bytes, uint64_t output_bytes, uint64_t cpu_ns) {
+    if (!diag_detailed_log_enabled()) return;
+    BcDecodeStats *s = gpu ? &bc_gpu_stats : &bc_cpu_stats;
+    atomic_fetch_add_explicit(&s->count, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->source_bytes, source_bytes, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->output_bytes, output_bytes, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->cpu_ns, cpu_ns, memory_order_relaxed);
+    diag_atomic_max(&s->cpu_max, cpu_ns);
+}
+
+void diag_bc_gpu_time_record(uint64_t gpu_ns) {
+    if (!diag_detailed_log_enabled()) return;
+    atomic_fetch_add_explicit(&bc_gpu_time_count, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&bc_gpu_time_ns, gpu_ns, memory_order_relaxed);
+    diag_atomic_max(&bc_gpu_time_max, gpu_ns);
+}
+
+// Called at the same one-minute cadence as the renderer's subsystem summaries. Exchanges make
+// the counters cheap for upload workers and keep each line scoped to one observation interval.
+void diag_bc_decode_summary(void) {
+    uint64_t gc = atomic_exchange_explicit(&bc_gpu_stats.count, 0, memory_order_relaxed);
+    uint64_t gs = atomic_exchange_explicit(&bc_gpu_stats.source_bytes, 0, memory_order_relaxed);
+    uint64_t go = atomic_exchange_explicit(&bc_gpu_stats.output_bytes, 0, memory_order_relaxed);
+    uint64_t gp = atomic_exchange_explicit(&bc_gpu_stats.cpu_ns, 0, memory_order_relaxed);
+    uint64_t gpm = atomic_exchange_explicit(&bc_gpu_stats.cpu_max, 0, memory_order_relaxed);
+    uint64_t cc = atomic_exchange_explicit(&bc_cpu_stats.count, 0, memory_order_relaxed);
+    uint64_t cs = atomic_exchange_explicit(&bc_cpu_stats.source_bytes, 0, memory_order_relaxed);
+    uint64_t co = atomic_exchange_explicit(&bc_cpu_stats.output_bytes, 0, memory_order_relaxed);
+    uint64_t cn = atomic_exchange_explicit(&bc_cpu_stats.cpu_ns, 0, memory_order_relaxed);
+    uint64_t cm = atomic_exchange_explicit(&bc_cpu_stats.cpu_max, 0, memory_order_relaxed);
+    uint64_t qn = atomic_exchange_explicit(&bc_gpu_time_count, 0, memory_order_relaxed);
+    uint64_t qns = atomic_exchange_explicit(&bc_gpu_time_ns, 0, memory_order_relaxed);
+    uint64_t qm = atomic_exchange_explicit(&bc_gpu_time_max, 0, memory_order_relaxed);
+
+    if (!diag_detailed_log_enabled() || (!gc && !cc)) return;
+    diag_log_detail("[tex] BC decode interval: GPU %llu levels, %.2f MiB compressed -> %.2f MiB output; CPU prep avg %.3f/max %.3f ms; compute timestamps %llu/%llu avg %.3f/max %.3f ms | CPU fallback %llu levels, %.2f MiB compressed -> %.2f MiB output; decode avg %.3f/max %.3f ms\\n",
+                    (unsigned long long)gc, gs / 1048576.0, go / 1048576.0,
+                    gc ? gp / 1e6 / gc : 0.0, gpm / 1e6,
+                    (unsigned long long)qn, (unsigned long long)gc, qn ? qns / 1e6 / qn : 0.0, qm / 1e6,
+                    (unsigned long long)cc, cs / 1048576.0, co / 1048576.0,
+                    cc ? cn / 1e6 / cc : 0.0, cm / 1e6);
 }
 
 void diag_start(void) {
