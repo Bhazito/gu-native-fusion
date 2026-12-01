@@ -1860,13 +1860,13 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
         return false;
     }
     const VkPhysicalDeviceLimits *limits = &g_vk.props.limits;
-    const uint64_t invocations = (uint64_t)local_size[0] * local_size[1] * local_size[2];
     for (unsigned axis = 0; axis < 3; ++axis) {
         if (local_size[axis] > limits->maxComputeWorkGroupSize[axis]) {
             snprintf(reason, capacity, "compute local-size axis %u exceeds the Vulkan device limit", axis);
             return false;
         }
     }
+    const uint64_t invocations = (uint64_t)local_size[0] * local_size[1] * local_size[2];
     if (invocations > limits->maxComputeWorkGroupInvocations) {
         snprintf(reason, capacity, "compute local workgroup exceeds maxComputeWorkGroupInvocations");
         return false;
@@ -3793,7 +3793,8 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
                           uniform_binding, &next_color, &next_backbuffer,
                           pass_error, sizeof pass_error)) {
             const ReshadePass *failed = &g_reshade.passes[i];
-            LOG("[shader][reshade] pass %zu (technique-order=%u pass-order=%u) failed: %s; using original game image\n",
+            LOG("[shader][reshade] %s pass '%s' in technique '%s' (index=%zu, order=%u/%u) failed: %s; using original game image\n",
+                failed->is_compute ? "compute" : "graphics", failed->pass_name, failed->technique_name,
                 i, failed->technique_order, failed->pass_order,
                 pass_error[0] ? pass_error : "unknown execution error");
             diag_log_detail("[shader][reshade][detail] execution fallback failed_pass=%zu technique_order=%u pass_order=%u total_passes=%zu reason=%s current_color=%ux%u format=%d depth_requested=%u\n",
