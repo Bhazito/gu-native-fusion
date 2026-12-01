@@ -271,27 +271,29 @@ Keep separate backups of important saves before importing or replacing them.
 
 The shared `log.txt` includes the app/runtime version, session-relative timestamps, relevant startup information, settings that differ from defaults and configuration changes made during the session. Frame-interval summaries report p50, p90 and p99 intervals, the longest interval and the count of intervals over 100 ms.
 
-Enable **Settings → System → Your game → Detailed log** before reproducing a problem. It is off by default. Detailed Log adds event-driven records and sampled subsystem summaries instead of writing a trace for every frame or network packet.
+**Detailed Log is off by default, but the standard log is not disabled.** With it off, normal startup, device/Android information, Vulkan initialization, effective configuration, loader/module and mod/plugin load results, write-watch fallback notices, warnings, errors and crash/fatal messages remain available in `log.txt` and Android Logcat. Detailed Log adds event-driven records and sampled subsystem summaries; it does not replace the standard log.
 
 | Subsystem | What the log records |
 | --- | --- |
 | **Vulkan and textures** | Vulkan interval counters, GPU wait time, draw/dispatch activity, upload/hash work, BCn/ASTC CPU fallback and format capability probing |
 | **NVN texture slots** | Texture/sampler allocations and frees, lock contention and wait time, live slots preserved, and texture registration state at slot release |
-| **Android write-watch** | Active write-watch backend, renderer queries, changed pages returned and cumulative protection faults |
-| **JIT** | Effective JIT state, generated blocks/instructions/bytes, arena resets and interpreter fallbacks |
-| **Dispatch** | Slow-path cache misses and the split between second-way hits, HLE lookup and function-table lookup |
+| **Android write-watch** | Active backend, renderer queries, changed pages and protection faults. If `userfaultfd` is unavailable, the log records the failure reason and `errno`/system error before falling back to `mprotect`; Detailed Log adds a structured diagnostic |
+| **JIT** | Effective JIT state, generated blocks/instructions/bytes, 32 MiB arena size per guest thread, arena resets and interpreter fallbacks. The larger arena is intended to reduce cache resets; its memory impact still needs device testing |
+| **Dispatch** | Dispatch v2 is enabled by default on this development branch. Its two-way guest-function cache, HLE cache and page-indexed lookup are profiled separately, including second-way hits, HLE lookups and function-table lookups. Set `MHGU_PERF_DISPATCH=0` to compare with the legacy path |
 | **Forge plugins** | Per-plugin execution wall/CPU timing and per-plugin filesystem call counts, errors, bytes and timing |
 | **High-FPS attack windows** | Hunter/monster attack-window alignment counts and adjustment categories |
+| **Hitch profiler** | Long frame intervals by thread; intentional pauses while the in-game menu is held reset the profiler baseline, and the input polling thread is excluded from frame-hitch reports |
+| **Loader and file-open diagnostics** | Loader summaries distinguish imports successfully bound to host functions; failed filesystem opens report the guest-visible path, open mode and preserved error code |
 | **Native Local Play lag compensation** | Reports queued/applied/discarded, damage totals, queue pressure, malformed reports, trust checks and owner/peer readiness decisions |
 | **Audio** | Android sample-frame hint, actual device period, output queue target and existing periodic mix/queue statistics |
-| **Input and display** | HID changes, Android input-loop summary, controller dispatch setup, accessibility setup, frame-cap and frame-generation display requests |
-| **Imports and files** | Android import picker requests, save-journal commits/recovery/discards and filesystem failures |
+| **Input and display** | HID state changes are aggregated into approximately one-second summaries instead of one line per button transition; Android input-loop summary, controller dispatch setup, accessibility setup, frame-cap and frame-generation display requests |
+| **Imports and files** | Android import picker requests, save-journal commits/recovery/discards, and detailed `OpenFile` failures with the guest-visible virtual path, mode and `errno` (not the host-private app path) |
 
-Most new subsystem summaries use approximately 10-second windows. Vulkan's existing interval report runs approximately every 2 seconds; the Android input-loop summary runs every 60 seconds. Event-based records are emitted when a relevant state change or failure occurs. Some statistics only appear when the corresponding subsystem is active.
+Most new subsystem summaries use approximately 10-second windows. Vulkan's existing interval report runs approximately every 2 seconds; the Android input-loop summary runs every 60 seconds; HID state-change aggregation uses an approximately one-second window and emits only when transitions occurred. Event-based records are emitted when a relevant state change or failure occurs. Some statistics only appear when the corresponding subsystem is active. Dispatch v2 statistics should be read as a breakdown: second-way cache hits can still be included in the aggregate slow-path counter, so compare the sub-counters and actual frame/CPU measurements rather than interpreting that aggregate as pure table misses.
 
 Detailed Log does not enable every experimental feature or force a GPU format. Its image-format capability probe is probe-only and does not change the game's selected texture format. The logging is intended for diagnosis, not as a benchmark guarantee or an optimization by itself.
 
-Sensitive information is intentionally limited: Detailed Log summaries do not include raw lag-compensation payloads, credentials or private IP values. File profiling reports operation names and aggregated timings rather than file paths or contents. Ordinary error messages remain available even when Detailed Log is off.
+Sensitive information is intentionally limited: Detailed Log summaries do not include raw lag-compensation payloads, credentials or private IP values. Forge filesystem profiling reports operation names and aggregated timings rather than file contents; a failed guest `OpenFile` diagnostic may include the sanitized guest-visible virtual path, mode and error code, but not the host-private app path. Ordinary error messages remain available even when Detailed Log is off.
 
 When reporting a problem, reproduce it with Detailed Log enabled and use **Share log** from the System page. Include the steps that caused the issue and the approximate time in the log.
 
@@ -303,7 +305,7 @@ Use the repository's [Releases](../../releases) page for published Android APKs.
 
 ### Android debug build
 
-The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package and uploads the APK as an artifact named:
+The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package on a Windows GitHub Actions runner, verifies the required native libraries and Phone Builder bundle, then uploads the APK as an artifact named. The workflow can be started manually from the Actions tab; on this development branch it also runs on pushes to `perf/dispatch-jit-log-cleanup` so code and documentation updates are built together:
 
 ```text
 mhgu-android-arm64-debug
@@ -316,7 +318,7 @@ The artifact is temporary and has a 7-day retention period. This debug workflow 
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
-The release workflow is separate. A signed public release is created only when its release workflow is explicitly run and the release tag matches `VERSION`.
+The debug workflow requires the repository's four Android signing secrets listed above. The release workflow is separate and is not triggered by this debug build; a signed public release is created only when its release workflow is explicitly run and the release tag matches `VERSION`.
 
 ### Source version
 
