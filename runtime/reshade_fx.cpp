@@ -170,6 +170,13 @@ int mhgu_reshade_fx_get_pass(const MhguReshadeFx *effect,
     out->topology = static_cast<uint32_t>(pass.topology);
     for (size_t i = 0; i < MHGU_RESHADEFX_RENDER_TARGETS; ++i)
         out->render_target_write_mask[i] = pass.render_target_write_mask[i];
+    out->stencil_read_mask = pass.stencil_read_mask;
+    out->stencil_write_mask = pass.stencil_write_mask;
+    out->stencil_reference = pass.stencil_reference_value;
+    out->stencil_comparison_func = static_cast<uint32_t>(pass.stencil_comparison_func);
+    out->stencil_pass_op = static_cast<uint32_t>(pass.stencil_pass_op);
+    out->stencil_fail_op = static_cast<uint32_t>(pass.stencil_fail_op);
+    out->stencil_depth_fail_op = static_cast<uint32_t>(pass.stencil_depth_fail_op);
     return 1;
 }
 

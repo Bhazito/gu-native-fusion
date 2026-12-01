@@ -31,6 +31,13 @@ typedef struct {
     uint32_t flags;
     uint32_t topology;
     uint8_t render_target_write_mask[MHGU_RESHADEFX_RENDER_TARGETS];
+    uint32_t stencil_read_mask;
+    uint32_t stencil_write_mask;
+    uint32_t stencil_reference;
+    uint32_t stencil_comparison_func;
+    uint32_t stencil_pass_op;
+    uint32_t stencil_fail_op;
+    uint32_t stencil_depth_fail_op;
 } MhguReshadeFxPassInfo;
 
 typedef struct {
