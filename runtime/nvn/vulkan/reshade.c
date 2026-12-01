@@ -2153,13 +2153,6 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
                      storage.name);
             return false;
         }
-        if (atomic_storage_bindings[binding.binding] &&
-            !(vk_format_features(texture->backend.format) & VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT)) {
-            snprintf(reason, reason_capacity,
-                     "compute storage '%s' format %d lacks STORAGE_IMAGE_ATOMIC support required by the shader",
-                     storage.name, texture->backend.format);
-            return false;
-        }
         for (size_t j = 0; j < pass->sampler_count; ++j) {
             if (pass->samplers[j].texture_index == texture_index) {
                 snprintf(reason, reason_capacity,
@@ -2180,13 +2173,10 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
         target->binding = binding.binding;
         target->texture_index = texture_index;
         target->level = storage.level;
-        diag_log_detail("[shader][reshade][detail] compute storage technique=%s pass=%s name=%s texture=%s binding=%u mip=%u extent=%ux%u vk_format=%d atomic=%u format_atomic_support=%u\n",
+        diag_log_detail("[shader][reshade][detail] compute storage technique=%s pass=%s name=%s texture=%s binding=%u mip=%u extent=%ux%u vk_format=%d\n",
                         pass->technique_name, pass->pass_name, storage.name,
                         texture->info.unique_name, target->binding, target->level,
-                        texture->backend.width, texture->backend.height, texture->backend.format,
-                        (unsigned)atomic_storage_bindings[binding.binding],
-                        (unsigned)((vk_format_features(texture->backend.format) &
-                                    VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT) != 0));
+                        texture->backend.width, texture->backend.height, texture->backend.format);
     }
 
     char diagnostic[4096] = {0};
@@ -2211,6 +2201,44 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
     diag_log_detail("[shader][reshade][detail] compute atomic policy technique=%s pass=%s workgroup_atomic_ops=%u storage_image_atomic_ops=%u policy=workgroup-or-format-checked-storage-image storage_buffer_atomics=unsupported\n",
                     pass->technique_name, pass->pass_name,
                     workgroup_atomic_count, storage_image_atomic_count);
+    size_t matched_storage_atomic_bindings = 0;
+    for (size_t i = 0; i < pass->storage_binding_count; ++i) {
+        ReshadeStorageBinding *storage_binding = &pass->storage_bindings[i];
+        ReshadeTexture *texture = &g_reshade.textures[storage_binding->texture_index];
+        const bool requires_atomic = atomic_storage_bindings[storage_binding->binding];
+        const bool format_atomic_support =
+            (vk_format_features(texture->backend.format) & VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT) != 0;
+        diag_log_detail("[shader][reshade][detail] compute storage atomic technique=%s pass=%s binding=%u texture=%s vk_format=%d atomic_required=%u format_atomic_support=%u\\n",
+                        pass->technique_name, pass->pass_name, storage_binding->binding,
+                        texture->info.unique_name, texture->backend.format,
+                        (unsigned)requires_atomic, (unsigned)format_atomic_support);
+        if (requires_atomic) {
+            if (!format_atomic_support) {
+                snprintf(reason, reason_capacity,
+                         "compute storage binding %u texture '%s' format %d lacks STORAGE_IMAGE_ATOMIC support",
+                         storage_binding->binding, texture->info.unique_name, texture->backend.format);
+                free(words);
+                return false;
+            }
+            atomic_storage_bindings[storage_binding->binding] = false;
+            ++matched_storage_atomic_bindings;
+        }
+    }
+    for (uint32_t binding = 0; binding < RESHADE_MAX_BINDINGS; ++binding) {
+        if (atomic_storage_bindings[binding]) {
+            snprintf(reason, reason_capacity,
+                     "compute storage-image atomic binding %u is absent from ReShade storage metadata",
+                     binding);
+            free(words);
+            return false;
+        }
+    }
+    if (storage_image_atomic_count && !matched_storage_atomic_bindings) {
+        snprintf(reason, reason_capacity,
+                 "compute shader uses storage-image atomics but no storage binding was validated");
+        free(words);
+        return false;
+    }
     VkBindingInfo bindings[RESHADE_MAX_BINDINGS];
     int binding_count = 0;
     const bool reflected = add_reflected_bindings(bindings, &binding_count, words, word_count);
