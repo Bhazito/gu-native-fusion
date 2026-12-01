@@ -4249,7 +4249,7 @@ void rows_system_game_10(std::vector<Row> &r) {
     r.back().help = tr("Opens the folder with log.txt, the game's log, to send it to whoever is helping you with a problem.");
 #endif
     add_bool(r, "log.detailed", "Detailed log", &s.draft.detailed_log, ini("DetailedLog"));
-    r.back().help = tr("Adds subsystem diagnostics for Forge/ImGui, mods and plugins, textures, Vulkan/FSR/frame generation, audio, touch and controllers, multiplayer, imports, and save/filesystem operations. It records failures, state changes, and periodic summaries instead of dumping every frame or packet; credentials and raw network payloads are omitted.");
+    r.back().help = tr("Adds event and interval diagnostics for Forge/ImGui plugin execution and filesystem calls, optimized dispatch/JIT, NVN texture slots and Android write-watch, Vulkan/FSR/frame generation, audio device and queue timing, touch/controller input, high-FPS attack-window alignment, native Local Play multiplayer, imports, and save/filesystem operations. It records failures, state changes, and sampled counters without logging every frame, raw network payloads, credentials, or private network addresses.");
 }
 MENU_ENTRY("system/game", 10, rows_system_game_10);
 
