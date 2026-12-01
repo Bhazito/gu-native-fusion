@@ -162,11 +162,13 @@ static bool backbuffer_semantic(const MhguReshadeFxTextureInfo *texture) {
 }
 
 static int find_texture_index(const char *name) {
-    for (size_t i = 0; i < g_reshade.texture_count; ++i) {
-        const MhguReshadeFxTextureInfo *texture = &g_reshade.textures[i].info;
-        if (same_text_ci(texture->name, name) || same_text_ci(texture->unique_name, name))
+    /* Pass and sampler references use unique_name; prefer it over the display name. */
+    for (size_t i = 0; i < g_reshade.texture_count; ++i)
+        if (same_text_ci(g_reshade.textures[i].info.unique_name, name))
             return (int)i;
-    }
+    for (size_t i = 0; i < g_reshade.texture_count; ++i)
+        if (same_text_ci(g_reshade.textures[i].info.name, name))
+            return (int)i;
     return -1;
 }
 
@@ -236,6 +238,7 @@ static VkFormat view_format(VkFormat format, bool srgb, bool *ok) {
 static bool format_supports_target(VkFormat format, uint32_t levels) {
     VkImageUsageFlags required = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                  VK_IMAGE_USAGE_SAMPLED_BIT |
+                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (levels > 1) required |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (vk_usage_supported(format, required) != required) return false;
@@ -317,8 +320,8 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
 
     VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                               VK_IMAGE_USAGE_SAMPLED_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (levels > 1) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
@@ -1183,6 +1186,35 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
         VkClearColorValue zero = {{0.0f, 0.0f, 0.0f, 0.0f}};
         VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, output->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+        vk_full_barrier(cb);
+    } else if (pass->output_texture < 0) {
+        /* The default ReShade backbuffer is persistent. Preserve pixels a pass discards
+           by copying the current COLOR input into the ping-pong output before drawing. */
+        VkImageUsageFlags source_usage = vk_usage_supported(current_color->format, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if (!(source_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return false;
+        if (current_color->format == output->format) {
+            VkImageCopy copy = {
+                .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                .extent = {output->width, output->height, 1}
+            };
+            vkCmdCopyImage(cb, current_color->image, VK_IMAGE_LAYOUT_GENERAL,
+                           output->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        } else {
+            VkFormatFeatureFlags src_features = vk_format_features(current_color->format);
+            VkFormatFeatureFlags dst_features = vk_format_features(output->format);
+            if (!(src_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+                !(dst_features & VK_FORMAT_FEATURE_BLIT_DST_BIT))
+                return false;
+            VkImageBlit blit = {
+                .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                .srcOffsets = {{0, 0, 0}, {(int32_t)current_color->width, (int32_t)current_color->height, 1}},
+                .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                .dstOffsets = {{0, 0, 0}, {(int32_t)output->width, (int32_t)output->height, 1}}
+            };
+            vkCmdBlitImage(cb, current_color->image, VK_IMAGE_LAYOUT_GENERAL,
+                           output->image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
+        }
         vk_full_barrier(cb);
     }
 
