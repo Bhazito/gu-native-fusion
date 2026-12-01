@@ -751,46 +751,61 @@ void pc_import_mod(void) {
     SDL_ShowOpenFileDialog(mod_picked, NULL, ui_window(), filters, 1, NULL, false);
 }
 
-// ---- user GLSL fragment shader (runtime/nvn/vulkan/exec.c): one fullscreen Vulkan post-process pass.
+// ---- user GLSL fragment shaders and ReShade FX effects (the latter are selectable; their Vulkan pass runtime is pending).
 static void SDLCALL shader_picked(void *ud, const char *const *list, int filter) {
     (void)ud, (void)filter;
     if (!list || !list[0]) return;
     char name[300], to[400];
     safe_name(base_name(list[0]), name, sizeof name - 1);
     size_t n = strlen(name);
-    bool glsl = n >= 5 && name[n - 5] == '.' &&
-                (name[n - 4] == 'g' || name[n - 4] == 'G') &&
-                (name[n - 3] == 'l' || name[n - 3] == 'L') &&
-                (name[n - 2] == 's' || name[n - 2] == 'S') &&
-                (name[n - 1] == 'l' || name[n - 1] == 'L');
-    if (!glsl) {
-        if (n + 5 >= sizeof name) { notice("Load GLSL shader", "The filename is too long."); return; }
+    bool glsl = n >= 5 && SDL_strcasecmp(name + n - 5, ".glsl") == 0;
+    bool reshade = n >= 3 && SDL_strcasecmp(name + n - 3, ".fx") == 0;
+    if (!glsl && !reshade) {
+        if (n + 5 >= sizeof name) { notice("Load shader", "The filename is too long."); return; }
         strcat(name, ".glsl");
+        glsl = true;
     }
     if (!exists("shaders", SDL_PATHTYPE_DIRECTORY) && !SDL_CreateDirectory("shaders")) {
-        notice("Load GLSL shader", SDL_GetError());
+        notice("Load shader", SDL_GetError());
         return;
     }
     snprintf(to, sizeof to, "shaders/%s", name);
     if (!SDL_CopyFile(list[0], to)) {
-        notice("Load GLSL shader", SDL_GetError());
+        notice("Load shader", SDL_GetError());
         return;
     }
-    SDL_IOStream *f = SDL_IOFromFile("shaders/active.txt", "wb");
+
+    const char *marker = reshade ? "shaders/reshade_active.txt" : "shaders/active.txt";
+    const char *other = reshade ? "shaders/active.txt" : "shaders/reshade_active.txt";
+    SDL_IOStream *f = SDL_IOFromFile(marker, "wb");
     bool ok = f && SDL_WriteIO(f, name, strlen(name)) == strlen(name);
     if (f && !SDL_CloseIO(f)) ok = false;
     if (!ok) {
-        notice("Load GLSL shader", "The shader was copied, but could not be selected.");
+        notice("Load shader", "The shader was copied, but could not be selected.");
         return;
     }
+    SDL_IOStream *mode = SDL_IOFromFile("shaders/format.txt", "wb");
+    const char *format = reshade ? "reshade" : "glsl";
+    if (mode) {
+        if (SDL_WriteIO(mode, format, SDL_strlen(format)) != SDL_strlen(format)) ok = false;
+        if (!SDL_CloseIO(mode)) ok = false;
+    } else ok = false;
+    if (!ok) {
+        notice("Load shader", "The file was copied, but its selected format could not be saved.");
+        return;
+    }
+    SDL_RemovePath(other);
     char msg[420];
-    snprintf(msg, sizeof msg, "%s selected. It hot-reloads on the next presented frame.", name);
-    notice("Load GLSL shader", msg);
+    if (reshade)
+        snprintf(msg, sizeof msg, "%s selected. ReShade FX rendering is not connected to the Vulkan pass runtime yet.", name);
+    else
+        snprintf(msg, sizeof msg, "%s selected. It hot-reloads on the next presented frame.", name);
+    notice("Load shader", msg);
 }
 
 void pc_import_shader(void) {
     static SDL_DialogFileFilter filters[1];  // (kept until the dialog answers)
-    filters[0] = (SDL_DialogFileFilter){T("GLSL shaders (.glsl)"), "glsl"};
+    filters[0] = (SDL_DialogFileFilter){T("GLSL and ReShade FX (.glsl, .fx)"), "glsl;fx"};
     SDL_ShowOpenFileDialog(shader_picked, NULL, ui_window(), filters, 1, NULL, false);
 }
 
