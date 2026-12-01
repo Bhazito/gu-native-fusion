@@ -1562,10 +1562,14 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
                         (unsigned long long)texture->source_file_size, texture->backend.format);
     }
 
+    const VkImageUsageFlags backbuffer_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                                   VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkFormat backbuffer_format = input->format;
-    if (!format_supports_target(backbuffer_format, 1))
+    if (!format_supports_target(backbuffer_format, 1, backbuffer_usage))
         backbuffer_format = VK_FORMAT_R8G8B8A8_UNORM;
-    if (!format_supports_target(backbuffer_format, 1)) {
+    if (!format_supports_target(backbuffer_format, 1, backbuffer_usage)) {
         snprintf(reason, reason_capacity, "no supported color format for ReShade's internal backbuffer");
         return false;
     }
