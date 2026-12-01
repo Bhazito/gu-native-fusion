@@ -140,11 +140,13 @@ public final class ShaderImportActivity extends Activity {
 
     private void selectReShadeEffect(File root, String name) throws Exception {
         saveMarker(root, "reshade_active.txt", name);
+        saveMarker(root, "active_reshade_kind.txt", "effect");
         saveMarker(root, "active_system.txt", "reshade");
     }
 
     private void selectReShadePreset(File root, String name) throws Exception {
         saveMarker(root, "active_preset.txt", name);
+        saveMarker(root, "active_reshade_kind.txt", "preset");
         saveMarker(root, "active_system.txt", "reshade");
     }
 
