@@ -467,6 +467,7 @@ int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
                                         const char *value,
                                         void *uniform_storage,
                                         size_t storage_capacity) {
+    try {
     if (!effect || !effect->backend || !uniform_name || !*uniform_name ||
         !value || !uniform_storage)
         return -1;
@@ -599,6 +600,8 @@ int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
         }
     }
     return 0;
-}
+    } catch (...) {
+        return -1;
+    }
 
 } // extern "C"

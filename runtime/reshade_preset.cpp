@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstddef>
+#include <exception>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -647,6 +648,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         return -1;
     }
 
+    try {
     static std::mutex cache_mutex;
     static std::string cached_key;
     static std::vector<MhguReshadePresetTechnique> cached_items;
@@ -868,6 +870,14 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     *parameter_count = cached_parameters.size();
     *cache_generation = cached_generation;
     return cached_result;
+    } catch (const std::exception &exception) {
+        std::snprintf(error_buffer, error_capacity, "preset resolver exception: %.900s", exception.what());
+        return -1;
+    } catch (...) {
+        std::snprintf(error_buffer, error_capacity, "preset resolver failed with an unknown exception");
+        return -1;
+    }
+
 }
 
 
