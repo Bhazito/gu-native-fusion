@@ -1606,7 +1606,10 @@ void vk_reshade_poll(TexBackend *input) {
             key = reshade_hash_string(key, preset_error);
     }
 
-    /* Refresh an active preset when one of its external LUT/image files changes. */
+    /* Keep the base preset/effect key separate from external-image metadata. When a
+       changed LUT triggers recompilation, the new runtime must hash its own sources once,
+       not append the same file metadata twice and rebuild every frame. */
+    const uint64_t base_key = key;
     key = reshade_hash_external_texture_files(key);
 
     if (g_reshade.key_valid && g_reshade.key == key) {
@@ -1617,7 +1620,7 @@ void vk_reshade_poll(TexBackend *input) {
                        g_reshade.backbuffers[0].allocated || g_reshade.backbuffers[1].allocated ||
                        g_reshade.texture_count;
     reshade_release(had_runtime);
-    g_reshade.key = key;
+    g_reshade.key = base_key;
     g_reshade.key_valid = true;
 
     if (!same_text_ci(active_system, "reshade")) {
@@ -1697,13 +1700,13 @@ void vk_reshade_poll(TexBackend *input) {
             LOG("[shader][reshade] preset '%s' failed: %s; using stock presentation\n",
                 preset_name, reason[0] ? reason : "unsupported enabled technique");
             reshade_release(false);
-            g_reshade.key = key;
+            g_reshade.key = base_key;
             g_reshade.key_valid = true;
-                    return;
+            return;
         }
 
         g_reshade.ready = true;
-        g_reshade.key = reshade_hash_external_texture_files(g_reshade.key);
+        g_reshade.key = reshade_hash_external_texture_files(base_key);
         LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets)\n",
             preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
             (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
@@ -1721,7 +1724,7 @@ void vk_reshade_poll(TexBackend *input) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
             relative, reason[0] ? reason : "unsupported effect");
         reshade_release(false);
-        g_reshade.key = key;
+        g_reshade.key = base_key;
         g_reshade.key_valid = true;
         return;
     }
