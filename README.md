@@ -305,7 +305,7 @@ Use the repository's [Releases](../../releases) page for published Android APKs.
 
 ### Android debug build
 
-The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package on a Windows GitHub Actions runner, verifies the required native libraries and Phone Builder bundle, then uploads the APK as an artifact named. The workflow can be started manually from the Actions tab; on this development branch it also runs on pushes to `perf/dispatch-jit-log-cleanup` so code and documentation updates are built together:
+The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package on a Windows GitHub Actions runner, verifies the required native libraries and Phone Builder bundle, then uploads a debug APK artifact. The workflow can be started manually from the Actions tab; on this development branch it also runs on pushes to `perf/dispatch-jit-log-cleanup` that include source changes:
 
 ```text
 mhgu-android-arm64-debug
@@ -318,7 +318,7 @@ The artifact is temporary and has a 7-day retention period. This debug workflow 
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
-The debug workflow requires the repository's four Android signing secrets listed above. The release workflow is separate and is not triggered by this debug build; a signed public release is created only when its release workflow is explicitly run and the release tag matches `VERSION`.
+The release workflow is separate and is not triggered by this debug build; a signed public release is created only when its release workflow is explicitly run and the release tag matches `VERSION`.
 
 ### Source version
 
