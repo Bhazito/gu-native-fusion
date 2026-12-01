@@ -498,7 +498,7 @@ bool load_preset(const std::filesystem::path &preset_path,
                 technique.status = "AVAILABLE";
             }
         }
-        if (technique.status == "MISSING") ++out.missing_dependency_count;
+        if (technique.status == "MISSING") ++out.missing_technique_count;
         if (technique.status == "UNSUPPORTED") ++out.unsupported_effect_count;
         out.techniques.push_back(std::move(technique));
     }
