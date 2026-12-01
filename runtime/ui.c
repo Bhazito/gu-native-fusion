@@ -395,15 +395,15 @@ int ui_run(void) {
 #ifdef __ANDROID__
         if (action == 3) activity_call("showLicenses");
         if (action == 4) activity_call("showGameFolder");
-        if (action == 5) activity_call("showSaveImport");
+        if (action == 5) { diag_log_detail("[import] Android save-import picker requested\n"); activity_call("showSaveImport"); }
         if (action == 6) activity_call("showShareLog");
-        if (action == 7) activity_call("showSaveExport");
+        if (action == 7) { diag_log_detail("[import] Android save-export destination picker requested\n"); activity_call("showSaveExport"); }
         if (action == 8) activity_call("showDrivers");
-        if (action == 9) activity_call("importCheats");
-        if (action == 10) activity_call("importMod");
-        if (action == 11) activity_call("importDlc");
+        if (action == 9) { diag_log_detail("[import] Android cheat-file picker requested\n"); activity_call("importCheats"); }
+        if (action == 10) { diag_log_detail("[import] Android mod archive/folder picker requested\n"); activity_call("importMod"); }
+        if (action == 11) { diag_log_detail("[import] Android DLC archive/folder picker requested\n"); activity_call("importDlc"); }
         if (action == 12) activity_call("showSaveFolder");
-        if (action == 20) activity_call("importPictures");
+        if (action == 20) { diag_log_detail("[import] Android image picker requested by the layout editor\n"); activity_call("importPictures"); }
         const char *method = (const char *)SDL_SetAtomicPointer(&requested_activity, NULL);
         if (method) activity_call(method);
         if (action == 13) activity_call("showBuilder");
