@@ -40,6 +40,7 @@ extern uint32_t vk_present_depth_layer(void);
 #define RESHADE_MAX_EFFECT_BYTES (8u << 20)
 #define RESHADE_MAX_PRESET_EFFECTS 256
 #define RESHADE_MAX_TARGET_BYTES (192ull << 20)
+#define RESHADE_MAX_STENCIL_TARGETS 8
 
 typedef struct {
     MhguReshadeFxTextureInfo info;
@@ -86,6 +87,12 @@ typedef struct {
     bool clear_output;
     bool generate_mipmaps;
     bool srgb_write;
+    bool stencil_enable;
+    bool stencil_clear_before;
+    int32_t stencil_target_index;
+    uint32_t stencil_read_mask, stencil_write_mask, stencil_reference;
+    VkCompareOp stencil_compare_op;
+    VkStencilOp stencil_pass_op, stencil_fail_op, stencil_depth_fail_op;
     bool uses_uniforms;
     size_t texture_base;
     size_t texture_count;
@@ -104,6 +111,13 @@ typedef struct {
 } ReshadeBackbuffer;
 
 typedef struct {
+    TexBackend backend;
+    VmaAllocation memory;
+    uint32_t width, height;
+    VkFormat format;
+} ReshadeStencilTarget;
+
+typedef struct {
     uint64_t key;
     bool key_valid;
     bool ready;
@@ -114,6 +128,8 @@ typedef struct {
     ReshadePass passes[RESHADE_MAX_PASSES];
     size_t pass_count;
     ReshadeBackbuffer backbuffers[2];
+    ReshadeStencilTarget stencil_targets[RESHADE_MAX_STENCIL_TARGETS];
+    size_t stencil_target_count;
     VkFormat backbuffer_format;
     uint8_t *uniform_data;
     size_t uniform_size;
@@ -541,7 +557,8 @@ static void release_target(TexBackend *backend, VmaAllocation memory) {
 static void reshade_release(bool wait_for_gpu) {
     bool have_objects = g_reshade.pass_count || g_reshade.texture_count ||
                         g_reshade.backbuffers[0].allocated ||
-                        g_reshade.backbuffers[1].allocated;
+                        g_reshade.backbuffers[1].allocated ||
+                        g_reshade.stencil_target_count;
     if (wait_for_gpu && have_objects && g_vk.dev)
         (void)vkDeviceWaitIdle(g_vk.dev);
 
@@ -568,6 +585,9 @@ static void reshade_release(bool wait_for_gpu) {
     for (int i = 0; i < 2; ++i)
         if (g_reshade.backbuffers[i].allocated)
             release_target(&g_reshade.backbuffers[i].backend, g_reshade.backbuffers[i].memory);
+    for (size_t i = 0; i < g_reshade.stencil_target_count; ++i)
+        release_target(&g_reshade.stencil_targets[i].backend,
+                       g_reshade.stencil_targets[i].memory);
     free(g_reshade.uniform_data);
     memset(&g_reshade, 0, sizeof g_reshade);
 }
@@ -651,6 +671,144 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
     vk_full_barrier(cb);
     *estimated_bytes += bytes;
     return true;
+}
+
+/* Dedicated depth-stencil images for ReShade effects. These never alias the game's
+   depth attachment: stencil writes remain local to the effect and can be shared by
+   consecutive passes of the same technique. Targets are reused by extent. */
+static bool get_stencil_target(uint32_t width, uint32_t height, int32_t *index_out,
+                               char *reason, size_t reason_capacity) {
+    if (index_out) *index_out = -1;
+    if (!index_out || !width || !height ||
+        width > g_vk.props.limits.maxImageDimension2D ||
+        height > g_vk.props.limits.maxImageDimension2D) {
+        snprintf(reason, reason_capacity, "invalid stencil attachment dimensions");
+        return false;
+    }
+    for (size_t i = 0; i < g_reshade.stencil_target_count; ++i) {
+        ReshadeStencilTarget *target = &g_reshade.stencil_targets[i];
+        if (target->width == width && target->height == height) {
+            *index_out = (int32_t)i;
+            return true;
+        }
+    }
+    if (g_reshade.stencil_target_count >= RESHADE_MAX_STENCIL_TARGETS) {
+        snprintf(reason, reason_capacity, "ReShade exceeded the %u stencil-target safety limit",
+                 RESHADE_MAX_STENCIL_TARGETS);
+        return false;
+    }
+
+    static const VkFormat candidates[] = {
+        VK_FORMAT_D24_UNORM_S8_UINT,
+        VK_FORMAT_D32_SFLOAT_S8_UINT,
+        VK_FORMAT_D16_UNORM_S8_UINT
+    };
+    const VkImageUsageFlags usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    for (size_t i = 0; i < sizeof candidates / sizeof candidates[0]; ++i) {
+        if (!(vk_format_features(candidates[i]) & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
+            continue;
+        if (vk_usage_supported(candidates[i], usage) != usage) continue;
+        format = candidates[i];
+        break;
+    }
+    if (format == VK_FORMAT_UNDEFINED) {
+        snprintf(reason, reason_capacity,
+                 "Vulkan device exposes no compatible depth-stencil attachment format");
+        return false;
+    }
+
+    const uint64_t bytes_per_pixel = format == VK_FORMAT_D32_SFLOAT_S8_UINT ? 8u : 4u;
+    const uint64_t pixels = (uint64_t)width * height;
+    if (pixels > UINT64_MAX / bytes_per_pixel) {
+        snprintf(reason, reason_capacity, "stencil attachment allocation size overflows");
+        return false;
+    }
+    const uint64_t bytes = pixels * bytes_per_pixel;
+    if (bytes > RESHADE_MAX_TARGET_BYTES ||
+        g_reshade.estimated_target_bytes > RESHADE_MAX_TARGET_BYTES - bytes) {
+        snprintf(reason, reason_capacity,
+                 "ReShade color plus stencil targets exceed the %llu MB safety budget",
+                 (unsigned long long)(RESHADE_MAX_TARGET_BYTES >> 20));
+        return false;
+    }
+
+    VkImageCreateInfo image_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = format,
+        .extent = {width, height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = usage,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
+    };
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    VkResult result = vk_create_image(&image_info, &image, &allocation);
+    if (result != VK_SUCCESS) {
+        snprintf(reason, reason_capacity,
+                 "could not allocate ReShade stencil target %ux%u format=%d (%d)",
+                 width, height, format, result);
+        return false;
+    }
+
+    const size_t index = g_reshade.stencil_target_count;
+    ReshadeStencilTarget *target = &g_reshade.stencil_targets[index];
+    memset(target, 0, sizeof *target);
+    target->backend.image = image;
+    target->backend.mem = allocation;
+    target->backend.format = format;
+    target->backend.base_type = VK_IMAGE_VIEW_TYPE_2D;
+    target->backend.width = width;
+    target->backend.height = height;
+    target->backend.depth = 1;
+    target->backend.layers = 1;
+    target->backend.levels = 1;
+    target->backend.samples = 1;
+    target->backend.aspect = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    target->backend.gpu_owned = true;
+    target->backend.uploaded = true;
+    target->memory = allocation;
+    target->width = width;
+    target->height = height;
+    target->format = format;
+
+    VkCommandBuffer cb = vk_cmd();
+    vk_image_init_layout(cb, image, target->backend.aspect);
+    VkClearDepthStencilValue clear = {1.0f, 0};
+    VkImageSubresourceRange range = {target->backend.aspect, 0, 1, 0, 1};
+    vkCmdClearDepthStencilImage(cb, image, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
+    vk_full_barrier(cb);
+
+    g_reshade.stencil_target_count++;
+    g_reshade.estimated_target_bytes += bytes;
+    *index_out = (int32_t)index;
+    diag_log_detail("[shader][reshade][detail] allocated stencil attachment index=%zu size=%ux%u format=%d bytes=%llu total_target_bytes=%llu\n",
+                    index, width, height, format, (unsigned long long)bytes,
+                    (unsigned long long)g_reshade.estimated_target_bytes);
+    return true;
+}
+
+static VkCompareOp reshade_stencil_compare(uint32_t value) {
+    static const VkCompareOp map[] = {
+        VK_COMPARE_OP_NEVER, VK_COMPARE_OP_LESS, VK_COMPARE_OP_EQUAL, VK_COMPARE_OP_LESS_OR_EQUAL,
+        VK_COMPARE_OP_GREATER, VK_COMPARE_OP_NOT_EQUAL, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_ALWAYS
+    };
+    return value < sizeof map / sizeof map[0] ? map[value] : VK_COMPARE_OP_ALWAYS;
+}
+
+static VkStencilOp reshade_stencil_operation(uint32_t value) {
+    static const VkStencilOp map[] = {
+        VK_STENCIL_OP_ZERO, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE,
+        VK_STENCIL_OP_INCREMENT_AND_CLAMP, VK_STENCIL_OP_DECREMENT_AND_CLAMP,
+        VK_STENCIL_OP_INVERT, VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_STENCIL_OP_DECREMENT_AND_WRAP
+    };
+    return value < sizeof map / sizeof map[0] ? map[value] : VK_STENCIL_OP_KEEP;
 }
 
 #ifdef __ANDROID__
@@ -1584,8 +1742,8 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         snprintf(reason, reason_capacity, "custom dispatch dimensions are not supported");
         return false;
     }
-    if (info->flags & (8u | 16u)) {
-        snprintf(reason, reason_capacity, "blending or stencil state is not supported by the current graphics pass executor");
+    if (info->flags & 8u) {
+        snprintf(reason, reason_capacity, "blend state is not supported by the current graphics pass executor");
         return false;
     }
     if (mhgu_reshade_fx_pass_storage_binding_count(effect, technique_index, pass_index) != 0) {
@@ -1639,6 +1797,30 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     TexBackend *output_backend = pass->output_textures[0] >= 0
         ? &g_reshade.textures[pass->output_textures[0]].backend
         : &g_reshade.backbuffers[0].backend;
+    pass->stencil_enable = (info->flags & 16u) != 0;
+    pass->stencil_target_index = -1;
+    if (pass->stencil_enable) {
+        if (info->stencil_comparison_func > 7 || info->stencil_pass_op > 7 ||
+            info->stencil_fail_op > 7 || info->stencil_depth_fail_op > 7) {
+            snprintf(reason, reason_capacity, "pass contains an invalid stencil comparison/operation value");
+            return false;
+        }
+        if (!get_stencil_target(output_backend->width, output_backend->height,
+                                &pass->stencil_target_index, reason, reason_capacity))
+            return false;
+        pass->stencil_read_mask = info->stencil_read_mask & 0xFFu;
+        pass->stencil_write_mask = info->stencil_write_mask & 0xFFu;
+        pass->stencil_reference = info->stencil_reference & 0xFFu;
+        pass->stencil_compare_op = reshade_stencil_compare(info->stencil_comparison_func);
+        pass->stencil_pass_op = reshade_stencil_operation(info->stencil_pass_op);
+        pass->stencil_fail_op = reshade_stencil_operation(info->stencil_fail_op);
+        pass->stencil_depth_fail_op = reshade_stencil_operation(info->stencil_depth_fail_op);
+        diag_log_detail("[shader][reshade][detail] stencil state technique=%s pass=%s target=%d compare=%u pass_op=%u fail_op=%u depth_fail_op=%u reference=%u read_mask=%#x write_mask=%#x\n",
+                        pass->technique_name, pass->pass_name, pass->stencil_target_index,
+                        info->stencil_comparison_func, info->stencil_pass_op,
+                        info->stencil_fail_op, info->stencil_depth_fail_op,
+                        pass->stencil_reference, pass->stencil_read_mask, pass->stencil_write_mask);
+    }
     for (uint32_t i = 1; i < pass->output_count; ++i) {
         TexBackend *other = &g_reshade.textures[pass->output_textures[i]].backend;
         if (other->width != output_backend->width || other->height != output_backend->height) {
@@ -1791,8 +1973,11 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
             return false;
         }
     }
+    VkFormat depth_stencil_format = pass->stencil_enable
+        ? g_reshade.stencil_targets[pass->stencil_target_index].format
+        : VK_FORMAT_UNDEFINED;
     pass->render_pass = vk_render_pass(output_formats, pass->output_count,
-                                       VK_FORMAT_UNDEFINED, 1);
+                                       depth_stencil_format, 1);
 
     VkPipelineShaderStageCreateInfo stages[2] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
@@ -1836,8 +2021,23 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
         .dynamicStateCount = 2, .pDynamicStates = dynamic_states
     };
+    VkStencilOpState stencil_state = {
+        .failOp = pass->stencil_fail_op,
+        .passOp = pass->stencil_pass_op,
+        .depthFailOp = pass->stencil_depth_fail_op,
+        .compareOp = pass->stencil_compare_op,
+        .compareMask = pass->stencil_read_mask,
+        .writeMask = pass->stencil_write_mask,
+        .reference = pass->stencil_reference
+    };
     VkPipelineDepthStencilStateCreateInfo depth_stencil = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_FALSE,
+        .depthWriteEnable = VK_FALSE,
+        .depthCompareOp = VK_COMPARE_OP_ALWAYS,
+        .stencilTestEnable = pass->stencil_enable ? VK_TRUE : VK_FALSE,
+        .front = stencil_state,
+        .back = stencil_state
     };
     VkGraphicsPipelineCreateInfo pipeline_info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
@@ -2088,6 +2288,7 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                               &texture_base, &texture_count, reason, reason_capacity))
         goto done;
 
+    bool stencil_target_seen[2048][RESHADE_MAX_STENCIL_TARGETS] = {{false}};
     for (size_t selected = 0; selected < execute_count; ++selected) {
         const size_t t = technique_indices[selected];
         MhguReshadeFxTechniqueInfo technique = {0};
@@ -2116,6 +2317,17 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                          technique.name, p, pass_info.name,
                          pass_reason[0] ? pass_reason : "unsupported pass configuration");
                 goto done;
+            }
+            if (runtime_pass->stencil_enable) {
+                const uint32_t stencil_index = (uint32_t)runtime_pass->stencil_target_index;
+                if (stencil_index >= RESHADE_MAX_STENCIL_TARGETS) {
+                    snprintf(reason, reason_capacity, "stencil target index is outside the runtime limit");
+                    goto done;
+                }
+                if (!stencil_target_seen[t][stencil_index]) {
+                    runtime_pass->stencil_clear_before = true;
+                    stencil_target_seen[t][stencil_index] = true;
+                }
             }
             runtime_pass->technique_order = selected_count
                 ? (selected_orders ? selected_orders[selected] : (uint32_t)selected)
@@ -2277,12 +2489,16 @@ void vk_reshade_poll(TexBackend *input) {
         }
         for (size_t i = 0; i < g_reshade.pass_count; ++i) {
             const ReshadePass *pass = &g_reshade.passes[i];
-            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u output_count=%u first_output_texture=%d srgb_write=%u samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
+            diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] technique=%s technique_order=%u pass=%s pass_order=%u output_count=%u first_output_texture=%d srgb_write=%u stencil=%u stencil_target=%d clear_stencil_before=%u compare=%d pass_op=%d fail_op=%d depth_fail_op=%d reference=%u read_mask=%#x write_mask=%#x samplers=%zu uniform_bytes=%zu topology=%d vertices=%u\n",
                             i, pass->technique_name, pass->technique_order,
                             pass->pass_name, pass->pass_order, pass->output_count,
                             pass->output_textures[0], (unsigned)pass->srgb_write,
-                            pass->sampler_count, pass->uniform_size,
-                            pass->topology, pass->vertex_count);
+                            (unsigned)pass->stencil_enable, pass->stencil_target_index,
+                            (unsigned)pass->stencil_clear_before,
+                            pass->stencil_compare_op, pass->stencil_pass_op,
+                            pass->stencil_fail_op, pass->stencil_depth_fail_op,
+                            pass->stencil_reference, pass->stencil_read_mask, pass->stencil_write_mask,
+                            pass->sampler_count, pass->uniform_size, pass->topology, pass->vertex_count);
             for (uint32_t output_index = 0; output_index < pass->output_count; ++output_index)
                 diag_log_detail("[shader][reshade][detail] snapshot pass[%zu] output[%u]=%d\n",
                                 i, output_index, pass->output_textures[output_index]);
@@ -2554,6 +2770,17 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
             return execute_pass_fail(failure_reason, failure_capacity, "MRT output dimensions changed after pass compilation");
     }
     if (!pass->pipeline) return execute_pass_fail(failure_reason, failure_capacity, "graphics pipeline is missing");
+    TexBackend *stencil_target = NULL;
+    if (pass->stencil_enable) {
+        if (pass->stencil_target_index < 0 ||
+            (size_t)pass->stencil_target_index >= g_reshade.stencil_target_count)
+            return execute_pass_fail(failure_reason, failure_capacity, "pass references a missing stencil attachment");
+        stencil_target = &g_reshade.stencil_targets[pass->stencil_target_index].backend;
+        if (!stencil_target->image)
+            return execute_pass_fail(failure_reason, failure_capacity, "stencil attachment has no Vulkan image");
+        if (stencil_target->width != output->width || stencil_target->height != output->height)
+            return execute_pass_fail(failure_reason, failure_capacity, "stencil attachment dimensions do not match pass outputs");
+    }
 
     VkDescriptorSet sets[3] = {
         vk_alloc_set(pass->set_layouts[0]),
@@ -2696,8 +2923,30 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
             return execute_pass_fail(failure_reason, failure_capacity,
                                      "could not create an MRT output image view");
     }
+    uint32_t framebuffer_attachment_count = pass->output_count;
+    if (stencil_target) {
+        if (pass->stencil_clear_before) {
+            VkClearDepthStencilValue clear_stencil = {1.0f, 0};
+            VkImageSubresourceRange range = {
+                VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1
+            };
+            vk_full_barrier(cb);
+            vkCmdClearDepthStencilImage(cb, stencil_target->image, VK_IMAGE_LAYOUT_GENERAL,
+                                        &clear_stencil, 1, &range);
+            vk_full_barrier(cb);
+            diag_log_detail("[shader][reshade][detail] cleared technique stencil target=%d extent=%ux%u before first stencil pass\n",
+                            pass->stencil_target_index, stencil_target->width, stencil_target->height);
+        }
+        VkImageView stencil_view = vk_image_view(stencil_target, VK_IMAGE_VIEW_TYPE_2D,
+                                                 stencil_target->format, 0, 1, 0, 1,
+                                                 identity, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+        if (!stencil_view)
+            return execute_pass_fail(failure_reason, failure_capacity,
+                                     "could not create the depth-stencil framebuffer view");
+        output_views[framebuffer_attachment_count++] = stencil_view;
+    }
     VkFramebuffer framebuffer = vk_framebuffer(pass->render_pass, output_views,
-                                                pass->output_count, output->width, output->height);
+                                                framebuffer_attachment_count, output->width, output->height);
     if (!framebuffer)
         return execute_pass_fail(failure_reason, failure_capacity, "could not create output framebuffer");
     VkRenderPassBeginInfo begin = {
