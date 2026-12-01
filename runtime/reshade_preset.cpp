@@ -20,6 +20,7 @@ constexpr size_t MAX_PRESET_BYTES = 4u * 1024u * 1024u;
 constexpr size_t MAX_EFFECT_BYTES = 8u * 1024u * 1024u;
 constexpr size_t MAX_EFFECT_FILES = 256;
 constexpr size_t MAX_TECHNIQUES = 2048;
+constexpr size_t MAX_INI_ITEMS = 8192;
 constexpr size_t MAX_SEARCH_DEPTH = 7;
 
 struct IniItem {
@@ -106,6 +107,10 @@ bool parse_ini(const std::string &text, std::vector<IniItem> &items, std::string
         }
         if (comment != std::string::npos) value = trim(value.substr(0, comment));
         if (key.empty()) continue;
+        if (items.size() >= MAX_INI_ITEMS) {
+            error = "preset contains too many INI entries";
+            return false;
+        }
         items.push_back({section, key, value});
     }
     if (items.empty()) {
@@ -412,8 +417,9 @@ bool load_preset(const std::filesystem::path &preset_path,
             const std::string canonical = lower(item.key);
             if (!enabled.count(canonical)) technique_names.push_back(item.key);
             enabled[canonical] = ini_bool(item.value);
-        } else if (!item.section.empty() && section != "general" && section != "variables" &&
-                   section != "input") {
+        } else if (section != "techniques") {
+            // Retain every other preset/effect setting (including GENERAL, VARIABLES,
+            // INPUT, and effect parameter sections) instead of silently discarding fields.
             out.parameters.push_back({item.section, item.key, item.value});
         }
     }
