@@ -614,16 +614,21 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     char (*texture_paths)[MHGU_RESHADE_PRESET_PATH_MAX],
     size_t texture_capacity,
     size_t *texture_count,
+    MhguReshadePresetParameter *parameters,
+    size_t parameter_capacity,
+    size_t *parameter_count,
     uint64_t *cache_generation,
     char *error_buffer,
     size_t error_capacity) {
     if (item_count) *item_count = 0;
     if (include_count) *include_count = 0;
     if (texture_count) *texture_count = 0;
+    if (parameter_count) *parameter_count = 0;
     if (error_buffer && error_capacity) error_buffer[0] = '\0';
     if (!preset_path || !*preset_path || !shader_root || !items || !item_count ||
         !item_capacity || !include_paths || !include_capacity || !include_count ||
         !texture_paths || !texture_capacity || !texture_count ||
+        !parameters || !parameter_capacity || !parameter_count ||
         !cache_generation || !error_buffer || error_capacity < 2) {
         if (error_buffer && error_capacity)
             std::snprintf(error_buffer, error_capacity, "invalid preset resolver arguments");
@@ -635,6 +640,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     static std::vector<MhguReshadePresetTechnique> cached_items;
     static std::vector<std::string> cached_include_paths;
     static std::vector<std::string> cached_texture_paths;
+    static std::vector<MhguReshadePresetParameter> cached_parameters;
     static std::string cached_error;
     static int cached_result = 0;
     static uint64_t cached_generation = 0;
@@ -676,7 +682,8 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     if (!cached_key.empty() && cached_key == make_cache_key(cached_items, cached_include_paths, cached_texture_paths)) {
         if (cached_items.size() > item_capacity ||
             cached_include_paths.size() > include_capacity ||
-            cached_texture_paths.size() > texture_capacity) {
+            cached_texture_paths.size() > texture_capacity ||
+            cached_parameters.size() > parameter_capacity) {
             std::snprintf(error_buffer, error_capacity,
                           "preset exceeds the runtime technique/include-path capacity");
             return -1;
@@ -692,10 +699,13 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
             for (size_t i = 0; i < cached_texture_paths.size(); ++i)
                 std::snprintf(texture_paths[i], MHGU_RESHADE_PRESET_PATH_MAX, "%s",
                               cached_texture_paths[i].c_str());
+            if (!cached_parameters.empty())
+                std::copy(cached_parameters.begin(), cached_parameters.end(), parameters);
         }
         *item_count = cached_items.size();
         *include_count = cached_include_paths.size();
         *texture_count = cached_texture_paths.size();
+        *parameter_count = cached_parameters.size();
         *cache_generation = cached_generation;
         return cached_result;
     }
@@ -705,6 +715,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     std::vector<MhguReshadePresetTechnique> resolved;
     std::vector<std::string> search_paths;
     std::vector<std::string> texture_roots;
+    std::vector<MhguReshadePresetParameter> preset_parameters;
     int result = 1;
     if (!mhgu::reshade::load_preset(std::filesystem::u8path(preset_path),
                                     std::filesystem::u8path(shader_root),
@@ -753,6 +764,30 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         }
 
         if (result > 0) {
+            preset_parameters.reserve(preset.parameters.size());
+            for (const auto &parameter : preset.parameters) {
+                MhguReshadePresetParameter entry = {};
+                if (parameter.section.size() >= sizeof(entry.section) ||
+                    parameter.name.empty() || parameter.name.size() >= sizeof(entry.name) ||
+                    parameter.value.size() >= sizeof(entry.value)) {
+                    error = "preset parameter '" + parameter.name +
+                            "' exceeds the runtime metadata capacity";
+                    result = -1;
+                    break;
+                }
+                std::snprintf(entry.section, sizeof(entry.section), "%s", parameter.section.c_str());
+                std::snprintf(entry.name, sizeof(entry.name), "%s", parameter.name.c_str());
+                std::snprintf(entry.value, sizeof(entry.value), "%s", parameter.value.c_str());
+                preset_parameters.push_back(entry);
+                if (preset_parameters.size() > parameter_capacity) {
+                    error = "preset contains more parameters than the Vulkan runtime capacity";
+                    result = -1;
+                    break;
+                }
+            }
+        }
+
+        if (result > 0) {
             resolved.reserve(preset.techniques.size());
             for (const auto &technique : preset.techniques) {
                 if (!technique.enabled) continue;
@@ -796,6 +831,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     cached_items = resolved;
     cached_include_paths = search_paths;
     cached_texture_paths = texture_roots;
+    cached_parameters = preset_parameters;
     cached_error = error;
     cached_result = result;
     ++cached_generation;
@@ -812,9 +848,12 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     for (size_t i = 0; i < cached_texture_paths.size(); ++i)
         std::snprintf(texture_paths[i], MHGU_RESHADE_PRESET_PATH_MAX, "%s",
                       cached_texture_paths[i].c_str());
+    if (!cached_parameters.empty())
+        std::copy(cached_parameters.begin(), cached_parameters.end(), parameters);
     *item_count = cached_items.size();
     *include_count = cached_include_paths.size();
     *texture_count = cached_texture_paths.size();
+    *parameter_count = cached_parameters.size();
     *cache_generation = cached_generation;
     return cached_result;
 }
