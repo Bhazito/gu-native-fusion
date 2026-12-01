@@ -1985,7 +1985,8 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
         }
         ReshadeTexture *texture = &g_reshade.textures[texture_index];
         if (!texture->allocated || !texture->backend.image || !texture->info.storage_access ||
-            texture->info.type != 2) {
+            texture->info.type != 2 || texture->backend.samples != VK_SAMPLE_COUNT_1_BIT ||
+            !(texture->backend.aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
             snprintf(reason, reason_capacity, "compute storage '%s' is not an allocated 2D storage image",
                      storage.name);
             return false;
@@ -3400,7 +3401,11 @@ static bool execute_compute_pass(VkCommandBuffer cb, ReshadePass *pass,
         if (!image || !image->image)
             return execute_pass_fail(failure_reason, failure_capacity, "compute sampled-image source is unavailable");
         for (size_t j = 0; j < pass->storage_binding_count; ++j) {
-            if (sampler->texture_index == pass->storage_bindings[j].texture_index)
+            const ReshadeStorageBinding *storage = &pass->storage_bindings[j];
+            if (sampler->texture_index == storage->texture_index ||
+                (storage->texture_index >= 0 &&
+                 (size_t)storage->texture_index < g_reshade.texture_count &&
+                 image == &g_reshade.textures[storage->texture_index].backend))
                 return execute_pass_fail(failure_reason, failure_capacity,
                                          "compute pass has a sampled/storage read-write alias");
         }
@@ -3453,8 +3458,9 @@ static bool execute_compute_pass(VkCommandBuffer cb, ReshadePass *pass,
         ReshadeTexture *texture = &g_reshade.textures[binding->texture_index];
         TexBackend *image = &texture->backend;
         if (!texture->allocated || !image->image || !texture->info.storage_access ||
+            image->samples != VK_SAMPLE_COUNT_1_BIT ||
             !(image->aspect & VK_IMAGE_ASPECT_COLOR_BIT))
-            return execute_pass_fail(failure_reason, failure_capacity, "compute storage target is no longer a valid allocated storage image");
+            return execute_pass_fail(failure_reason, failure_capacity, "compute storage target is no longer a valid single-sample 2D storage image");
         if (binding->level >= image->levels)
             return execute_pass_fail(failure_reason, failure_capacity, "compute storage mip level is outside the target image");
         VkImageView image_view = vk_image_view(image, VK_IMAGE_VIEW_TYPE_2D,
