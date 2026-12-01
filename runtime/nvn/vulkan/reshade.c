@@ -1843,6 +1843,30 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
                  pass->output_count, g_vk.props.limits.maxColorAttachments);
         return false;
     }
+    if (pass->output_count > 1) {
+        VkPhysicalDeviceFeatures supported = {0};
+        vkGetPhysicalDeviceFeatures(g_vk.phys, &supported);
+        if (!supported.independentBlend) {
+            for (uint32_t i = 1; i < pass->output_count; ++i) {
+                const bool equal =
+                    info->blend_enable[i] == info->blend_enable[0] &&
+                    info->source_color_blend_factor[i] == info->source_color_blend_factor[0] &&
+                    info->dest_color_blend_factor[i] == info->dest_color_blend_factor[0] &&
+                    info->color_blend_op[i] == info->color_blend_op[0] &&
+                    info->source_alpha_blend_factor[i] == info->source_alpha_blend_factor[0] &&
+                    info->dest_alpha_blend_factor[i] == info->dest_alpha_blend_factor[0] &&
+                    info->alpha_blend_op[i] == info->alpha_blend_op[0] &&
+                    info->render_target_write_mask[i] == info->render_target_write_mask[0];
+                if (!equal) {
+                    snprintf(reason, reason_capacity,
+                             "MRT attachment %u has different blend/write-mask state, but this Vulkan device lacks independentBlend",
+                             i);
+                    return false;
+                }
+            }
+            diag_log_detail("[shader][reshade][detail] MRT uses identical blend/write-mask state because independentBlend is unavailable\\n");
+        }
+    }
     pass->srgb_write = (info->flags & 4u) != 0;
 
     TexBackend *output_backend = pass->output_textures[0] >= 0
