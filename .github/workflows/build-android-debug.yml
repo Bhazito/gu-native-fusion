@@ -2,6 +2,9 @@ name: Build Android debug APK
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - perf/dispatch-jit-log-cleanup
 
 permissions:
   contents: read
