@@ -59,6 +59,8 @@ typedef struct {
     size_t texture_count;
     size_t uniform_offset;
     size_t uniform_size;
+    uint32_t technique_order;
+    uint32_t pass_order;
 } ReshadePass;
 
 typedef struct {
@@ -928,6 +930,7 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                    const char *const *extra_include_paths,
                                    size_t extra_include_count,
                                    const char *const *selected_techniques,
+                                   const uint32_t *selected_orders,
                                    size_t selected_count,
                                    char *reason, size_t reason_capacity) {
     char effect_directory[1600] = {0};
@@ -1101,6 +1104,10 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                      uniform_offset, local_uniform_size,
                                      runtime_pass, reason, reason_capacity))
                 goto done;
+            runtime_pass->technique_order = selected_count
+                ? (selected_orders ? selected_orders[selected] : (uint32_t)selected)
+                : (uint32_t)t;
+            runtime_pass->pass_order = (uint32_t)p;
         }
     }
     ok = true;
@@ -1272,31 +1279,58 @@ void vk_reshade_poll(TexBackend *input) {
             return;
         }
 
-        size_t first = 0;
-        while (first < preset_count) {
-            size_t end = first + 1;
-            while (end < preset_count &&
-                   same_text_ci(preset_items[first].effect_path, preset_items[end].effect_path))
-                ++end;
-
+        bool compiled_effects[MHGU_RESHADE_PRESET_MAX_TECHNIQUES] = {0};
+        bool preset_compile_ok = true;
+        for (size_t first = 0; first < preset_count && preset_compile_ok; ++first) {
+            if (compiled_effects[first]) continue;
             const char *selected_names[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
-            for (size_t i = first; i < end; ++i)
-                selected_names[i - first] = preset_items[i].technique_name;
+            uint32_t selected_orders[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
+            size_t selected_count = 0;
+            for (size_t i = first; i < preset_count; ++i) {
+                if (!compiled_effects[i] &&
+                    same_text_ci(preset_items[first].effect_path, preset_items[i].effect_path)) {
+                    compiled_effects[i] = true;
+                    selected_names[selected_count] = preset_items[i].technique_name;
+                    selected_orders[selected_count] = (uint32_t)i;
+                    ++selected_count;
+                }
+            }
 
             struct stat st = {0};
             if (stat(preset_items[first].effect_path, &st) != 0 || st.st_size <= 0 ||
                 (uint64_t)st.st_size > RESHADE_MAX_EFFECT_BYTES) {
                 snprintf(reason, sizeof reason, "effect file is missing or exceeds the %u MB limit",
                          (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
+                preset_compile_ok = false;
                 break;
             }
             if (!compile_effect_runtime(preset_items[first].effect_path, root, input,
                                         preset_search_path_ptrs, preset_search_path_count,
-                                        selected_names, end - first, reason, sizeof reason))
+                                        selected_names, selected_orders, selected_count,
+                                        reason, sizeof reason)) {
+                preset_compile_ok = false;
                 break;
-            first = end;
+            }
         }
-        if (first != preset_count) {
+        if (preset_compile_ok) {
+            /* TechniqueSorting can interleave techniques from multiple .fx files.
+               Compile each file once for resource reuse, then restore the exact INI order. */
+            for (size_t i = 1; i < g_reshade.pass_count; ++i) {
+                ReshadePass pass = g_reshade.passes[i];
+                size_t j = i;
+                while (j > 0) {
+                    const ReshadePass *previous = &g_reshade.passes[j - 1];
+                    if (previous->technique_order < pass.technique_order ||
+                        (previous->technique_order == pass.technique_order &&
+                         previous->pass_order <= pass.pass_order))
+                        break;
+                    g_reshade.passes[j] = g_reshade.passes[j - 1];
+                    --j;
+                }
+                g_reshade.passes[j] = pass;
+            }
+        }
+        if (!preset_compile_ok) {
             LOG("[shader][reshade] preset '%s' failed: %s; using stock presentation\n",
                 preset_name, reason[0] ? reason : "unsupported enabled technique");
             reshade_release(false);
@@ -1324,7 +1358,7 @@ void vk_reshade_poll(TexBackend *input) {
         return;
     }
 
-    if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, 0, reason, sizeof reason)) {
+    if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, NULL, 0, reason, sizeof reason)) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
             relative, reason[0] ? reason : "unsupported effect");
         reshade_release(false);
