@@ -3169,6 +3169,10 @@ void user_shader_rows(std::vector<Row> &r) {
                []() { ui_request_activity("showShaders"); });
         r.back().help = en_es("Imports a ReShade .ini preset. Its .fx/.fxh files and textures are separate files and must also be installed.",
                               "Importa un preset ReShade .ini. Sus archivos .fx/.fxh y texturas son archivos separados y también deben instalarse.");
+        action(r, "shader.import.pack", en_es("Import ReShade shader pack (.zip)", "Importar paquete de shaders ReShade (.zip)"),
+               []() { ui_request_activity("showShaders"); });
+        r.back().help = en_es("Safely extracts supported .fx, .fxh, texture, and .ini files from a ZIP while preserving the pack's relative folder structure. Executables and unrelated files are ignored.",
+                              "Extrae de forma segura archivos .fx, .fxh, texturas e .ini de un ZIP conservando las carpetas relativas. Los ejecutables y archivos no relacionados se ignoran.");
 
         header(r, "shader.reshade.effects", en_es("Installed ReShade FX effects", "Efectos ReShade FX instalados"));
         const auto &shaders = user_shader_files();
@@ -3181,7 +3185,7 @@ void user_shader_rows(std::vector<Row> &r) {
             Row item;
             item.id = "shader.file." + name;
             item.title = name;
-            item.value = active ? en_es("SELECTED", "SELECCIONADO") : selected ? en_es("SAVED", "GUARDADO") : "";
+            item.value = active ? en_es("ACTIVE", "ACTIVO") : selected ? en_es("SAVED", "GUARDADO") : "";
             item.current = active;
             item.action = true;
             item.activate = [name]() {
