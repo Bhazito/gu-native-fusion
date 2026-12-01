@@ -60,7 +60,7 @@ typedef struct {
 } MhguReshadeFxEntryPointInfo;
 
 /* Parse and compile a ReShade FX effect to the GLSL backend.
- * Includes are resolved relative to the effect file and its directory.
+ * Includes are resolved relative to the effect file, its directory, and the supplied search paths.
  * Returns NULL on failure and writes a diagnostic into error_buffer. */
 MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                                             uint32_t buffer_width,
