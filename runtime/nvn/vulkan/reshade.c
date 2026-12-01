@@ -399,14 +399,8 @@ static bool build_graphics_pipeline(const MhguReshadeFx *effect, const MhguResha
         snprintf(reason, reason_capacity, "SPIR-V uniform block has no host storage");
         return false;
     }
-    size_t reflected_sampled = 0;
-    for (int i = 0; i < binding_count; ++i)
-        if (bindings[i].set == 1) reflected_sampled++;
-    if (reflected_sampled != g_reshade.sampler_count) {
-        snprintf(reason, reason_capacity, "SPIR-V sampled-image bindings (%zu) do not match pass metadata (%zu)",
-                 reflected_sampled, g_reshade.sampler_count);
-        return false;
-    }
+    /* SPIR-V may retain module-global sampler declarations that this pass does not reference.
+       Keep those reflected layout entries, but require every pass-local binding to exist below. */
     for (size_t i = 0; i < g_reshade.sampler_count; ++i) {
         if (!has_binding(bindings, binding_count, 1, g_reshade.samplers[i].binding)) {
             snprintf(reason, reason_capacity, "SPIR-V is missing sampled-image binding %u",
