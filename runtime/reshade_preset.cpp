@@ -1,4 +1,5 @@
 #include "reshade_preset.h"
+#include "reshade_preset_runtime.h"
 
 #include "reshade_fx.h"
 
@@ -572,3 +573,70 @@ bool set_technique_enabled(const std::filesystem::path &preset_path,
 
 } // namespace reshade
 } // namespace mhgu
+
+
+extern "C" int mhgu_reshade_preset_resolve_runtime(
+    const char *preset_path,
+    const char *shader_root,
+    MhguReshadePresetTechnique *items,
+    size_t item_capacity,
+    size_t *item_count,
+    char *error_buffer,
+    size_t error_capacity) {
+    if (item_count) *item_count = 0;
+    if (error_buffer && error_capacity) error_buffer[0] = '\0';
+    if (!preset_path || !*preset_path || !shader_root || !items || !item_count ||
+        !item_capacity || !error_buffer || error_capacity < 2) {
+        if (error_buffer && error_capacity)
+            std::snprintf(error_buffer, error_capacity, "invalid preset resolver arguments");
+        return -1;
+    }
+
+    mhgu::reshade::PresetInfo preset;
+    std::string error;
+    if (!mhgu::reshade::load_preset(std::filesystem::u8path(preset_path),
+                                    std::filesystem::u8path(shader_root),
+                                    preset, error)) {
+        std::snprintf(error_buffer, error_capacity, "%s",
+                      error.empty() ? "could not parse ReShade preset" : error.c_str());
+        return -1;
+    }
+
+    size_t count = 0;
+    for (const auto &technique : preset.techniques) {
+        if (!technique.enabled) continue;
+        if (technique.status != "AVAILABLE" || technique.source_path.empty()) {
+            std::snprintf(error_buffer, error_capacity,
+                          "enabled technique '%s' is %s: %.700s",
+                          technique.name.c_str(),
+                          technique.status.empty() ? "unavailable" : technique.status.c_str(),
+                          technique.diagnostic.c_str());
+            return -1;
+        }
+        if (count >= item_capacity) {
+            std::snprintf(error_buffer, error_capacity,
+                          "preset has more than %zu enabled techniques", item_capacity);
+            return -1;
+        }
+        const std::string path = technique.source_path.lexically_normal().string();
+        if (path.empty() || path.size() >= sizeof(items[count].effect_path) ||
+            technique.name.empty() || technique.name.size() >= sizeof(items[count].technique_name)) {
+            std::snprintf(error_buffer, error_capacity,
+                          "technique '%s' has a path or name exceeding the runtime limit",
+                          technique.name.c_str());
+            return -1;
+        }
+        std::snprintf(items[count].effect_path, sizeof(items[count].effect_path), "%s", path.c_str());
+        std::snprintf(items[count].technique_name, sizeof(items[count].technique_name), "%s",
+                      technique.name.c_str());
+        ++count;
+    }
+
+    *item_count = count;
+    if (!count) {
+        std::snprintf(error_buffer, error_capacity,
+                      "preset '%s' has no enabled techniques", preset.name.c_str());
+        return 0;
+    }
+    return 1;
+}

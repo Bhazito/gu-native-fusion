@@ -1,0 +1,31 @@
+#pragma once
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MHGU_RESHADE_PRESET_MAX_TECHNIQUES 256
+#define MHGU_RESHADE_PRESET_PATH_MAX 1024
+#define MHGU_RESHADE_PRESET_NAME_MAX 128
+
+typedef struct {
+    char effect_path[MHGU_RESHADE_PRESET_PATH_MAX];
+    char technique_name[MHGU_RESHADE_PRESET_NAME_MAX];
+} MhguReshadePresetTechnique;
+
+/* Resolves enabled [TECHNIQUES] entries in TechniqueSorting order. Returns 1
+ * on success, 0 when no techniques are enabled, and -1 on parse/resolution errors. */
+int mhgu_reshade_preset_resolve_runtime(
+    const char *preset_path,
+    const char *shader_root,
+    MhguReshadePresetTechnique *items,
+    size_t item_capacity,
+    size_t *item_count,
+    char *error_buffer,
+    size_t error_capacity);
+
+#ifdef __cplusplus
+}
+#endif
