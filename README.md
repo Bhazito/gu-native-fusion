@@ -123,7 +123,7 @@ The renderer uses Vulkan. It probes device capabilities and logs relevant GPU fe
 
 ### Texture format compatibility
 
-Some game textures use BCn or ASTC compression. When the GPU does not support the required format or view, the runtime can decode supported BCn/ASTC formats on the CPU and upload a compatible image. This is a compatibility fallback, not a performance improvement: it can increase CPU time, memory use and texture-upload work.
+Some game textures use BCn or ASTC compression. When the GPU cannot sample the required format, the renderer now attempts a Vulkan compute decoder for **BC1–BC5** and uploads the decoded result. If compute setup, device limits or buffer allocation prevent that path, the existing CPU decoder remains the fallback. **BC6H and BC7 remain CPU-decoded**; ASTC fallback is also unchanged. The expanded image still uses more memory than the compressed source, and compute decoding must be measured on the target GPU rather than assumed to improve every workload.
 
 The runtime also includes texture upload workers, Vulkan resource tracking and NVN texture-slot protection. These systems are intended to improve robustness and make texture-related stalls or resource problems easier to diagnose. Their effect must be measured on the target device.
 
@@ -275,7 +275,7 @@ The shared `log.txt` includes the app/runtime version, session-relative timestam
 
 | Subsystem | What the log records |
 | --- | --- |
-| **Vulkan and textures** | Vulkan interval counters, GPU wait time, draw/dispatch activity, upload/hash work, BCn/ASTC CPU fallback and format capability probing |
+| **Vulkan and textures** | Vulkan interval counters, GPU wait time, draw/dispatch activity, upload/hash work, BC1–BC5 compute decoding, CPU fallback reasons, BC GPU timestamp timings when supported, CPU decode timings and format capability probing |
 | **NVN texture slots** | Texture/sampler allocations and frees, lock contention and wait time, live slots preserved, and texture registration state at slot release |
 | **Android write-watch** | Active backend, renderer queries, changed pages and protection faults. If `userfaultfd` is unavailable, the log records the failure reason and `errno`/system error before falling back to `mprotect`; Detailed Log adds a structured diagnostic |
 | **JIT** | Effective JIT state, generated blocks/instructions/bytes, 32 MiB arena size per guest thread, arena resets and interpreter fallbacks. The larger arena is intended to reduce cache resets; its memory impact still needs device testing |
@@ -291,7 +291,7 @@ The shared `log.txt` includes the app/runtime version, session-relative timestam
 
 Most new subsystem summaries use approximately 10-second windows. Vulkan's existing interval report runs approximately every 2 seconds; the Android input-loop summary runs every 60 seconds; HID state-change aggregation uses an approximately one-second window and emits only when transitions occurred. Event-based records are emitted when a relevant state change or failure occurs. Some statistics only appear when the corresponding subsystem is active. Dispatch v2 statistics should be read as a breakdown: second-way cache hits can still be included in the aggregate slow-path counter, so compare the sub-counters and actual frame/CPU measurements rather than interpreting that aggregate as pure table misses.
 
-Detailed Log does not enable every experimental feature or force a GPU format. Its image-format capability probe is probe-only and does not change the game's selected texture format. The logging is intended for diagnosis, not as a benchmark guarantee or an optimization by itself.
+Detailed Log does not enable every experimental feature or force a GPU format. Its image-format capability probe is probe-only and does not change the game's selected texture format. For BC texture diagnostics, DetailedLog records which mip levels use compute or CPU fallback, the reason a level falls back, compressed and decoded byte totals, CPU preparation/decode timings, and Vulkan compute timestamp averages and maxima where queue timestamps are supported. GPU timestamp results are polled after their submission completes; reading them does not force a queue-wide wait. If the device does not expose compute timestamps, CPU-side timings and path counts remain available. The logging is intended for diagnosis, not as a benchmark guarantee or an optimization by itself.
 
 Sensitive information is intentionally limited: Detailed Log summaries do not include raw lag-compensation payloads, credentials or private IP values. Forge filesystem profiling reports operation names and aggregated timings rather than file contents; a failed guest `OpenFile` diagnostic may include the sanitized guest-visible virtual path, mode and error code, but not the host-private app path. Ordinary error messages remain available even when Detailed Log is off.
 
@@ -305,7 +305,7 @@ Use the repository's [Releases](../../releases) page for published Android APKs.
 
 ### Android debug build
 
-The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package on a Windows GitHub Actions runner, verifies the required native libraries and Phone Builder bundle, then uploads a debug APK artifact. The workflow can be started manually from the Actions tab; on this development branch it also runs on pushes to `perf/dispatch-jit-log-cleanup` that include source changes:
+The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package on a Windows GitHub Actions runner, verifies the required native libraries and Phone Builder bundle, then uploads a debug APK artifact. The workflow can be started manually from the Actions tab. It also runs on source/documentation pushes to `perf/dispatch-jit-log-cleanup` and `perf/bcn-gpu-decode-mali`; README-only and workflow-file-only changes do not trigger a build:
 
 ```text
 mhgu-android-arm64-debug
@@ -328,7 +328,7 @@ The repository-root `VERSION` file supplies the app's visible version and Androi
 
 - The runtime targets MHGU 1.4.0; game data and cheat compatibility are version-specific.
 - Vulkan support and optional graphics features depend on the device and driver.
-- CPU texture decompression is a compatibility fallback and can be slower than native GPU decompression.
+- Forge 2.0.0 support is a selected API baseline, not full compatibility with every plugin.
 - Forge 2.0.0 support is a selected API baseline, not full compatibility with every plugin.
 - Lag compensation applies only to eligible large-monster hit reports in native Local Play. It does not cover all weapon damage sources or crossplay.
 - Custom GLSL is single-pass Vulkan GLSL 450, with a 2 MiB source limit and a maximum of 16 annotated parameters.
