@@ -59,6 +59,7 @@
 #include <string.h>
 
 #include "../config.h"
+#include "../diag.h"
 #include "../hle.h"
 #include "../romfs.h"
 #include "net.h"
@@ -144,6 +145,9 @@ static __thread int t_aggro_sum, t_aggro_flag;
 
 static struct { uint32_t sent, sent_dmg, applied, applied_dmg, copy, copy_dmg; } g_st[4];
 static bool g_log;
+static uint64_t g_diag_sent, g_diag_sent_dmg, g_diag_received, g_diag_applied, g_diag_applied_dmg;
+static uint64_t g_diag_copy, g_diag_copy_dmg, g_diag_queue_full, g_diag_queue_stale;
+static uint64_t g_diag_other_quest, g_diag_rejected, g_diag_distrust;
 
 static bool sane(uint32_t a) { return a >= 0x08000000u && a < 0xF0000000u && !(a & 3); }
 static bool active(void) { return config_live_lag_compensation() && ldn_net_up() && !ldn_crossplay(); }
@@ -272,6 +276,10 @@ static void distrust(int slot, int why, const char *fmt, ...) {
     g_distrust[slot] |= (uint8_t)why;
     LOG("[hitsync] slot %d: %s%s\n", slot, what,
         first ? ": its hit reports aren't used for the rest of this quest (its copy's hits count, as in the original game)" : "");
+    if (diag_detailed_log_enabled()) {
+        __atomic_fetch_add(&g_diag_distrust, 1, __ATOMIC_RELAXED);
+        diag_log_detail("[hitsync] trust check: slot %d: %s; reports for this slot are now ignored for this quest\n", slot, what);
+    }
 }
 
 // -- gear
@@ -541,6 +549,10 @@ static void report_send(const Snap *s, uint32_t en, uint32_t info, int slot, boo
     int d = damage_of(r.parts);
     __atomic_add_fetch(&g_st[slot].sent, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&g_st[slot].sent_dmg, (uint32_t)d, __ATOMIC_RELAXED);
+    if (diag_detailed_log_enabled()) {
+        __atomic_fetch_add(&g_diag_sent, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_diag_sent_dmg, (uint64_t)(d > 0 ? d : 0), __ATOMIC_RELAXED);
+    }
     if (g_log) LOG("[hitsync] %s %u sent: monster %u, damage %d, KO %d, aggro %d\n", shot ? "shot" : "report", r.seq, r.id, d, r.parts[(0x4d2 - P_PARTS) / 2], r.aggro);
 }
 
@@ -591,6 +603,10 @@ static void hit(Cpu *c) {
         int d = damage_of(parts);
         __atomic_add_fetch(&g_st[slot].copy, 1, __ATOMIC_RELAXED);
         __atomic_add_fetch(&g_st[slot].copy_dmg, (uint32_t)d, __ATOMIC_RELAXED);
+        if (diag_detailed_log_enabled()) {
+            __atomic_fetch_add(&g_diag_copy, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&g_diag_copy_dmg, (uint64_t)(d > 0 ? d : 0), __ATOMIC_RELAXED);
+        }
         if (g_log) LOG("[hitsync] slot %d's copy %s monster %u: damage %d, ignored\n", slot, shot ? "shot" : "hit", LD16(info + INFO_ID), d);
         pair_add(slot, false, LD16(info + INFO_ID), d);
         return;
@@ -678,10 +694,14 @@ static void en_apply(Cpu *c) {
         pthread_mutex_lock(&g_lock);
         int k = 0;
         for (int i = 0; i < g_nq; i++) {
-            if (now - g_q[i].at > QUEUE_STALE) continue;  // (its monster never came: another zone, or gone)
+            if (now - g_q[i].at > QUEUE_STALE) {
+                if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_queue_stale, 1, __ATOMIC_RELAXED);
+                continue;  // (its monster never came: another zone, or gone)
+            }
             if (g_q[i].r.id == id) {
                 if (!in_quest(g_q[i].r.slot)) {  // (another quest's hunter: dropped)
                     if (g_log) LOG("[hitsync] report %u from slot %d dropped: not in this quest\n", g_q[i].r.seq, g_q[i].r.slot);
+                    if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_other_quest, 1, __ATOMIC_RELAXED);
                     continue;
                 }
                 if (owner && (g_q[i].r.kind == M_SHOT ? reports_shots(g_q[i].r.slot, now) : reports(g_q[i].r.slot, now))) take[n++] = g_q[i].r;
@@ -697,6 +717,10 @@ static void en_apply(Cpu *c) {
             int d = damage_of(take[i].parts), s = take[i].slot;
             __atomic_add_fetch(&g_st[s].applied, 1, __ATOMIC_RELAXED);
             __atomic_add_fetch(&g_st[s].applied_dmg, (uint32_t)d, __ATOMIC_RELAXED);
+            if (diag_detailed_log_enabled()) {
+                __atomic_fetch_add(&g_diag_applied, 1, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&g_diag_applied_dmg, (uint64_t)(d > 0 ? d : 0), __ATOMIC_RELAXED);
+            }
             if (g_log) LOG("[hitsync] report %u from slot %d applied: monster %u, damage %d, HP now %d\n", take[i].seq, s, id, d, (int)LD32(info + INFO_HP));
             pair_add(s, true, id, d);
         }
@@ -713,19 +737,43 @@ static void hello_send(int me, bool on) {
 
 // From the game's input polling (each frame).
 void hitsync_tick(void) {
-    static uint64_t last, last_log;
+    static uint64_t last, last_log, last_detail;
     static bool was;
     uint64_t now = plat_now_ns();
     bool on = active();
     int me = ldn_net_up() ? local_slot() : -1;
     if (me >= 0 && (on != was || (on && now - last >= HELLO_NS))) {
-        if (on != was) LOG("[hitsync] lag compensation %s\n", on ? "on" : "off");
+        if (on != was) {
+            LOG("[hitsync] lag compensation %s\n", on ? "on" : "off");
+            diag_log_detail("[hitsync] lag compensation %s; transport is native Local Play only (crossplay remains vanilla)\n",
+                            on ? "enabled" : "disabled");
+        }
         hello_send(me, on);
         last = now, was = on;
     } else if (me < 0) {
         was = false;
     }
     if (on) trust_tick();
+    if (diag_detailed_log_enabled() && now - last_detail >= 10000000000ull) {
+        last_detail = now;
+        diag_log_detail("[hitsync] 10 s: active=%s, transport=%s, queued=%d; reports sent %llu (%llu damage), "
+                        "received %llu, applied %llu (%llu damage), local-copy hits ignored %llu (%llu damage); "
+                        "queue full/stale %llu/%llu, other-quest %llu, malformed %llu, trust rejects %llu\n",
+                        on ? "yes" : "no", ldn_crossplay() ? "crossplay (disabled)" : ldn_net_up() ? "native Local Play" : "offline",
+                        __atomic_load_n(&g_nq, __ATOMIC_ACQUIRE),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_sent, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_sent_dmg, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_received, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_applied, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_applied_dmg, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_copy, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_copy_dmg, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_queue_full, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_queue_stale, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_other_quest, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_rejected, 0, __ATOMIC_RELAXED),
+                        (unsigned long long)__atomic_exchange_n(&g_diag_distrust, 0, __ATOMIC_RELAXED));
+    }
     if (g_log && now - last_log >= 10000000000ull) {
         last_log = now;
         for (int i = 0; i < 4; i++)
@@ -742,7 +790,10 @@ bool hitsync_aux_received(const void *data, uint32_t len) {
         if (len < 4) return false;  // compatible with older four-byte Hello messages
         Hello h = {0};
         memcpy(&h, data, len < sizeof h ? len : sizeof h);
-        if (h.slot >= 4 || h.on > 1 || (h.caps & (uint8_t)~HELLO_SHOTS)) return false;
+        if (h.slot >= 4 || h.on > 1 || (h.caps & (uint8_t)~HELLO_SHOTS)) {
+            if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_rejected, 1, __ATOMIC_RELAXED);
+            return false;
+        }
         if ((int)h.slot != local_slot()) {
             if (g_log && h.on && !g_hello[h.slot])
                 LOG("[hitsync] slot %u reports its hits (native Local Play)\n", h.slot);
@@ -753,17 +804,29 @@ bool hitsync_aux_received(const void *data, uint32_t len) {
     if ((m[1] != M_REPORT && m[1] != M_SHOT) || len < sizeof(Report)) return false;
     Report r;
     memcpy(&r, data, sizeof r);
-    if (r.magic != MAGIC || r.kind != m[1] || r.slot > 3 || r.id >= ZAKO_FIRST || (int)r.slot == local_slot())
+    if (r.magic != MAGIC || r.kind != m[1] || r.slot > 3 || r.id >= ZAKO_FIRST || (int)r.slot == local_slot()) {
+        if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_rejected, 1, __ATOMIC_RELAXED);
         return false;
-    if (r.has_kind & (uint8_t)~3u) return false;
-    for (int i = 0; i < N_PARTS; i++) if (r.parts[i] > MAX_ADD || r.parts[i] < -MAX_ADD) return false;
-    for (int i = 0; i < N_MORE; i++) if (r.more[i] > MAX_ADD || r.more[i] < -MAX_ADD) return false;
-    if (r.aggro < 0 || r.aggro > MAX_ADD) return false;
+    }
+    if (r.has_kind & (uint8_t)~3u) { if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_rejected, 1, __ATOMIC_RELAXED); return false; }
+    for (int i = 0; i < N_PARTS; i++) if (r.parts[i] > MAX_ADD || r.parts[i] < -MAX_ADD) {
+        if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_rejected, 1, __ATOMIC_RELAXED);
+        return false;
+    }
+    for (int i = 0; i < N_MORE; i++) if (r.more[i] > MAX_ADD || r.more[i] < -MAX_ADD) {
+        if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_rejected, 1, __ATOMIC_RELAXED);
+        return false;
+    }
+    if (r.aggro < 0 || r.aggro > MAX_ADD) { if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_rejected, 1, __ATOMIC_RELAXED); return false; }
     pthread_mutex_lock(&g_lock);
     if (g_nq < QUEUE) {
         g_q[g_nq].r = r, g_q[g_nq].at = plat_now_ns();
         __atomic_store_n(&g_nq, g_nq + 1, __ATOMIC_RELEASE);
-    } else if (g_log) LOG("[hitsync] queue full: report %u dropped\n", r.seq);
+        if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_received, 1, __ATOMIC_RELAXED);
+    } else {
+        if (g_log) LOG("[hitsync] queue full: report %u dropped\n", r.seq);
+        if (diag_detailed_log_enabled()) __atomic_fetch_add(&g_diag_queue_full, 1, __ATOMIC_RELAXED);
+    }
     pthread_mutex_unlock(&g_lock);
     return true;
 }
@@ -812,6 +875,7 @@ void hitsync_init(void) {
     }
     g_trust_log = getenv("MHGU_LOG_TRUST") && atoi(getenv("MHGU_LOG_TRUST"));
     g_fake_x = getenv("MHGU_HITSYNC_FAKE_X") ? atoi(getenv("MHGU_HITSYNC_FAKE_X")) : 0;
+    diag_log_detail("[hitsync] diagnostics ready: event counters and 10 s summaries; raw hit reports remain disabled unless explicit debug logging is enabled\n");
     fnhook_set(FN_HIT, hle_register("hitsync:hit", hit));
     fnhook_set(FN_AGGRO, hle_register("hitsync:aggro", aggro));
     fnhook_set(FN_EN_APPLY, hle_register("hitsync:apply", en_apply));
