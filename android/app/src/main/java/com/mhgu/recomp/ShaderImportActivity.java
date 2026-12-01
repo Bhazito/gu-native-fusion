@@ -170,6 +170,7 @@ public final class ShaderImportActivity extends Activity {
 
     private static String safeZipRelativePath(String raw) throws Exception {
         String value = raw.replace('\\', '/');
+        if (value.length() > 360) throw new Exception("The ZIP contains an overlong path.");
         if (value.startsWith("/") || value.indexOf(':') >= 0)
             throw new Exception("The ZIP contains an absolute path.");
         StringBuilder clean = new StringBuilder();
@@ -198,7 +199,6 @@ public final class ShaderImportActivity extends Activity {
         if (!packRoot.isDirectory() && !packRoot.mkdirs())
             throw new Exception("Cannot create the shader-pack folder.");
         final String rootPath = packRoot.getCanonicalPath() + File.separator;
-        final String presetRootPath = presetDir.getCanonicalPath() + File.separator;
         final long maxTotalBytes = 256L << 20;
         final long maxEntryBytes = 32L << 20;
         final int maxEntries = 512;
