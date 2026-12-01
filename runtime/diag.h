@@ -16,6 +16,10 @@ void diag_start(void);
 void diag_detailed_log_set(bool enabled);
 bool diag_detailed_log_enabled(void);
 void diag_log_detail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// BCn texture decode accounting for DetailedLog's periodic GPU/CPU comparison.
+void diag_bc_decode_record(bool gpu, uint64_t source_bytes, uint64_t output_bytes, uint64_t cpu_ns);
+void diag_bc_gpu_time_record(uint64_t gpu_ns);
+void diag_bc_decode_summary(void);
 // "h:mm:ss" since diag_start, in a buffer of the calling thread's (valid until its next call)
 const char *diag_clock(void);
 // The same into `buf` (no thread-local storage: for a crash's report, in a signal handler)
