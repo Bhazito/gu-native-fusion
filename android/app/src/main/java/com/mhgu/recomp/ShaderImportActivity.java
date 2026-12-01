@@ -190,8 +190,15 @@ public final class ShaderImportActivity extends Activity {
         File presetDir = new File(shaderRoot, "presets");
         if (!presetDir.isDirectory() && !presetDir.mkdirs())
             throw new Exception("Cannot create the presets folder.");
-
-        final String rootPath = shaderRoot.getCanonicalPath() + File.separator;
+        String archiveName = safeName(new File(displayName(uri)).getName());
+        if (archiveName.toLowerCase(Locale.ROOT).endsWith(".zip"))
+            archiveName = archiveName.substring(0, archiveName.length() - 4);
+        if (archiveName.isEmpty()) archiveName = "ImportedPack";
+        File packRoot = new File(presetDir, archiveName);
+        if (!packRoot.isDirectory() && !packRoot.mkdirs())
+            throw new Exception("Cannot create the shader-pack folder.");
+        final String rootPath = packRoot.getCanonicalPath() + File.separator;
+        final String presetRootPath = presetDir.getCanonicalPath() + File.separator;
         final long maxTotalBytes = 256L << 20;
         final long maxEntryBytes = 32L << 20;
         final int maxEntries = 512;
@@ -211,9 +218,9 @@ public final class ShaderImportActivity extends Activity {
                     continue;
                 }
                 if (entry.isDirectory()) {
-                    File dir = new File(shaderRoot, relative);
+                    File dir = new File(packRoot, relative);
                     String canonical = dir.getCanonicalPath();
-                    if (!canonical.equals(shaderRoot.getCanonicalPath()) && !canonical.startsWith(rootPath))
+                    if (!canonical.equals(packRoot.getCanonicalPath()) && !canonical.startsWith(rootPath))
                         throw new Exception("The ZIP directory escapes the shaders folder.");
                     if (!dir.isDirectory() && !dir.mkdirs())
                         throw new Exception("Cannot create ZIP directory " + relative);
@@ -228,16 +235,9 @@ public final class ShaderImportActivity extends Activity {
                     continue; // Ignore executables, libraries, scripts, and unrelated files.
                 }
 
-                File target;
-                if (ini) {
-                    String leaf = new File(relative).getName();
-                    target = new File(presetDir, safeName(leaf));
-                } else {
-                    target = new File(shaderRoot, relative);
-                }
+                File target = new File(packRoot, relative);
                 String canonical = target.getCanonicalPath();
-                String expectedRoot = ini ? presetDir.getCanonicalPath() + File.separator : rootPath;
-                if (!canonical.startsWith(expectedRoot))
+                if (!canonical.startsWith(rootPath))
                     throw new Exception("A ZIP entry escapes the shader library.");
 
                 File parent = target.getParentFile();
@@ -281,8 +281,9 @@ public final class ShaderImportActivity extends Activity {
                 }
                 if (backup.exists()) backup.delete();
 
-                if (ini && firstPreset == null) firstPreset = target.getName();
-                if (lower.endsWith(".fx") && firstEffect == null) firstEffect = relative;
+                if (ini && firstPreset == null) firstPreset = archiveName + "/" + relative;
+                if (lower.endsWith(".fx") && firstEffect == null)
+                    firstEffect = "presets/" + archiveName + "/" + relative;
                 assets++;
                 zip.closeEntry();
             }
