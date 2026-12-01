@@ -479,11 +479,17 @@ static inline DEntry *dc_of(Cpu *c) {
 // (MHGU_PERF_DISPATCH) A thread's cache has a second way, DCACHE more entries right after the first, and its miss
 // counts after that (MHGU_PERF_DISPATCH_STATS). The thread-local fallback has the first way only.
 typedef struct { uint64_t t0; uint32_t slow, way1, hle, lookups; } DStats;
-#define DC_WAYS2 (2 * DCACHE * sizeof(DEntry))
-static inline DStats *dc_stats(DEntry *dc) { return (DStats *)((char *)dc + DC_WAYS2); }
+#define DC_WAYS1 (DCACHE * sizeof(DEntry))
+#define DC_WAYS2 (2 * DC_WAYS1)
+// Reserve the stats tail even when DetailedLog starts off: the setting can be enabled live while guest threads live
+// on. Its storage follows the active cache shape (one way for legacy, two for the optimized dispatch).
+static inline DStats *dc_stats(DEntry *dc) {
+    return (DStats *)((char *)dc + (dispatch_v2() ? DC_WAYS2 : DC_WAYS1));
+}
 
 void dispatch_thread_init(Cpu *c) {
-    DEntry *dc = dispatch_v2() || dispatch_stats() ? calloc(1, DC_WAYS2 + sizeof(DStats)) : calloc(DCACHE, sizeof *dc);
+    size_t cache_bytes = dispatch_v2() ? DC_WAYS2 : DC_WAYS1;
+    DEntry *dc = calloc(1, cache_bytes + sizeof(DStats));
     memcpy(c->_pad + CPU_DCACHE, &dc, sizeof dc);
 }
 void dispatch_thread_done(Cpu *c) {  // (its thread has left the guest's code for good: kernel.c thread_main)
