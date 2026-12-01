@@ -2603,7 +2603,7 @@ static std::string selected_reshade_preset_name() {
 static std::string active_reshade_kind() {
     const std::string kind = read_shader_marker("active_reshade_kind.txt");
     if (kind == "preset" || kind == "effect") return kind;
-    return selected_reshade_preset_name().empty() ? "effect" : "preset";
+    return selected_reshade_effect_name().empty() ? "preset" : "effect";
 }
 
 static mhgu::reshade::PresetInfo g_reshade_preset_info;
@@ -3035,7 +3035,7 @@ void user_shader_rows(std::vector<Row> &r) {
                          preset->techniques.size(), preset->source_effect_count,
                          preset->missing_dependency_count, preset->unsupported_effect_count);
                 note(r, "shader.preset.summary", summary);
-                if (renderer != "reshade") {
+                if (renderer != "reshade" || active_reshade_kind() != "preset") {
                     action(r, "shader.preset.activate", en_es("Activate ReShade preset", "Activar preset ReShade"),
                            [selected_preset]() {
                                if (set_active_reshade_preset(selected_preset))
