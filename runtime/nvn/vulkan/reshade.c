@@ -543,6 +543,9 @@ static VkFormat view_format(VkFormat format, bool srgb, bool *ok) {
 static bool format_supports_target(VkFormat format, uint32_t levels,
                                    VkImageUsageFlags required) {
     if (vk_usage_supported(format, required) != required) return false;
+    if ((required & VK_IMAGE_USAGE_STORAGE_BIT) &&
+        !(vk_format_features(format) & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+        return false;
     if (levels > 1) {
         VkFormatFeatureFlags features = vk_format_features(format);
         if (!(features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
@@ -1761,8 +1764,15 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
                     mhgu_reshade_fx_pass_sampler_binding_count(effect, technique_index, pass_index),
                     mhgu_reshade_fx_pass_texture_binding_count(effect, technique_index, pass_index),
                     mhgu_reshade_fx_pass_storage_binding_count(effect, technique_index, pass_index));
-    if (!info->vertex_entry[0] || !info->pixel_entry[0] || info->compute_entry[0]) {
-        snprintf(reason, reason_capacity, "only vertex + pixel graphics passes are supported");
+    if (info->compute_entry[0]) {
+        snprintf(reason, reason_capacity,
+                 "compute pass '%s' requests entry point '%s'; this runtime build currently executes graphics passes only (conditional effects should select their graphics fallback)",
+                 info->name, info->compute_entry);
+        return false;
+    }
+    if (!info->vertex_entry[0] || !info->pixel_entry[0]) {
+        snprintf(reason, reason_capacity, "graphics pass '%s' is missing a vertex or pixel entry point",
+                 info->name);
         return false;
     }
     if (info->num_vertices != 3 || (info->topology != 4 && info->topology != 5)) {
@@ -2152,10 +2162,11 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                    size_t selected_count,
                                    char *reason, size_t reason_capacity) {
     const size_t passes_before = g_reshade.pass_count;
-    diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=vendored-ReShadeFX/Vulkan-SPIR-V\n",
+    diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=vendored-ReShadeFX/Vulkan-SPIR-V preprocessor=__RESHADE__:60800 __RENDERER__:undefined BUFFER_WIDTH:%u BUFFER_HEIGHT:%u\n",
                     source_path ? source_path : "", input ? input->width : 0,
                     input ? input->height : 0, input ? input->format : 0,
-                    extra_include_count, extra_texture_count, preset_parameter_count, selected_count);
+                    extra_include_count, extra_texture_count, preset_parameter_count, selected_count,
+                    input ? input->width : 0, input ? input->height : 0);
     char effect_directory[1600] = {0};
     const char *include_paths[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS + 2];
     size_t include_count = 0;
