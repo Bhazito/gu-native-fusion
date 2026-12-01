@@ -2733,7 +2733,8 @@ static bool save_reshade_technique(const std::filesystem::path &preset_path,
 static std::string active_shader_system() {
     const std::string system = read_shader_marker("active_system.txt");
     if (system == "builtin" || system == "glsl" || system == "reshade") return system;
-    if (read_shader_marker("format.txt") == "reshade" && !selected_reshade_effect_name().empty())
+    if (read_shader_marker("format.txt") == "reshade" &&
+        (!selected_reshade_effect_name().empty() || !selected_reshade_preset_name().empty()))
         return "reshade";
     if (!active_user_shader_name().empty()) return "glsl";
     return "builtin";
