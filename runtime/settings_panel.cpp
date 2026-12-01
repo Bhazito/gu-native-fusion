@@ -2723,7 +2723,11 @@ static bool set_active_reshade_effect(const std::string &name) {
 
 static bool set_user_shader_format(int format) {
     if (format != 0 && format != 1) return false;
-    if (format == 1 && !set_active_user_shader("")) return false;
+    if (format == 1) {
+        // Disable the GLSL runtime while retaining the last selected ReShade FX filename.
+        if (!save_user_shader_marker("active.txt", "")) return false;
+        vk_user_shader_hud_capture_enable(false);
+    }
     if (!save_user_shader_marker("format.txt", format == 1 ? "reshade" : "glsl")) return false;
     LOG("[shader] menu format set to %s\n", format == 1 ? "ReShade FX" : "GLSL");
     return true;
