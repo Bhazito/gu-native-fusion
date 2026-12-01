@@ -3458,8 +3458,8 @@ void user_shader_rows(std::vector<Row> &r) {
         r.back().help = en_es("Adds a .fx effect to the library. It does not supply .fxh includes or external textures.",
                               "Añade un efecto .fx a la biblioteca. No incluye los archivos .fxh ni las texturas externas.");
         note(r, "shader.reshade.status",
-             en_es("ReShade Vulkan multi-pass runtime is integrated. Detailed Log records library inventory, preset/effect resolution, FX compiler diagnostics, parameters, textures, pass and sampler bindings, execution fallbacks, and scene depth input. Android device validation is still pending.",
-                   "El motor Vulkan multipase de ReShade está integrado. El registro detallado incluye el inventario de la biblioteca, la resolución de presets/efectos, los diagnósticos del compilador FX, parámetros, texturas, enlaces de pases y samplers, fallos de ejecución y la entrada de profundidad de escena. La validación en Android sigue pendiente."));
+             en_es("ReShade Vulkan graphics multi-pass runtime is integrated, including MRT, per-target blend, sRGB output and stencil. Compute passes/storage-image dispatch are not supported yet; those techniques fall back to the original game image. HDR10 and frame-generation presentation also bypass this executor. Detailed Log records library inventory, preset/effect resolution, compiler diagnostics, parameters, textures, pass/sampler bindings, output states, execution fallbacks and scene depth. Android device validation is still pending.",
+                   "El motor gráfico Vulkan multipase de ReShade está integrado, incluidos MRT, blend por destino, salida sRGB y stencil. Los pases compute/dispatch de imágenes storage aún no están admitidos; esas técnicas vuelven a la imagen original del juego. HDR10 y generación de fotogramas también omiten este motor. El registro detallado incluye inventario, resolución de preset/efecto, diagnósticos del compilador, parámetros, texturas, enlaces de pases/samplers, estados de salida, fallos y profundidad de escena. La validación en Android sigue pendiente."));
     }
 }
 MENU_ENTRY("shader", 10, user_shader_rows);
