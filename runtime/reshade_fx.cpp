@@ -77,6 +77,10 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
         // are the current presentation dimensions supplied by the host.
         // ReShade 6.8.0's version encoding and the standard fxc preprocessor mode.
         preprocessor.add_macro_definition("__RESHADE__", "60800");
+        /* ReShade documents 0x20000 as the Vulkan renderer family. A Vulkan
+           implementation may expose a higher API-version-specific value, but
+           0x20000 is the portable baseline and selects the correct backend path. */
+        preprocessor.add_macro_definition("__RENDERER__", "131072");
         preprocessor.add_macro_definition("__RESHADE_PERFORMANCE_MODE__", "0");
         preprocessor.add_macro_definition("BUFFER_WIDTH", format_number(buffer_width));
         preprocessor.add_macro_definition("BUFFER_HEIGHT", format_number(buffer_height));

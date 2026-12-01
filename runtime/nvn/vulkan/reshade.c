@@ -2197,7 +2197,7 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                    size_t selected_count,
                                    char *reason, size_t reason_capacity) {
     const size_t passes_before = g_reshade.pass_count;
-    diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=vendored-ReShadeFX/Vulkan-SPIR-V preprocessor=__RESHADE__:60800 __RENDERER__:undefined BUFFER_WIDTH:%u BUFFER_HEIGHT:%u\n",
+    diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=vendored-ReShadeFX/Vulkan-SPIR-V preprocessor=__RESHADE__:60800 __RENDERER__:0x20000 BUFFER_WIDTH:%u BUFFER_HEIGHT:%u\n",
                     source_path ? source_path : "", input ? input->width : 0,
                     input ? input->height : 0, input ? input->format : 0,
                     extra_include_count, extra_texture_count, preset_parameter_count, selected_count,
