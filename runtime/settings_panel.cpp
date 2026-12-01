@@ -2778,6 +2778,14 @@ static void request_reshade_library_scan() {
                         g_reshade_library_optional_missing.load(std::memory_order_acquire),
                         g_reshade_library_depth.load(std::memory_order_acquire));
         detailed_library_snapshot_logged = true;
+        /* The ordinary UI scan may have completed before Detailed Log was enabled.
+           Re-run it once so the dependency walker can emit the per-effect diagnostic
+           lines into the newly enabled log, without moving filesystem work to render. */
+        int ready_state = 2;
+        if (g_reshade_library_scan_state.compare_exchange_strong(
+                ready_state, 0, std::memory_order_acq_rel)) {
+            diag_log_detail("[shader][reshade][detail] starting one diagnostic library rescan to capture dependency paths\n");
+        }
     }
 
     int expected = 0;
