@@ -126,7 +126,12 @@ static int env_on(const char *name) {
 }
 static int dispatch_v2(void) {
     static int v = -1;
-    if (v < 0) v = env_on("MHGU_PERF_DISPATCH");
+    if (v < 0) {
+        const char *e = getenv("MHGU_PERF_DISPATCH");
+        // This performance branch tests v2 by default. Set MHGU_PERF_DISPATCH=0 to compare
+        // the legacy single-way cache without changing the build.
+        v = e && *e ? env_on("MHGU_PERF_DISPATCH") : 1;
+    }
     return v;
 }
 static int dispatch_stats(void) {
