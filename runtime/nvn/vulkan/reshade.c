@@ -2059,6 +2059,13 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
                      i, output_formats[i]);
             return false;
         }
+        if (info->blend_enable[i] &&
+            !(vk_format_features(output_formats[i]) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) {
+            snprintf(reason, reason_capacity,
+                     "color attachment slot %u format %d does not support blending on this GPU",
+                     i, output_formats[i]);
+            return false;
+        }
     }
     VkFormat depth_stencil_format = pass->stencil_enable
         ? g_reshade.stencil_targets[pass->stencil_target_index].format
@@ -2953,7 +2960,10 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
                                          identity, aspect);
         if (!view)
             return execute_pass_fail(failure_reason, failure_capacity, "could not create sampled image view");
-        const VkFormatFeatureFlags source_features = vk_format_features(source->format);
+        /* Query the actual sampled view format (UNORM versus sRGB), not merely
+           the image's base format: implementations may expose different feature
+           support for compatible mutable views. */
+        const VkFormatFeatureFlags source_features = vk_format_features(fmt);
         const bool linear_supported =
             (source_features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
         const bool use_nearest_fallback = sampler->linear_filter_requested && !linear_supported;
@@ -2963,7 +2973,7 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
         if (!sampler->filter_state_known || sampler->filter_fallback_active != use_nearest_fallback) {
             diag_log_detail("[shader][reshade][detail] sampler filter selection technique_order=%u pass_order=%u binding=%u source_format=%d requested_filter=%#x selected=%s linear_feature=%u anisotropy_effective=%u\n",
                             pass->technique_order, pass->pass_order, sampler->binding,
-                            source->format, sampler->filter,
+                            fmt, sampler->filter,
                             use_nearest_fallback ? "nearest-fallback" : "declared",
                             (unsigned)linear_supported,
                             (unsigned)(sampler->anisotropy_active && !use_nearest_fallback));
