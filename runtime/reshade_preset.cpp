@@ -443,7 +443,9 @@ bool load_preset(const std::filesystem::path &preset_path,
         std::set<std::string> used;
         for (const auto &name : out.technique_sorting) {
             const std::string key = lower(name);
-            if (enabled.count(key) && used.insert(key).second) ordered.push_back(name);
+            // TechniqueSorting is the complete selectable list in classic presets;
+            // enabled[] contains only the active list from the root Techniques key.
+            if (used.insert(key).second) ordered.push_back(name);
         }
         for (const auto &name : technique_names)
             if (used.insert(lower(name)).second) ordered.push_back(name);
