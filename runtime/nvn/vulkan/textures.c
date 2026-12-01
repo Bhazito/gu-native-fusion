@@ -1000,7 +1000,8 @@ static void run_job(const UpJob *j) {
     if (software_decode) pthread_once(&decoded_cache_once, decoded_cache_init);
     bool cacheable = software_decode && j->output_bytes && j->output_bytes <= DECODE_CACHE_MAX_ENTRY &&
                      j->output_bytes <= decoded_cache_budget;
-    if (software_decode && decoded_cache_budget && j->output_bytes > DECODE_CACHE_MAX_ENTRY)
+    if (software_decode && decoded_cache_budget && j->output_bytes &&
+        (j->output_bytes > DECODE_CACHE_MAX_ENTRY || j->output_bytes > decoded_cache_budget))
         atomic_fetch_add_explicit(&decoded_cache_skipped_large, 1, memory_order_relaxed);
     uint64_t source_hash = 0;
     if (j->rec || cacheable) {
@@ -1032,10 +1033,8 @@ static void run_job(const UpJob *j) {
     }
     if (lin != j->dst) free(lin);
     uint64_t elapsed = (detail || cacheable) ? plat_now_ns() - detail_t0 : 0;
-    if (cacheable) {
-        decoded_cache_put(j, cache_key, elapsed);
-        decoded_cache_report();
-    }
+    if (cacheable) decoded_cache_put(j, cache_key, elapsed);
+    if (software_decode && decoded_cache_budget) decoded_cache_report();
     if (detail) {
         if (j->conv == CV_BCN) {
             uint64_t source_bytes = (uint64_t)j->wb * j->hb * j->bpb;
