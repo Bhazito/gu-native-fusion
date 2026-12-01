@@ -990,15 +990,22 @@ HLE_FUNC("forge_fs_getRomFsMountPoint", f_romfs_mount_point) {
 }
 HLE_FUNC("forge_fs_fileExists", f_file_exists) {
     uint32_t path = ARG(0), sp = c->r[13];
-    if (!gsym("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci") || !gsym("_ZN2nn2fs9CloseFileENS0_10FileHandleE")) {
+    bool detail = diag_detailed_log_enabled();
+    int prof_plugin = detail ? forge_profile_index(c->r[14]) : -1;
+    uint64_t prof_start = detail ? plat_now_ns() : 0;
+    uint32_t open_fn = gsym("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci");
+    uint32_t close_fn = gsym("_ZN2nn2fs9CloseFileENS0_10FileHandleE");
+    if (!open_fn || !close_fn) {
+        forge_fs_profile_record(prof_plugin, FORGE_FS_EXISTS, prof_start, 0, false);
         RET(0);
         return;
     }
     c->r[13] = (sp - 16) & ~7u;
     uint32_t handle = c->r[13];
-    uint32_t r = gcall(c, gsym("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci"), handle, path, 1, 0);
-    if (!r) gcall(c, gsym("_ZN2nn2fs9CloseFileENS0_10FileHandleE"), LD32(handle), 0, 0, 0);
+    uint32_t r = gcall(c, open_fn, handle, path, 1, 0);
+    if (!r) gcall(c, close_fn, LD32(handle), 0, 0, 0);
     c->r[13] = sp;
+    forge_fs_profile_record(prof_plugin, FORGE_FS_EXISTS, prof_start, 0, r == 0);
     RET(r == 0);
 }
 
