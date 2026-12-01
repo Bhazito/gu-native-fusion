@@ -1544,13 +1544,13 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
         const char *verify = getenv("MHGU_WW_VERIFY");
         ww_verify = verify && !strcmp(verify, "1");
         if (ww_verify)
-            LOG("[ww] verification enabled: full hash of each static texture on its 2 s check cadence (test mode; can be expensive)\\n");
+            LOG("[ww] verification enabled: full hash of each static texture on its 2 s check cadence (test mode; can be expensive)\n");
     }
     if (ww_verify) {
         uint64_t now_ns = plat_now_ns();
         if (!ww_t0) ww_t0 = now_ns;
         if (now_ns - ww_t0 >= 2000000000ull) {
-            LOG("[ww] 2s: %llu no-write textures verified, %llu missed writes (cumulative), %llu write faults (%s)\\n",
+            LOG("[ww] 2s: %llu no-write textures verified, %llu missed writes (cumulative), %llu write faults (%s)\n",
                 (unsigned long long)ww_checked, (unsigned long long)ww_missed,
                 (unsigned long long)plat_write_watch_faults(), plat_write_watch_mode());
             ww_t0 = now_ns, ww_checked = 0;
@@ -1618,7 +1618,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
             // A safety-net hash also reports a write-watch miss, even when
             // the explicit verification mode is disabled.
             if (ww_missed++ < 20)
-                LOG("[ww] missed write: texture at %08llx (%llu bytes) changed without a reported page write (%s)\\n",
+                LOG("[ww] missed write: texture at %08llx (%llu bytes) changed without a reported page write (%s)\n",
                     (unsigned long long)t->addr, (unsigned long long)total,
                     ww_verify ? "verification hash" : "safety-net hash");
         }
