@@ -9,6 +9,7 @@
 
 #include "../../diag.h"
 #include "../../reshade_fx.h"
+#include "../../reshade_preset_runtime.h"
 #include "shaders.h"
 
 extern bool vk_window_hdr(void);
@@ -22,6 +23,7 @@ extern bool vk_framegen_enabled(void);
 #define RESHADE_MAX_SPIRV_BYTES (16u << 20)
 #define RESHADE_MAX_UNIFORM_BYTES (1u << 20)
 #define RESHADE_MAX_EFFECT_BYTES (8u << 20)
+#define RESHADE_MAX_PRESET_EFFECTS 256
 #define RESHADE_MAX_TARGET_BYTES (192ull << 20)
 
 typedef struct {
@@ -53,6 +55,10 @@ typedef struct {
     bool clear_output;
     bool generate_mipmaps;
     bool uses_uniforms;
+    size_t texture_base;
+    size_t texture_count;
+    size_t uniform_offset;
+    size_t uniform_size;
 } ReshadePass;
 
 typedef struct {
@@ -119,8 +125,10 @@ static bool read_marker(const char *root, const char *name, char *out, size_t ca
     return got != 0;
 }
 
-static bool safe_fx_relative(const char *source, char *out, size_t capacity) {
-    if (!source || !*source || !out || capacity < 2) return false;
+static bool safe_shader_relative(const char *source, char *out, size_t capacity,
+                                 const char *extension) {
+    if (!source || !*source || !out || capacity < 2 || !extension || !*extension)
+        return false;
     size_t length = strlen(source);
     if (length > 480 || source[0] == '/' || source[0] == '\\') return false;
     size_t part_start = 0;
@@ -138,15 +146,22 @@ static bool safe_fx_relative(const char *source, char *out, size_t capacity) {
     const char *back = strrchr(source, '\\');
     if (!leaf || (back && back > leaf)) leaf = back;
     leaf = leaf ? leaf + 1 : source;
-    size_t leaf_len = strlen(leaf);
-    if (leaf_len < 4) return false;
-    const char *ext = leaf + leaf_len - 3;
-    if (ext[0] != '.' || tolower((unsigned char)ext[1]) != 'f' ||
-        tolower((unsigned char)ext[2]) != 'x') return false;
+    size_t leaf_len = strlen(leaf), extension_len = strlen(extension);
+    if (leaf_len < extension_len ||
+        !same_text_ci(leaf + leaf_len - extension_len, extension))
+        return false;
     if (length + 1 > capacity) return false;
     for (size_t i = 0; i < length; ++i) out[i] = source[i] == '\\' ? '/' : source[i];
     out[length] = '\0';
     return true;
+}
+
+static bool safe_fx_relative(const char *source, char *out, size_t capacity) {
+    return safe_shader_relative(source, out, capacity, ".fx");
+}
+
+static bool safe_ini_relative(const char *source, char *out, size_t capacity) {
+    return safe_shader_relative(source, out, capacity, ".ini");
 }
 
 static bool backbuffer_semantic(const MhguReshadeFxTextureInfo *texture) {
@@ -161,12 +176,16 @@ static bool backbuffer_semantic(const MhguReshadeFxTextureInfo *texture) {
             same_text_ci(texture->unique_name, "BackBufferTex"));
 }
 
-static int find_texture_index(const char *name) {
-    /* Pass and sampler references use unique_name; prefer it over the display name. */
-    for (size_t i = 0; i < g_reshade.texture_count; ++i)
+static int find_texture_index(const char *name, size_t texture_base, size_t texture_count) {
+    if (!name || texture_base > g_reshade.texture_count ||
+        texture_count > g_reshade.texture_count - texture_base)
+        return -1;
+    /* ReShade pass/sampler references use unique_name; keep lookups effect-local
+       because separate .fx files commonly reuse names such as BackBuffer and Color. */
+    for (size_t i = texture_base; i < texture_base + texture_count; ++i)
         if (same_text_ci(g_reshade.textures[i].info.unique_name, name))
             return (int)i;
-    for (size_t i = 0; i < g_reshade.texture_count; ++i)
+    for (size_t i = texture_base; i < texture_base + texture_count; ++i)
         if (same_text_ci(g_reshade.textures[i].info.name, name))
             return (int)i;
     return -1;
@@ -487,17 +506,23 @@ static bool create_set_layout(const VkBindingInfo *bindings, int binding_count,
 }
 
 static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
+                                 size_t *texture_base, size_t *texture_count,
                                  char *reason, size_t reason_capacity) {
     size_t count = mhgu_reshade_fx_texture_count(effect);
-    if (count > RESHADE_MAX_TEXTURES) {
-        snprintf(reason, reason_capacity, "effect declares too many textures (%zu)", count);
+    size_t base = g_reshade.texture_count;
+    if (count > RESHADE_MAX_TEXTURES - base) {
+        snprintf(reason, reason_capacity, "preset effects exceed the %u-texture safety limit",
+                 RESHADE_MAX_TEXTURES);
         return false;
     }
-    g_reshade.texture_count = count;
-    uint64_t estimated = 0;
+    g_reshade.texture_count = base + count;
+    if (texture_base) *texture_base = base;
+    if (texture_count) *texture_count = count;
+
+    uint64_t estimated = g_reshade.estimated_target_bytes;
     uint32_t max_dimension = g_vk.props.limits.maxImageDimension2D;
     for (size_t i = 0; i < count; ++i) {
-        ReshadeTexture *texture = &g_reshade.textures[i];
+        ReshadeTexture *texture = &g_reshade.textures[base + i];
         if (!mhgu_reshade_fx_get_texture(effect, i, &texture->info)) {
             snprintf(reason, reason_capacity, "could not read texture metadata %zu", i);
             return false;
@@ -541,25 +566,37 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
         snprintf(reason, reason_capacity, "no supported color format for ReShade's internal backbuffer");
         return false;
     }
-    g_reshade.backbuffer_format = backbuffer_format;
-    for (int i = 0; i < 2; ++i) {
-        ReshadeBackbuffer *backbuffer = &g_reshade.backbuffers[i];
-        if (!create_target(&backbuffer->backend, &backbuffer->memory,
-                           input->width, input->height, 1, backbuffer_format,
-                           &estimated, reason, reason_capacity))
-            return false;
-        backbuffer->allocated = true;
+
+    if (!g_reshade.backbuffers[0].allocated && !g_reshade.backbuffers[1].allocated) {
+        g_reshade.backbuffer_format = backbuffer_format;
+        for (int i = 0; i < 2; ++i) {
+            ReshadeBackbuffer *backbuffer = &g_reshade.backbuffers[i];
+            if (!create_target(&backbuffer->backend, &backbuffer->memory,
+                               input->width, input->height, 1, backbuffer_format,
+                               &estimated, reason, reason_capacity))
+                return false;
+            backbuffer->allocated = true;
+        }
+    } else if (!g_reshade.backbuffers[0].allocated || !g_reshade.backbuffers[1].allocated ||
+               g_reshade.backbuffer_format != backbuffer_format ||
+               g_reshade.backbuffers[0].backend.width != input->width ||
+               g_reshade.backbuffers[0].backend.height != input->height) {
+        snprintf(reason, reason_capacity, "preset effects disagree on the internal backbuffer configuration");
+        return false;
     }
+
     g_reshade.estimated_target_bytes = estimated;
     return true;
 }
 
-static bool resolve_sampler_texture(const char *texture_name, int32_t *texture_index,
-                                    uint32_t *levels, bool *is_backbuffer,
+static bool resolve_sampler_texture(const char *texture_name,
+                                    size_t texture_base, size_t texture_count,
+                                    int32_t *texture_index, uint32_t *levels,
+                                    bool *is_backbuffer,
                                     char *reason, size_t reason_capacity) {
-    int index = find_texture_index(texture_name);
+    int index = find_texture_index(texture_name, texture_base, texture_count);
     if (index < 0) {
-        snprintf(reason, reason_capacity, "sampler references unknown texture '%s'", texture_name);
+        snprintf(reason, reason_capacity, "sampler references unknown effect-local texture '%s'", texture_name);
         return false;
     }
     ReshadeTexture *texture = &g_reshade.textures[index];
@@ -588,6 +625,7 @@ static bool resolve_sampler_texture(const char *texture_name, int32_t *texture_i
 
 static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
                                         size_t technique_index, size_t pass_index,
+                                        size_t texture_base, size_t texture_count,
                                         ReshadePass *pass,
                                         char *reason, size_t reason_capacity) {
     size_t sampler_count = mhgu_reshade_fx_pass_sampler_binding_count(effect, technique_index, pass_index);
@@ -620,8 +658,9 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
         ReshadeSampler *sampler = &pass->samplers[pass->sampler_count];
         uint32_t source_levels = 1;
         bool is_backbuffer = false;
-        if (!resolve_sampler_texture(sampler_info.texture_name, &sampler->texture_index,
-                                     &source_levels, &is_backbuffer, reason, reason_capacity))
+        if (!resolve_sampler_texture(sampler_info.texture_name, texture_base, texture_count,
+                                     &sampler->texture_index, &source_levels, &is_backbuffer,
+                                     reason, reason_capacity))
             return false;
         sampler->binding = sampler_binding.binding;
         sampler->srgb = sampler_info.srgb != 0;
@@ -647,10 +686,16 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
 static bool build_graphics_pass(const MhguReshadeFx *effect,
                                 size_t technique_index, size_t pass_index,
                                 const MhguReshadeFxPassInfo *info,
+                                size_t texture_base, size_t texture_count,
+                                size_t uniform_offset, size_t uniform_size,
                                 ReshadePass *pass,
                                 char *reason, size_t reason_capacity) {
     memset(pass, 0, sizeof *pass);
     pass->output_texture = -1;
+    pass->texture_base = texture_base;
+    pass->texture_count = texture_count;
+    pass->uniform_offset = uniform_offset;
+    pass->uniform_size = uniform_size;
     if (!info->vertex_entry[0] || !info->pixel_entry[0] || info->compute_entry[0]) {
         snprintf(reason, reason_capacity, "only vertex + pixel graphics passes are supported");
         return false;
@@ -679,7 +724,7 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     }
 
     if (info->render_targets[0][0]) {
-        int output = find_texture_index(info->render_targets[0]);
+        int output = find_texture_index(info->render_targets[0], texture_base, texture_count);
         if (output < 0 || !g_reshade.textures[output].allocated ||
             !g_reshade.textures[output].info.render_target) {
             snprintf(reason, reason_capacity, "pass output '%s' is not an allocated render target",
@@ -717,7 +762,8 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         }
     }
 
-    if (!build_pass_sampler_bindings(effect, technique_index, pass_index, pass,
+    if (!build_pass_sampler_bindings(effect, technique_index, pass_index,
+                                     texture_base, texture_count, pass,
                                      reason, reason_capacity))
         return false;
 
@@ -773,12 +819,12 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     }
 
     pass->uses_uniforms = has_binding(bindings, binding_count, 0, 0);
-    if (pass->uses_uniforms && !g_reshade.uniform_size) {
-        snprintf(reason, reason_capacity, "SPIR-V uses a uniform block but the effect has no host uniform storage");
+    if (pass->uses_uniforms && !uniform_size) {
+        snprintf(reason, reason_capacity, "SPIR-V uses a uniform block but this effect has no host uniform storage");
         return false;
     }
-    if (g_reshade.uniform_size > g_vk.props.limits.maxUniformBufferRange) {
-        snprintf(reason, reason_capacity, "uniform block exceeds Vulkan maxUniformBufferRange");
+    if (pass->uses_uniforms && uniform_size > g_vk.props.limits.maxUniformBufferRange) {
+        snprintf(reason, reason_capacity, "effect uniform block exceeds Vulkan maxUniformBufferRange");
         return false;
     }
     for (size_t i = 0; i < pass->sampler_count; ++i) {
@@ -878,11 +924,25 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
 }
 
 static bool compile_effect_runtime(const char *source_path, const char *root,
-                                   TexBackend *input, char *reason, size_t reason_capacity) {
-    const char *include_paths[1] = {root};
+                                   TexBackend *input,
+                                   const char *const *selected_techniques,
+                                   size_t selected_count,
+                                   char *reason, size_t reason_capacity) {
+    char effect_directory[1600] = {0};
+    const char *include_paths[2] = {root, NULL};
+    snprintf(effect_directory, sizeof effect_directory, "%s", source_path ? source_path : "");
+    char *separator = strrchr(effect_directory, '/');
+    char *back_separator = strrchr(effect_directory, '\\');
+    if (!separator || (back_separator && back_separator > separator)) separator = back_separator;
+    if (separator) {
+        if (separator == effect_directory) separator[1] = '\0';
+        else *separator = '\0';
+        include_paths[1] = effect_directory;
+    }
     char diagnostic[4096] = {0};
     MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(source_path, input->width, input->height,
-                                                         include_paths, 1, diagnostic, sizeof diagnostic);
+                                                         include_paths, include_paths[1] ? 2 : 1,
+                                                         diagnostic, sizeof diagnostic);
     if (!effect) {
         snprintf(reason, reason_capacity, "FX compiler: %.3800s",
                  diagnostic[0] ? diagnostic : "unknown compiler error");
@@ -890,63 +950,121 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     }
 
     bool ok = false;
-    size_t texture_count = mhgu_reshade_fx_texture_count(effect);
-    if (texture_count > RESHADE_MAX_TEXTURES) {
-        snprintf(reason, reason_capacity, "effect declares too many textures (%zu)", texture_count);
+    size_t texture_base = 0, texture_count = 0;
+    size_t uniform_offset = 0, local_uniform_size = 0;
+    size_t technique_indices[2048];
+    size_t technique_count = mhgu_reshade_fx_technique_count(effect);
+    if (!technique_count || technique_count > 2048) {
+        snprintf(reason, reason_capacity, "effect has no techniques or exceeds the 2048-technique safety limit");
+        goto done;
+    }
+    if (selected_count > MHGU_RESHADE_PRESET_MAX_TECHNIQUES || (selected_count && !selected_techniques)) {
+        snprintf(reason, reason_capacity, "preset technique selection exceeds the runtime limit");
         goto done;
     }
 
-    size_t uniform_size = 0;
-    if (mhgu_reshade_fx_copy_uniform_storage(effect, NULL, 0, &uniform_size) != 0 ||
-        uniform_size > RESHADE_MAX_UNIFORM_BYTES) {
-        snprintf(reason, reason_capacity, "effect uniform block is invalid or too large");
-        goto done;
-    }
-    if (uniform_size) {
-        g_reshade.uniform_data = malloc(uniform_size);
-        if (!g_reshade.uniform_data ||
-            mhgu_reshade_fx_copy_uniform_storage(effect, g_reshade.uniform_data,
-                                                 uniform_size, &uniform_size) != 0) {
-            snprintf(reason, reason_capacity, "could not copy initial ReShade uniform values");
-            goto done;
-        }
-        g_reshade.uniform_size = uniform_size;
-    }
-
-    if (!load_effect_textures(effect, input, reason, reason_capacity))
-        goto done;
-
-    size_t techniques = mhgu_reshade_fx_technique_count(effect);
-    if (!techniques) {
-        snprintf(reason, reason_capacity, "effect contains no techniques");
-        goto done;
-    }
+    size_t execute_count = selected_count ? selected_count : technique_count;
     size_t total_passes = 0;
-    for (size_t t = 0; t < techniques; ++t) {
+    for (size_t selected = 0; selected < execute_count; ++selected) {
+        size_t index = selected;
+        if (selected_count) {
+            bool found = false;
+            for (size_t t = 0; t < technique_count; ++t) {
+                MhguReshadeFxTechniqueInfo candidate = {0};
+                if (!mhgu_reshade_fx_get_technique(effect, t, &candidate)) {
+                    snprintf(reason, reason_capacity, "could not read technique %zu", t);
+                    goto done;
+                }
+                if (same_text_ci(candidate.name, selected_techniques[selected])) {
+                    index = t;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                snprintf(reason, reason_capacity, "preset technique '%s' is not present in %s",
+                         selected_techniques[selected], source_path);
+                goto done;
+            }
+        }
+        for (size_t previous = 0; previous < selected; ++previous) {
+            if (technique_indices[previous] == index) {
+                snprintf(reason, reason_capacity, "preset contains duplicate technique '%s'",
+                         selected_count ? selected_techniques[selected] : "<unknown>");
+                goto done;
+            }
+        }
+        technique_indices[selected] = index;
         MhguReshadeFxTechniqueInfo technique = {0};
-        if (!mhgu_reshade_fx_get_technique(effect, t, &technique)) {
-            snprintf(reason, reason_capacity, "could not read technique %zu", t);
+        if (!mhgu_reshade_fx_get_technique(effect, index, &technique)) {
+            snprintf(reason, reason_capacity, "could not read selected technique %zu", index);
             goto done;
         }
         if (technique.pass_count > RESHADE_MAX_PASSES - total_passes) {
-            snprintf(reason, reason_capacity, "effect exceeds the %u-pass safety limit",
+            snprintf(reason, reason_capacity, "effect group exceeds the %u-pass runtime limit",
                      RESHADE_MAX_PASSES);
             goto done;
         }
         total_passes += technique.pass_count;
     }
     if (!total_passes) {
-        snprintf(reason, reason_capacity, "effect has no executable passes");
+        snprintf(reason, reason_capacity, "selected techniques contain no executable passes");
         goto done;
     }
 
-    for (size_t t = 0; t < techniques; ++t) {
+    if (mhgu_reshade_fx_copy_uniform_storage(effect, NULL, 0, &local_uniform_size) != 0 ||
+        local_uniform_size > RESHADE_MAX_UNIFORM_BYTES ||
+        local_uniform_size > g_vk.props.limits.maxUniformBufferRange) {
+        snprintf(reason, reason_capacity, "effect uniform block is invalid or exceeds Vulkan limits");
+        goto done;
+    }
+    if (local_uniform_size) {
+        uint64_t alignment = g_vk.props.limits.minUniformBufferOffsetAlignment;
+        if (alignment < 16) alignment = 16;
+        if ((alignment & (alignment - 1)) != 0) {
+            snprintf(reason, reason_capacity, "Vulkan reports a non-power-of-two uniform alignment");
+            goto done;
+        }
+        size_t aligned = (size_t)(((uint64_t)g_reshade.uniform_size + alignment - 1) & ~(alignment - 1));
+        if (aligned > RESHADE_MAX_UNIFORM_BYTES ||
+            local_uniform_size > RESHADE_MAX_UNIFORM_BYTES - aligned) {
+            snprintf(reason, reason_capacity, "combined preset uniform storage exceeds the 1 MB safety limit");
+            goto done;
+        }
+        uint8_t *storage = (uint8_t *)realloc(g_reshade.uniform_data, aligned + local_uniform_size);
+        if (!storage) {
+            snprintf(reason, reason_capacity, "could not allocate combined preset uniform storage");
+            goto done;
+        }
+        if (aligned > g_reshade.uniform_size)
+            memset(storage + g_reshade.uniform_size, 0, aligned - g_reshade.uniform_size);
+        if (mhgu_reshade_fx_copy_uniform_storage(effect, storage + aligned,
+                                                 local_uniform_size, &local_uniform_size) != 0) {
+            g_reshade.uniform_data = storage;
+            snprintf(reason, reason_capacity, "could not copy initial effect uniform values");
+            goto done;
+        }
+        g_reshade.uniform_data = storage;
+        uniform_offset = aligned;
+        g_reshade.uniform_size = aligned + local_uniform_size;
+    }
+
+    if (!load_effect_textures(effect, input, &texture_base, &texture_count,
+                              reason, reason_capacity))
+        goto done;
+
+    for (size_t selected = 0; selected < execute_count; ++selected) {
+        const size_t t = technique_indices[selected];
         MhguReshadeFxTechniqueInfo technique = {0};
         if (!mhgu_reshade_fx_get_technique(effect, t, &technique)) {
-            snprintf(reason, reason_capacity, "could not read technique %zu", t);
+            snprintf(reason, reason_capacity, "could not read selected technique %zu", t);
             goto done;
         }
         for (size_t p = 0; p < technique.pass_count; ++p) {
+            if (g_reshade.pass_count >= RESHADE_MAX_PASSES) {
+                snprintf(reason, reason_capacity, "preset exceeds the %u-pass runtime limit", RESHADE_MAX_PASSES);
+                goto done;
+            }
             MhguReshadeFxPassInfo pass_info = {0};
             if (!mhgu_reshade_fx_get_pass(effect, t, p, &pass_info)) {
                 snprintf(reason, reason_capacity, "could not read pass %zu of technique '%s'", p, technique.name);
@@ -954,6 +1072,8 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
             }
             ReshadePass *runtime_pass = &g_reshade.passes[g_reshade.pass_count++];
             if (!build_graphics_pass(effect, t, p, &pass_info,
+                                     texture_base, texture_count,
+                                     uniform_offset, local_uniform_size,
                                      runtime_pass, reason, reason_capacity))
                 goto done;
         }
@@ -990,69 +1110,180 @@ void vk_reshade_poll(TexBackend *input) {
     if (!kind[0]) strcpy(kind, effect_name[0] ? "effect" : preset_name[0] ? "preset" : "");
 
     char relative[512] = {0}, source_path[1600] = {0};
-    bool valid_name = same_text_ci(active_system, "reshade") &&
-                      same_text_ci(kind, "effect") &&
-                      safe_fx_relative(effect_name, relative, sizeof relative);
-    struct stat st = {0};
-    bool source_ok = false;
-    if (valid_name) {
+    char preset_relative[512] = {0}, preset_path[1600] = {0};
+    struct stat effect_stat = {0}, preset_stat = {0};
+    bool valid_effect = same_text_ci(active_system, "reshade") &&
+                        same_text_ci(kind, "effect") &&
+                        safe_fx_relative(effect_name, relative, sizeof relative);
+    bool valid_preset = same_text_ci(active_system, "reshade") &&
+                        same_text_ci(kind, "preset") &&
+                        safe_ini_relative(preset_name, preset_relative, sizeof preset_relative);
+    bool source_ok = false, preset_ok = false;
+    if (valid_effect) {
         int n = snprintf(source_path, sizeof source_path, "%s/%s", root, relative);
         source_ok = n > 0 && (size_t)n < sizeof source_path &&
-                    stat(source_path, &st) == 0 && st.st_size > 0 &&
-                    (uint64_t)st.st_size <= RESHADE_MAX_EFFECT_BYTES;
+                    stat(source_path, &effect_stat) == 0 && effect_stat.st_size > 0 &&
+                    (uint64_t)effect_stat.st_size <= RESHADE_MAX_EFFECT_BYTES;
+    }
+    if (valid_preset) {
+        int n = snprintf(preset_path, sizeof preset_path, "%s/presets/%s", root, preset_relative);
+        preset_ok = n > 0 && (size_t)n < sizeof preset_path &&
+                    stat(preset_path, &preset_stat) == 0 && preset_stat.st_size > 0 &&
+                    (uint64_t)preset_stat.st_size <= (4u << 20);
     }
 
+    bool hdr_output = vk_window_hdr();
+    bool framegen_output = vk_framegen_enabled();
     uint64_t key = 14695981039346656037ull;
     key = reshade_hash_string(key, active_system);
     key = reshade_hash_string(key, kind);
     key = reshade_hash_string(key, effect_name);
     key = reshade_hash_string(key, preset_name);
     key = reshade_hash_string(key, relative);
+    key = reshade_hash_string(key, preset_relative);
     key = reshade_hash_bytes(key, &input->width, sizeof input->width);
     key = reshade_hash_bytes(key, &input->height, sizeof input->height);
     key = reshade_hash_bytes(key, &input->format, sizeof input->format);
-    bool hdr_output = vk_window_hdr();
-    bool framegen_output = vk_framegen_enabled();
     key = reshade_hash_bytes(key, &hdr_output, sizeof hdr_output);
     key = reshade_hash_bytes(key, &framegen_output, sizeof framegen_output);
     key = reshade_hash_bytes(key, &source_ok, sizeof source_ok);
+    key = reshade_hash_bytes(key, &preset_ok, sizeof preset_ok);
     if (source_ok) {
-        key = reshade_hash_bytes(key, &st.st_size, sizeof st.st_size);
-        key = reshade_hash_bytes(key, &st.st_mtime, sizeof st.st_mtime);
-        key = reshade_hash_bytes(key, &st.st_ctime, sizeof st.st_ctime);
-        key = reshade_hash_bytes(key, &st.st_ino, sizeof st.st_ino);
+        key = reshade_hash_bytes(key, &effect_stat.st_size, sizeof effect_stat.st_size);
+        key = reshade_hash_bytes(key, &effect_stat.st_mtime, sizeof effect_stat.st_mtime);
+        key = reshade_hash_bytes(key, &effect_stat.st_ctime, sizeof effect_stat.st_ctime);
+        key = reshade_hash_bytes(key, &effect_stat.st_ino, sizeof effect_stat.st_ino);
     }
-    if (g_reshade.key_valid && g_reshade.key == key) return;
+    if (preset_ok) {
+        key = reshade_hash_bytes(key, &preset_stat.st_size, sizeof preset_stat.st_size);
+        key = reshade_hash_bytes(key, &preset_stat.st_mtime, sizeof preset_stat.st_mtime);
+        key = reshade_hash_bytes(key, &preset_stat.st_ctime, sizeof preset_stat.st_ctime);
+        key = reshade_hash_bytes(key, &preset_stat.st_ino, sizeof preset_stat.st_ino);
+    }
 
-    bool had_runtime = g_reshade.ready || g_reshade.pass_count ||
+    MhguReshadePresetTechnique *preset_items = NULL;
+    size_t preset_count = 0;
+    char preset_error[2048] = {0};
+    int preset_result = 0;
+    if (valid_preset && preset_ok) {
+        preset_items = (MhguReshadePresetTechnique *)calloc(
+            MHGU_RESHADE_PRESET_MAX_TECHNIQUES, sizeof(*preset_items));
+        if (!preset_items) {
+            snprintf(preset_error, sizeof preset_error, "could not allocate preset technique table");
+            preset_result = -1;
+        } else {
+            preset_result = mhgu_reshade_preset_resolve_runtime(
+                preset_path, root, preset_items, MHGU_RESHADE_PRESET_MAX_TECHNIQUES,
+                &preset_count, preset_error, sizeof preset_error);
+            if (preset_result > 0) {
+                for (size_t i = 0; i < preset_count; ++i) {
+                    struct stat st = {0};
+                    if (!preset_items[i].effect_path[0] ||
+                        stat(preset_items[i].effect_path, &st) != 0 || st.st_size <= 0 ||
+                        (uint64_t)st.st_size > RESHADE_MAX_EFFECT_BYTES) {
+                        key = reshade_hash_string(key, preset_items[i].effect_path);
+                        key = reshade_hash_bytes(key, &i, sizeof i);
+                        key = reshade_hash_string(key, "missing-or-oversized");
+                        continue;
+                    }
+                    key = reshade_hash_string(key, preset_items[i].effect_path);
+                    key = reshade_hash_string(key, preset_items[i].technique_name);
+                    key = reshade_hash_bytes(key, &st.st_size, sizeof st.st_size);
+                    key = reshade_hash_bytes(key, &st.st_mtime, sizeof st.st_mtime);
+                    key = reshade_hash_bytes(key, &st.st_ctime, sizeof st.st_ctime);
+                    key = reshade_hash_bytes(key, &st.st_ino, sizeof st.st_ino);
+                }
+            } else {
+                key = reshade_hash_string(key, preset_error);
+            }
+        }
+    }
+
+    if (g_reshade.key_valid && g_reshade.key == key) {
+        free(preset_items);
+        return;
+    }
+
+    bool had_runtime = g_reshade.ready || g_reshade.pass_count || g_reshade.uniform_size ||
                        g_reshade.backbuffers[0].allocated || g_reshade.backbuffers[1].allocated ||
                        g_reshade.texture_count;
     reshade_release(had_runtime);
     g_reshade.key = key;
     g_reshade.key_valid = true;
 
-    if (!same_text_ci(active_system, "reshade")) return;
+    if (!same_text_ci(active_system, "reshade")) {
+        free(preset_items);
+        return;
+    }
     if (hdr_output) {
         LOG("[shader][reshade] HDR10 presentation is not supported by this FX executor; keeping stock HDR output\n");
+        free(preset_items);
         return;
     }
     if (framegen_output) {
         LOG("[shader][reshade] frame generation is enabled; keeping stock presentation\n");
+        free(preset_items);
         return;
     }
+
+    char reason[4096] = {0};
     if (same_text_ci(kind, "preset")) {
-        LOG("[shader][reshade] preset '%s' is parsed by the UI, but preset technique selection is not yet wired to Vulkan; keeping stock image\n",
-            preset_name);
+        if (!valid_preset || !preset_ok || preset_result <= 0 || !preset_count) {
+            LOG("[shader][reshade] preset '%s' could not be resolved: %s; keeping stock image\n",
+                preset_name, preset_error[0] ? preset_error : "missing or invalid .ini file");
+            free(preset_items);
+            return;
+        }
+
+        size_t first = 0;
+        while (first < preset_count) {
+            size_t end = first + 1;
+            while (end < preset_count &&
+                   same_text_ci(preset_items[first].effect_path, preset_items[end].effect_path))
+                ++end;
+
+            const char *selected_names[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
+            for (size_t i = first; i < end; ++i)
+                selected_names[i - first] = preset_items[i].technique_name;
+
+            struct stat st = {0};
+            if (stat(preset_items[first].effect_path, &st) != 0 || st.st_size <= 0 ||
+                (uint64_t)st.st_size > RESHADE_MAX_EFFECT_BYTES) {
+                snprintf(reason, sizeof reason, "effect file is missing or exceeds the %u MB limit",
+                         (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
+                break;
+            }
+            if (!compile_effect_runtime(preset_items[first].effect_path, root, input,
+                                        selected_names, end - first, reason, sizeof reason))
+                break;
+            first = end;
+        }
+        if (first != preset_count) {
+            LOG("[shader][reshade] preset '%s' failed: %s; using stock presentation\n",
+                preset_name, reason[0] ? reason : "unsupported enabled technique");
+            reshade_release(false);
+            g_reshade.key = key;
+            g_reshade.key_valid = true;
+            free(preset_items);
+            return;
+        }
+
+        g_reshade.ready = true;
+        LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets)\n",
+            preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
+            (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
+        free(preset_items);
         return;
     }
-    if (!valid_name || !source_ok) {
+
+    free(preset_items);
+    if (!valid_effect || !source_ok) {
         LOG("[shader][reshade] selected .fx file is missing, invalid, or exceeds %u MB; keeping stock image\n",
             (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
         return;
     }
 
-    char reason[4096] = {0};
-    if (!compile_effect_runtime(source_path, root, input, reason, sizeof reason)) {
+    if (!compile_effect_runtime(source_path, root, input, NULL, 0, reason, sizeof reason)) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
             relative, reason[0] ? reason : "unsupported effect");
         reshade_release(false);
@@ -1130,13 +1361,17 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     VkWriteDescriptorSet writes[RESHADE_MAX_SAMPLERS + 1];
     VkDescriptorImageInfo image_infos[RESHADE_MAX_SAMPLERS];
     uint32_t write_count = 0;
+    VkDescriptorBufferInfo pass_uniform_info = {0};
     if (pass->uses_uniforms) {
-        if (!uniform_info || !uniform_info->buffer || !g_reshade.uniform_size) return false;
+        if (!uniform_info || !uniform_info->buffer || !pass->uniform_size) return false;
+        pass_uniform_info = *uniform_info;
+        pass_uniform_info.offset += pass->uniform_offset;
+        pass_uniform_info.range = pass->uniform_size;
         writes[write_count++] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = sets[0], .dstBinding = 0,
             .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            .pBufferInfo = uniform_info
+            .pBufferInfo = &pass_uniform_info
         };
     }
 
