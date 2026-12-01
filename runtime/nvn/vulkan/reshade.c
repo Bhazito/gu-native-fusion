@@ -32,6 +32,7 @@ extern uint32_t vk_present_depth_layer(void);
 
 #define RESHADE_MAX_BINDINGS 96
 #define RESHADE_MAX_SAMPLERS 96
+#define RESHADE_MAX_STORAGE_BINDINGS 96
 #define RESHADE_MAX_TEXTURES 128
 #define RESHADE_MAX_PASSES 128
 #define RESHADE_MAX_TARGETS 48
@@ -58,6 +59,12 @@ typedef struct {
 
 typedef struct {
     uint32_t binding;
+    int32_t texture_index; /* -1 = current COLOR, -2 = current DEPTH */
+    uint32_t level;
+} ReshadeStorageBinding;
+
+typedef struct {
+    uint32_t binding;
     int32_t texture_index; /* -1 = the current COLOR/BackBuffer */
     VkSampler sampler;
     VkSampler nearest_sampler;
@@ -74,12 +81,17 @@ typedef struct {
 typedef struct {
     VkShaderModule vertex;
     VkShaderModule fragment;
+    VkShaderModule compute;
     VkDescriptorSetLayout set_layouts[3];
     VkPipelineLayout layout;
     VkPipeline pipeline;
     VkRenderPass render_pass;
     ReshadeSampler samplers[RESHADE_MAX_SAMPLERS];
     size_t sampler_count;
+    ReshadeStorageBinding storage_bindings[RESHADE_MAX_STORAGE_BINDINGS];
+    size_t storage_binding_count;
+    bool is_compute;
+    uint32_t dispatch_x, dispatch_y, dispatch_z;
     uint32_t vertex_count;
     VkPrimitiveTopology topology;
     int32_t output_textures[MHGU_RESHADEFX_RENDER_TARGETS]; /* -1 = default backbuffer */
@@ -639,6 +651,7 @@ static void reshade_release(bool wait_for_gpu) {
                 vkDestroyDescriptorSetLayout(g_vk.dev, pass->set_layouts[s], NULL);
         if (pass->vertex) vkDestroyShaderModule(g_vk.dev, pass->vertex, NULL);
         if (pass->fragment) vkDestroyShaderModule(g_vk.dev, pass->fragment, NULL);
+        if (pass->compute) vkDestroyShaderModule(g_vk.dev, pass->compute, NULL);
         for (size_t j = 0; j < pass->sampler_count; ++j) {
             if (pass->samplers[j].sampler)
                 vkDestroySampler(g_vk.dev, pass->samplers[j].sampler, NULL);
@@ -1366,7 +1379,8 @@ static bool add_reflected_bindings(VkBindingInfo *all, int *all_count,
             return false;
         if (item.set == 1 && item.type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
             return false;
-        if (item.set == 2) continue; /* storage is rejected by pass metadata before pipeline creation */
+        if (item.set == 2 && item.type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+            return false;
         bool found = false;
         for (int j = 0; j < *all_count; ++j) {
             if (all[j].set != item.set || all[j].binding != item.binding) continue;
@@ -1408,7 +1422,8 @@ static bool compile_entry_point(const MhguReshadeFx *effect, const char *name,
 }
 
 static bool create_set_layout(const VkBindingInfo *bindings, int binding_count,
-                              uint32_t set, VkDescriptorSetLayout *layout) {
+                              uint32_t set, VkShaderStageFlags stages,
+                              VkDescriptorSetLayout *layout) {
     VkDescriptorSetLayoutBinding layout_bindings[RESHADE_MAX_BINDINGS];
     uint32_t count = 0;
     for (int i = 0; i < binding_count; ++i) {
@@ -1418,7 +1433,7 @@ static bool create_set_layout(const VkBindingInfo *bindings, int binding_count,
             .binding = bindings[i].binding,
             .descriptorType = bindings[i].type,
             .descriptorCount = 1,
-            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+            .stageFlags = stages
         };
     }
     VkDescriptorSetLayoutCreateInfo info = {
@@ -2109,7 +2124,9 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     }
 
     for (int set = 0; set < 3; ++set) {
-        if (!create_set_layout(bindings, binding_count, (uint32_t)set, &pass->set_layouts[set])) {
+        if (!create_set_layout(bindings, binding_count, (uint32_t)set,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               &pass->set_layouts[set])) {
             snprintf(reason, reason_capacity, "vkCreateDescriptorSetLayout failed for set %d", set);
             return false;
         }
