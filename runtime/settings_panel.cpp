@@ -4249,7 +4249,7 @@ void rows_system_game_10(std::vector<Row> &r) {
     r.back().help = tr("Opens the folder with log.txt, the game's log, to send it to whoever is helping you with a problem.");
 #endif
     add_bool(r, "log.detailed", "Detailed log", &s.draft.detailed_log, ini("DetailedLog"));
-    r.back().help = tr("Adds event and interval diagnostics for Forge/ImGui plugin execution and filesystem calls, optimized dispatch/JIT, NVN texture slots and Android write-watch, Vulkan/FSR/frame generation, audio device and queue timing, touch/controller input, high-FPS attack-window alignment, native Local Play multiplayer, imports, and save/filesystem operations. It records failures, state changes, and sampled counters without logging every frame, raw network payloads, credentials, or private network addresses.");
+    r.back().help = tr("Adds event and interval diagnostics for Forge/ImGui plugin execution and filesystem calls, optimized dispatch/JIT, NVN texture slots and Android write-watch, Vulkan/FSR/frame generation, audio device and queue timing, touch/controller input, high-FPS attack-window alignment, native Local Play multiplayer, imports, and save/filesystem operations. The new telemetry samples counters and records state changes rather than tracing every frame or packet; its summaries omit raw network payloads, credentials, and private IP values.");
 }
 MENU_ENTRY("system/game", 10, rows_system_game_10);
 
