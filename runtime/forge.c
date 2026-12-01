@@ -1122,13 +1122,13 @@ HLE_FUNC("forge_fs_openFile", f_open_file) {  // (const char *path, ForgeOpenMod
     RET(r == 0);
 }
 HLE_FUNC("forge_fs_getFileSize", f_file_size) {  // (u32 handle, s64 *outSize): nn::fs::GetFileSize(outSize, handle)
-    uint32_t fn = gsym(SYM_FS_SIZE);
+    uint32_t fn = gsym(SYM_FS_SIZE), out = ARG(1), handle = ARG(0);
     if (!fn) { RET(0); return; }
     bool detail = diag_detailed_log_enabled();
     int prof_plugin = detail ? forge_profile_index(c->r[14]) : -1;
     uint64_t prof_start = detail ? plat_now_ns() : 0;
-    uint32_t result = gcall(c, fn, ARG(1), ARG(0), 0, 0);
-    uint64_t size = result == 0 && kernel_mapped(ARG(1), 8) ? LD64(ARG(1)) : 0;
+    uint32_t result = gcall(c, fn, out, handle, 0, 0);
+    uint64_t size = result == 0 && kernel_mapped(out, 8) ? LD64(out) : 0;
     forge_fs_profile_record(prof_plugin, FORGE_FS_SIZE, prof_start, size, result == 0);
     RET(result == 0);
 }
