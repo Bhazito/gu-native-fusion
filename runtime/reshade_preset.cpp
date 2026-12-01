@@ -178,7 +178,7 @@ void add_unique_path(std::vector<std::filesystem::path> &paths, const std::files
     if (ec) candidate = path;
     candidate = candidate.lexically_normal();
     for (const auto &existing : paths)
-        if (lower(existing.generic_string()) == lower(candidate.generic_string())) return;
+        if (existing.generic_string() == candidate.generic_string()) return;
     paths.push_back(std::move(candidate));
 }
 
