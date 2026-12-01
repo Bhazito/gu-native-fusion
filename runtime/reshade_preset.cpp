@@ -462,45 +462,71 @@ bool load_preset(const std::filesystem::path &preset_path,
         record.compile_error = compile_effect(path, effect_roots, record.techniques);
         record.compiled = record.compile_error.empty();
         const size_t index = effects.size();
-        for (const auto &name : record.techniques)
+        const std::string effect_filename = path.filename().string();
+        for (const auto &name : record.techniques) {
             technique_sources.emplace(lower(name), index);
+            technique_sources.emplace(lower(name + "@" + effect_filename), index);
+        }
         effects.push_back(std::move(record));
     }
 
     for (const auto &name : technique_names) {
         PresetTechnique technique;
         technique.name = name;
+        const size_t separator = name.rfind('@');
+        technique.runtime_name = separator == std::string::npos
+            ? trim(name) : trim(name.substr(0, separator));
+        const std::string requested_effect = separator == std::string::npos
+            ? std::string() : trim(name.substr(separator + 1));
+
         const auto enabled_it = enabled.find(lower(name));
         technique.enabled = enabled_it != enabled.end() && enabled_it->second;
-        const auto source_it = technique_sources.find(lower(name));
+
+        auto source_it = technique_sources.find(lower(name));
+        if (source_it == technique_sources.end() && requested_effect.empty())
+            source_it = technique_sources.find(lower(technique.runtime_name));
+
         if (source_it == technique_sources.end()) {
-            // Best-effort filename matching gives a useful MISSING row even if the file cannot be compiled.
-            const std::string wanted = lower(name);
+            const std::string wanted = lower(technique.runtime_name);
             for (const auto &effect : effects) {
-                if (lower(effect.path.stem().string()) == wanted) {
+                if (lower(effect.path.stem().string()) == wanted &&
+                    (requested_effect.empty() ||
+                     lower(effect.path.filename().string()) == lower(requested_effect))) {
                     technique.effect_file = effect.path.filename().string();
                     technique.source_path = effect.path;
                     technique.status = effect.missing_dependency.empty() ? "UNSUPPORTED" : "MISSING";
-                    technique.diagnostic = effect.missing_dependency.empty() ? effect.compile_error : effect.missing_dependency;
+                    technique.diagnostic = effect.missing_dependency.empty()
+                        ? effect.compile_error : effect.missing_dependency;
                     break;
                 }
             }
             if (technique.status.empty()) {
                 technique.status = "MISSING";
-                technique.diagnostic = "no .fx file exposing this technique was found in EffectSearchPaths";
+                technique.diagnostic = requested_effect.empty()
+                    ? "no .fx file exposing this technique was found in EffectSearchPaths"
+                    : "the referenced effect file '" + requested_effect +
+                      "' does not expose technique '" + technique.runtime_name + "'";
             }
         } else {
             const auto &effect = effects[source_it->second];
-            technique.effect_file = effect.path.filename().string();
-            technique.source_path = effect.path;
-            if (!effect.missing_dependency.empty()) {
+            if (!requested_effect.empty() &&
+                lower(effect.path.filename().string()) != lower(requested_effect)) {
                 technique.status = "MISSING";
-                technique.diagnostic = effect.missing_dependency;
-            } else if (!effect.compiled) {
-                technique.status = "UNSUPPORTED";
-                technique.diagnostic = effect.compile_error;
+                technique.diagnostic = "technique identifier points to '" + requested_effect +
+                                       "' but the resolved source is '" +
+                                       effect.path.filename().string() + "'";
             } else {
-                technique.status = "AVAILABLE";
+                technique.effect_file = effect.path.filename().string();
+                technique.source_path = effect.path;
+                if (!effect.missing_dependency.empty()) {
+                    technique.status = "MISSING";
+                    technique.diagnostic = effect.missing_dependency;
+                } else if (!effect.compiled) {
+                    technique.status = "UNSUPPORTED";
+                    technique.diagnostic = effect.compile_error;
+                } else {
+                    technique.status = "AVAILABLE";
+                }
             }
         }
         if (technique.status == "MISSING") ++out.missing_technique_count;
@@ -739,16 +765,18 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
                 }
                 MhguReshadePresetTechnique entry = {};
                 const std::string path = technique.source_path.lexically_normal().string();
+                const std::string runtime_name = technique.runtime_name.empty()
+                    ? technique.name : technique.runtime_name;
                 if (path.empty() || path.size() >= sizeof(entry.effect_path) ||
-                    technique.name.empty() || technique.name.size() >= sizeof(entry.technique_name)) {
+                    runtime_name.empty() || runtime_name.size() >= sizeof(entry.technique_name)) {
                     error = "technique '" + technique.name +
-                            "' has a path or name exceeding the runtime limit";
+                            "' has a path or runtime name exceeding the runtime limit";
                     result = -1;
                     break;
                 }
                 std::snprintf(entry.effect_path, sizeof(entry.effect_path), "%s", path.c_str());
                 std::snprintf(entry.technique_name, sizeof(entry.technique_name), "%s",
-                              technique.name.c_str());
+                              runtime_name.c_str());
                 resolved.push_back(entry);
                 if (resolved.size() > item_capacity) {
                     error = "preset has more enabled techniques than the runtime capacity";
