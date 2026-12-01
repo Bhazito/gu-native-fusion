@@ -89,9 +89,15 @@ static _Atomic unsigned char g_chunk[MAX_CHUNKS];
 // Android kernels may deny userfaultfd to apps; in that case this backend is simply skipped.
 #ifdef HAVE_UFFD_WP
 static _Atomic int g_ww = -7;  // 1 active, negative: why UFFD is unavailable/disabled
+static _Atomic int g_ww_errno;   // errno (or pthread error) captured at the point of failure
 static int g_uffd = -1;
 static bool g_ww_populate;
 static uint64_t g_pg;
+
+static void ww_fail(int reason, int err) {
+    atomic_store_explicit(&g_ww_errno, err, memory_order_relaxed);
+    atomic_store_explicit(&g_ww, reason, memory_order_release);
+}
 static _Atomic uint64_t *g_dirty;  // one bit per host page: written since last reported/protected
 static pthread_mutex_t g_ww_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_ww_faults;
@@ -152,7 +158,7 @@ static void *ww_thread(void *unused) {
             if (addr >= g_lo && addr < g_hi) ww_dirty_set(addr);
             struct uffdio_writeprotect wp = {.range = {.start = addr, .len = g_pg}, .mode = 0};
             if (ioctl(g_uffd, UFFDIO_WRITEPROTECT, &wp)) {
-                atomic_store(&g_ww, -8);
+                ww_fail(-8, errno);
                 uint64_t chunk = g_lo + ((addr - g_lo) / COMMIT_CHUNK) * COMMIT_CHUNK;
                 struct uffdio_range unregister = {.start = chunk, .len = COMMIT_CHUNK};
                 struct uffdio_range wake = {.start = addr, .len = g_pg};
@@ -175,20 +181,20 @@ static void *ww_thread(void *unused) {
 
 static void ww_init(void) {
     const char *env = getenv("MHGU_WRITE_WATCH");
-    if (getenv("MHGU_NO_WRITE_WATCH") || (env && !strcmp(env, "0"))) { atomic_store(&g_ww, -2); return; }
-    if (env && !strcmp(env, "mprotect")) { atomic_store(&g_ww, -9); return; }
+    if (getenv("MHGU_NO_WRITE_WATCH") || (env && !strcmp(env, "0"))) { ww_fail(-2, 0); return; }
+    if (env && !strcmp(env, "mprotect")) { ww_fail(-9, 0); return; }
     long page = sysconf(_SC_PAGESIZE);
     if (page <= 0 || ((uint64_t)page & ((uint64_t)page - 1)) ||
         (uint64_t)page > COMMIT_CHUNK || COMMIT_CHUNK % (uint64_t)page) {
-        atomic_store(&g_ww, -5); return;
+        ww_fail(-5, 0); return;
     }
     g_pg = (uint64_t)page;
     int fd = ww_open();
-    if (fd < 0) { atomic_store(&g_ww, -3); return; }
+    if (fd < 0) { int err = errno; ww_fail(-3, err); return; }
     struct uffdio_api probe = {.api = UFFD_API};
     int bad = ioctl(fd, UFFDIO_API, &probe);
     close(fd);
-    if (bad || !(probe.features & UFFD_FEATURE_PAGEFAULT_FLAG_WP)) { atomic_store(&g_ww, -4); return; }
+    if (bad || !(probe.features & UFFD_FEATURE_PAGEFAULT_FLAG_WP)) { int err = bad ? errno : 0; ww_fail(-4, err); return; }
     uint64_t features = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
 #ifdef UFFD_FEATURE_WP_UNPOPULATED
     if (probe.features & UFFD_FEATURE_WP_UNPOPULATED) features |= UFFD_FEATURE_WP_UNPOPULATED;
@@ -201,18 +207,19 @@ static void ww_init(void) {
 #endif
     size_t words = (size_t)(((g_hi - g_lo) / g_pg + 63) / 64);
     g_dirty = calloc(words, sizeof *g_dirty);
-    if (!g_dirty) { atomic_store(&g_ww, -5); return; }
+    if (!g_dirty) { int err = errno; ww_fail(-5, err); return; }
     memset((void *)g_dirty, 0xff, words * sizeof *g_dirty);  // none protected yet: report as written
     fd = ww_open();
-    if (fd < 0) { free((void *)g_dirty); g_dirty = NULL; atomic_store(&g_ww, -3); return; }
+    if (fd < 0) { int err = errno; free((void *)g_dirty); g_dirty = NULL; ww_fail(-3, err); return; }
     struct uffdio_api api = {.api = UFFD_API, .features = features};
     if (ioctl(fd, UFFDIO_API, &api)) {
-        close(fd); free((void *)g_dirty); g_dirty = NULL; atomic_store(&g_ww, -4); return;
+        int err = errno; close(fd); free((void *)g_dirty); g_dirty = NULL; ww_fail(-4, err); return;
     }
     g_uffd = fd;
     pthread_t thread;
-    if (pthread_create(&thread, NULL, ww_thread, NULL)) {
-        close(fd); g_uffd = -1; free((void *)g_dirty); g_dirty = NULL; atomic_store(&g_ww, -5); return;
+    int thread_error = pthread_create(&thread, NULL, ww_thread, NULL);
+    if (thread_error) {
+        close(fd); g_uffd = -1; free((void *)g_dirty); g_dirty = NULL; ww_fail(-5, thread_error); return;
     }
     pthread_detach(thread);
     atomic_store_explicit(&g_ww, 1, memory_order_release);
@@ -222,7 +229,7 @@ static bool ww_register_chunk(uint64_t base) {
     if (atomic_load_explicit(&g_ww, memory_order_acquire) != 1) return false;
     struct uffdio_register r = {.range = {.start = base, .len = COMMIT_CHUNK}, .mode = UFFDIO_REGISTER_MODE_WP};
     if (ioctl(g_uffd, UFFDIO_REGISTER, &r)) {
-        atomic_store(&g_ww, -6);  // chunk_back may run in a SIGSEGV handler: defer logging to the query path
+        ww_fail(-6, errno);  // chunk_back may run in a SIGSEGV handler: defer logging to the query path
         return false;
     }
     return true;
@@ -281,7 +288,7 @@ static int ww_written_sync(uint64_t addr, uint64_t size, uint64_t *pages, int ma
     }
     pthread_mutex_unlock(&g_ww_lock);
     if (!ok) {
-        atomic_store(&g_ww, -8);
+        ww_fail(-8, errno);
         if (!atomic_exchange(&g_ww_fallback_said, true))
             fprintf(stderr, "[plat] userfaultfd page re-protection failed (%s); switching to mprotect tracking\n", strerror(errno));
         ww_unprotect_all();
@@ -303,7 +310,7 @@ static void ww_forget(uint64_t addr, uint64_t size) {
         if (atomic_load(&g_chunk[(p - g_lo) / COMMIT_CHUNK]) != CHUNK_READY) continue;
         struct uffdio_writeprotect wp = {.range = {.start = p, .len = g_pg}, .mode = 0};
         if (ioctl(g_uffd, UFFDIO_WRITEPROTECT, &wp)) {
-            atomic_store(&g_ww, -8);
+            ww_fail(-8, errno);
             failed = true;
             break;
         }
@@ -939,8 +946,20 @@ void plat_init(void) {
     __atomic_store_n(&g_thread_names, e ? atoi(e) > 0 : true, __ATOMIC_RELEASE);  // (unset: on)
     ww_start_late();  // environment is loaded before plat_init; register any already-backed guest chunks
 #ifdef HAVE_UFFD_WP
-    if (atomic_load(&g_ww) != 1 && atomic_load(&g_ww) != -2 && atomic_load(&g_ww) != -9)
-        fprintf(stderr, "[plat] userfaultfd unavailable (reason %d); mprotect is the fallback\n", atomic_load(&g_ww));
+    int ww_reason = atomic_load(&g_ww);
+    int ww_error = atomic_load(&g_ww_errno);
+    if (ww_reason != 1 && ww_reason != -2 && ww_reason != -9) {
+        const char *why = ww_reason == -3 ? "userfaultfd syscall failed or was denied" :
+                          ww_reason == -4 ? "UFFDIO_API failed or write-protect is unavailable" :
+                          ww_reason == -5 ? "page geometry, allocation or worker-thread setup failed" :
+                          ww_reason == -6 ? "guest-memory chunk registration failed" :
+                          ww_reason == -8 ? "write-protect fault recovery failed" : "write-watch initialization failed";
+        const char *err_text = ww_error ? strerror(ww_error) : "no errno captured";
+        fprintf(stderr, "[plat] userfaultfd unavailable (reason %d: %s, error %d: %s); mprotect is the fallback\n",
+                ww_reason, why, ww_error, err_text);
+        diag_log_detail("[write-watch] userfaultfd unavailable: reason=%d (%s), error=%d (%s); mprotect fallback active\n",
+                        ww_reason, why, ww_error, err_text);
+    }
 #endif
     fprintf(stderr, "[plat] page write tracking mode: %s\n", plat_write_watch_mode());
     diag_log_detail("[write-watch] backend initialized: %s; cumulative protection faults=%llu; renderer query summaries enabled\n",
