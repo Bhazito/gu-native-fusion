@@ -82,15 +82,15 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
             return nullptr;
         }
 
-        effect->backend.reset(reshadefx::create_codegen_glsl(
-            true,   // Vulkan GLSL semantics
+        effect->backend.reset(reshadefx::create_codegen_spirv(
+            true,   // Vulkan SPIR-V semantics
             false,  // no source debug information in the production runtime
             false,  // uniforms remain ordinary uniform buffers, not specialization constants
             false,  // no forced 16-bit types
             true)); // flip the fullscreen vertex Y axis for Vulkan
 
         if (!effect->backend) {
-            copy_text(error_buffer, error_capacity, "Could not create ReShade FX GLSL code generator");
+            copy_text(error_buffer, error_capacity, "Could not create ReShade FX SPIR-V code generator");
             return nullptr;
         }
 
@@ -228,32 +228,42 @@ int mhgu_reshade_fx_get_entry_point(const MhguReshadeFx *effect,
     return 1;
 }
 
-int mhgu_reshade_fx_get_glsl(const MhguReshadeFx *effect,
-                             const char *entry_point,
-                             char *output,
-                             size_t output_capacity,
-                             size_t *required_capacity,
-                             char *error_buffer,
-                             size_t error_capacity) {
-    if (required_capacity) *required_capacity = 0;
+int mhgu_reshade_fx_get_spirv(const MhguReshadeFx *effect,
+                              const char *entry_point,
+                              uint32_t *output,
+                              size_t output_capacity_words,
+                              size_t *required_words,
+                              char *error_buffer,
+                              size_t error_capacity) {
+    if (required_words) *required_words = 0;
     if (error_buffer && error_capacity) error_buffer[0] = '\0';
     if (!effect || !effect->backend || !entry_point || !*entry_point) {
         copy_text(error_buffer, error_capacity, "Invalid ReShade FX effect or entry-point name");
         return -1;
     }
 
-    std::string code, assembly, errors;
-    if (!effect->backend->assemble_code_for_entry_point(entry_point, code, assembly, errors)) {
+    std::string binary, assembly, errors;
+    if (!effect->backend->assemble_code_for_entry_point(entry_point, binary, assembly, errors)) {
         copy_text(error_buffer, error_capacity, errors.empty() ? "Unknown ReShade FX shader entry point" : errors);
         return -1;
     }
 
-    const size_t needed = code.size() + 1;
-    if (required_capacity) *required_capacity = needed;
-    if (!output && output_capacity == 0) return 0;
-    if (!output || output_capacity < needed) return -2;
-    std::memcpy(output, code.data(), code.size());
-    output[code.size()] = '\0';
+    if (binary.size() < 5u * sizeof(uint32_t) || binary.size() % sizeof(uint32_t) != 0) {
+        copy_text(error_buffer, error_capacity, "ReShade FX compiler returned an invalid SPIR-V module");
+        return -1;
+    }
+    uint32_t magic = 0;
+    std::memcpy(&magic, binary.data(), sizeof(magic));
+    if (magic != 0x07230203u) {
+        copy_text(error_buffer, error_capacity, "ReShade FX compiler output is not a SPIR-V module");
+        return -1;
+    }
+
+    const size_t needed_words = binary.size() / sizeof(uint32_t);
+    if (required_words) *required_words = needed_words;
+    if (!output && output_capacity_words == 0) return 0;
+    if (!output || output_capacity_words < needed_words) return -2;
+    std::memcpy(output, binary.data(), binary.size());
     return 0;
 }
 

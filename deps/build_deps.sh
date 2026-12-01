@@ -63,6 +63,19 @@ if [[ $what == all || $what == shaderc ]] && [ ! -f "$OUT/shaderc/.built" ]; the
   touch "$OUT/shaderc/.built"
 fi
 
+# ReShadeFX's Vulkan backend includes the SPIR-V enum and extended-instruction headers directly.
+# Copy these from the exact SPIRV-Headers checkout already pinned by fetch_sources.sh. Keep this
+# outside the .built guard so existing dependency caches are upgraded on the next shaderc pass.
+if [[ $what == all || $what == shaderc ]]; then
+  SPIRV_HEADERS="$SRC/shaderc/third_party/spirv-headers/include/spirv/unified1"
+  [ -f "$SPIRV_HEADERS/spirv.hpp" ] && [ -f "$SPIRV_HEADERS/GLSL.std.450.h" ] || {
+    echo "Missing SPIRV-Headers under $SPIRV_HEADERS; run deps/fetch_sources.sh first"
+    exit 1
+  }
+  mkdir -p "$OUT/shaderc/include/spirv/unified1"
+  cp "$SPIRV_HEADERS/spirv.hpp" "$SPIRV_HEADERS/GLSL.std.450.h" "$OUT/shaderc/include/spirv/unified1/"
+fi
+
 # Windows: los encabezados de Vulkan (en Android vienen con el NDK), de Vulkan-Headers en DEPS_SRC: la etiqueta
 # vulkan-sdk-1.4.363.0, la del SDK de SPIRV-Tools y SPIRV-Headers (FSR 4 usa VK_EXT_shader_float8, que el del NDK no tiene)
 if [ "$ABI" = win64 ] && [[ $what == all || $what == vulkan ]] && [ ! -f "$OUT/vulkan/.built" ]; then

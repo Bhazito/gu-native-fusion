@@ -59,7 +59,7 @@ typedef struct {
     int32_t type;
 } MhguReshadeFxEntryPointInfo;
 
-/* Parse and compile a ReShade FX effect to the GLSL backend.
+/* Parse and compile a ReShade FX effect to the Vulkan SPIR-V backend.
  * Includes are resolved relative to the effect file, its directory, and the supplied search paths.
  * Returns NULL on failure and writes a diagnostic into error_buffer. */
 MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
@@ -150,15 +150,17 @@ int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
                                          void *output, size_t output_capacity,
                                          size_t *required_capacity);
 
-/* Returns 0 on success, -1 for an unknown entry point or compile error,
- * and -2 when output_capacity is too small. required_capacity includes NUL. */
-int mhgu_reshade_fx_get_glsl(const MhguReshadeFx *effect,
-                             const char *entry_point,
-                             char *output,
-                             size_t output_capacity,
-                             size_t *required_capacity,
-                             char *error_buffer,
-                             size_t error_capacity);
+/* Returns one entry point as native Vulkan SPIR-V words.
+ * Query required_words with output=NULL and output_capacity_words=0 first.
+ * Returns 0 on success, -1 for an unknown entry point/invalid SPIR-V,
+ * and -2 when output_capacity_words is too small. */
+int mhgu_reshade_fx_get_spirv(const MhguReshadeFx *effect,
+                              const char *entry_point,
+                              uint32_t *output,
+                              size_t output_capacity_words,
+                              size_t *required_words,
+                              char *error_buffer,
+                              size_t error_capacity);
 
 #ifdef __cplusplus
 }

@@ -51,11 +51,12 @@ set(FSR_CXX ${FSR}/src/ffx_vk_fsr3_portable.cpp ${FSR}/src/ffx_fsr3_shaderblobs.
             ${FFX}/src/shared/ffx_breadcrumbs_list.cpp ${FFX}/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
             ${FFX}/src/backends/vk/ffx_vk.cpp ${FFX}/src/backends/shared/ffx_shader_blobs.cpp)
 
-# ReShade FX language front-end and GLSL code generator (BSD-3-Clause).
-# This is the compiler/metadata layer; Vulkan technique/pass execution is integrated separately.
+# ReShade FX language front-end and native Vulkan SPIR-V code generator (BSD-3-Clause).
+# Vulkan technique/pass execution is integrated separately; the ordinary GLSL shader system remains independent.
 set(RESHADEFX_DIR ${S}/third_party/reshadefx)
 set(RESHADEFX_SRC
   ${RESHADEFX_DIR}/source/effect_codegen_glsl.cpp
+  ${RESHADEFX_DIR}/source/effect_codegen_spirv.cpp
   ${RESHADEFX_DIR}/source/effect_expression.cpp
   ${RESHADEFX_DIR}/source/effect_lexer.cpp
   ${RESHADEFX_DIR}/source/effect_parser_exp.cpp
@@ -100,13 +101,21 @@ else()
 endif()
 
 set(LIB_INC ${DEPS}/sdl3/include ${DEPS}/shaderc/include ${DEPS}/ffmpeg/include)
+# ReShadeFX's SPIR-V generator consumes the same pinned SPIRV-Headers revision used by shaderc.
+set(RESHADE_SPIRV_INCLUDE ${DEPS}/shaderc/include/spirv/unified1)
+if(NOT EXISTS "${RESHADE_SPIRV_INCLUDE}/spirv.hpp")
+  set(RESHADE_SPIRV_INCLUDE ${S}/deps/src/shaderc/third_party/spirv-headers/include/spirv/unified1)
+endif()
+if(NOT EXISTS "${RESHADE_SPIRV_INCLUDE}/spirv.hpp" OR NOT EXISTS "${RESHADE_SPIRV_INCLUDE}/GLSL.std.450.h")
+  message(FATAL_ERROR "Missing SPIRV-Headers. Run deps/fetch_sources.sh and deps/build_deps.sh <abi> shaderc.")
+endif()
 if(WIN32)
   list(APPEND LIB_INC ${DEPS}/vulkan/include)  # (los encabezados de Vulkan: en Android, los del NDK)
   # (XeSS-SR: the SDK's headers, MIT; libxess.dll is loaded at run time, nothing to link: runtime/nvn/vulkan/xess.c)
   list(APPEND LIB_INC ${S}/third_party/xess/inc)
 endif()
 target_include_directories(main PRIVATE ${S}/runtime ${S}/third_party/vk_mem_alloc ${IMGUI} ${IMGUI}/imgui
-                           ${FSR}/include ${S}/third_party/ffx-api ${RESHADEFX_DIR}/source ${LIB_INC})
+                           ${FSR}/include ${S}/third_party/ffx-api ${RESHADEFX_DIR}/source ${RESHADE_SPIRV_INCLUDE} ${LIB_INC})
 
 # Crossplay with the yuzu family's rooms (runtime/net/xroom.c): ENet 1.3.18 (MIT), the rooms' transport, and the decoder of
 # zstd 1.5.6 (BSD), for the game packets those rooms carry in zstd frames. Unmodified upstream files (THIRD_PARTY_NOTICES),
