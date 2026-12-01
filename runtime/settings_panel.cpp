@@ -2600,6 +2600,12 @@ static std::string selected_reshade_preset_name() {
     return shader_filename_has_extension(name, ".ini") ? name : std::string();
 }
 
+static std::string active_reshade_kind() {
+    const std::string kind = read_shader_marker("active_reshade_kind.txt");
+    if (kind == "preset" || kind == "effect") return kind;
+    return selected_reshade_preset_name().empty() ? "effect" : "preset";
+}
+
 static mhgu::reshade::PresetInfo g_reshade_preset_info;
 static std::string g_reshade_preset_cache_key;
 static std::string g_reshade_preset_load_error;
@@ -2802,7 +2808,8 @@ static bool set_active_user_shader(const std::string &name) {
 static bool set_active_reshade_effect(const std::string &name) {
     if (!user_reshade_filename(name)) return false;
     if (!save_user_shader_marker("reshade_active.txt", name)) return false;
-    // Keep the last GLSL selection; the renderer marker is what makes the two engines exclusive.
+    if (!save_user_shader_marker("active_reshade_kind.txt", "effect")) return false;
+    // Keep the last GLSL and INI preset selections; only the renderer-kind marker changes.
     return set_active_shader_system("reshade");
 }
 
@@ -2810,6 +2817,7 @@ static bool set_active_reshade_preset(const std::string &name) {
     if (!shader_filename_has_extension(name, ".ini") ||
         name.find('/') != std::string::npos || name.find('\\') != std::string::npos) return false;
     if (!save_user_shader_marker("active_preset.txt", name)) return false;
+    if (!save_user_shader_marker("active_reshade_kind.txt", "preset")) return false;
     return set_active_shader_system("reshade");
 }
 
@@ -2818,9 +2826,11 @@ static bool remove_user_shader_file(const std::string &name) {
     const bool selected_glsl = user_glsl_filename(name) && active_user_shader_name() == name;
     const bool selected_fx = user_reshade_filename(name) && selected_reshade_effect_name() == name;
     const std::string active_system = active_shader_system();
+    const std::string reshade_kind = active_reshade_kind();
     if (selected_glsl && !save_user_shader_marker("active.txt", "")) return false;
     if (selected_fx && !save_user_shader_marker("reshade_active.txt", "")) return false;
-    if ((selected_glsl && active_system == "glsl") || (selected_fx && active_system == "reshade")) {
+    if ((selected_glsl && active_system == "glsl") ||
+        (selected_fx && active_system == "reshade" && reshade_kind == "effect")) {
         if (!set_active_shader_system("builtin")) {
             LOG("[shader] could not switch to built-in before removing %s\n", name.c_str());
             return false;
@@ -3003,8 +3013,9 @@ void user_shader_rows(std::vector<Row> &r) {
                               "Copia un archivo .glsl a la carpeta shaders. Importar no lo activa automáticamente.");
     } else {
         note(r, "shader.active",
-             renderer == "reshade" ? en_es("ReShade renderer selected. The FX pass runtime is still being integrated.",
-                                            "Motor ReShade seleccionado. El runtime de pases FX aún está en integración.")
+             renderer == "reshade" ? (active_reshade_kind() == "preset"
+                                            ? en_es("Active renderer: ReShade preset.", "Motor activo: preset ReShade.")
+                                            : en_es("Active renderer: ReShade FX effect.", "Motor activo: efecto ReShade FX."))
                                    : en_es("ReShade is inactive. Selecting a preset or effect switches away from GLSL.",
                                             "ReShade está inactivo. Seleccionar un preset o efecto cambiará desde GLSL."));
         header(r, "shader.preset", en_es("ReShade preset", "Preset ReShade"));
@@ -3073,7 +3084,7 @@ void user_shader_rows(std::vector<Row> &r) {
             if (!user_reshade_filename(name)) continue;
             shown++;
             const bool selected = selected_fx == name;
-            const bool active = selected && renderer == "reshade";
+            const bool active = selected && renderer == "reshade" && active_reshade_kind() == "effect";
             Row item;
             item.id = "shader.file." + name;
             item.title = name;
