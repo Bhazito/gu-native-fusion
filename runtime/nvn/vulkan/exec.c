@@ -8470,8 +8470,11 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     config_live_colour(&colour);
     const bool hdr = vk_window_hdr();
     const bool ps1 = vk_ps1_on(PS1_SCANLINES);
-    // ReShade effects execute before the swapchain pass in device.c; only presentation remains here.
-    const int stock_kind = hdr ? 2 : colour_neutral(&colour) && !ps1 ? 0 : 1;
+    extern bool vk_reshade_output_active(void);
+    const bool reshade_output = vk_reshade_output_active();
+    // ReShade effects execute before the swapchain pass in device.c. Do not apply
+    // the port's Colour/PS1 post-processing a second time over a successful FX result.
+    const int stock_kind = hdr ? 2 : reshade_output || (colour_neutral(&colour) && !ps1) ? 0 : 1;
     int kind = stock_kind;
     VkPipeline p = VK_NULL_HANDLE;
     bool hud_separated = false;

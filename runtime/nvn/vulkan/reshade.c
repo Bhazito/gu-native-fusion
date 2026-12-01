@@ -205,6 +205,8 @@ static uint32_t format_bytes(VkFormat format) {
     case VK_FORMAT_R32_SINT:
     case VK_FORMAT_R8G8B8A8_UNORM:
     case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB:
     case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
     case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return 4;
     case VK_FORMAT_R32G32_SFLOAT:
@@ -493,7 +495,7 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             snprintf(reason, reason_capacity, "could not read texture metadata %zu", i);
             return false;
         }
-        if (!texture->info.render_target) continue;
+        if (!texture->info.render_target || backbuffer_semantic(&texture->info)) continue;
         if (texture->info.storage_access || texture->info.type != 2) {
             snprintf(reason, reason_capacity, "render target '%s' is not a supported 2D color texture",
                      texture->info.name);
@@ -908,11 +910,10 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                 snprintf(reason, reason_capacity, "could not read pass %zu of technique '%s'", p, technique.name);
                 goto done;
             }
+            ReshadePass *runtime_pass = &g_reshade.passes[g_reshade.pass_count++];
             if (!build_graphics_pass(effect, t, p, &pass_info,
-                                     &g_reshade.passes[g_reshade.pass_count],
-                                     reason, reason_capacity))
+                                     runtime_pass, reason, reason_capacity))
                 goto done;
-            g_reshade.pass_count++;
         }
     }
     ok = true;
@@ -1130,6 +1131,7 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     }
     if (write_count) vkUpdateDescriptorSets(g_vk.dev, write_count, writes, 0, NULL);
 
+    vk_full_barrier(cb);
     if (pass->clear_output) {
         VkClearColorValue zero = {{0.0f, 0.0f, 0.0f, 0.0f}};
         VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -1170,7 +1172,14 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
     return true;
 }
 
+static bool g_reshade_output_active;
+
+bool vk_reshade_output_active(void) {
+    return g_reshade_output_active;
+}
+
 TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
+    g_reshade_output_active = false;
     if (!g_reshade.ready || !g_reshade.pass_count || !cb || !input || !input->image ||
         input->aspect != VK_IMAGE_ASPECT_COLOR_BIT || vk_framegen_enabled())
         return input;
@@ -1188,5 +1197,7 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
         current_color = next_color;
         current_backbuffer = next_backbuffer;
     }
+    g_reshade_output_active = current_color != input;
+    current_color->presented = true;
     return current_color;
 }

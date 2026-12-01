@@ -7,3 +7,4 @@
  * Returns input unchanged whenever the effect cannot be executed safely. */
 void vk_reshade_poll(TexBackend *input);
 TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input);
+bool vk_reshade_output_active(void);
