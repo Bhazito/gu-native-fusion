@@ -3043,7 +3043,7 @@ void user_shader_rows(std::vector<Row> &r) {
             const bool active = selected && renderer == "glsl";
             Row item;
             item.id = "shader.file." + name;
-            item.title = effect_path.filename().string();
+            item.title = name;
             item.value = active ? en_es("ACTIVE", "ACTIVO") : selected ? en_es("SAVED", "GUARDADO") : "";
             item.current = active;
             item.action = true;
@@ -3254,7 +3254,7 @@ void user_shader_rows(std::vector<Row> &r) {
             const bool active = selected && renderer == "reshade" && active_reshade_kind() == "effect";
             Row item;
             item.id = "shader.file." + name;
-            item.title = name;
+            item.title = effect_path.filename().string();
             item.value = active ? en_es("ACTIVE", "ACTIVO") : selected ? en_es("SAVED", "GUARDADO") : "";
             item.current = active;
             item.action = true;
