@@ -85,7 +85,7 @@ void diag_bc_decode_summary(void) {
     uint64_t qm = atomic_exchange_explicit(&bc_gpu_time_max, 0, memory_order_relaxed);
 
     if (!diag_detailed_log_enabled() || (!gc && !cc)) return;
-    diag_log_detail("[tex] BC decode interval: GPU %llu levels, %.2f MiB compressed -> %.2f MiB output; CPU prep avg %.3f/max %.3f ms; compute timestamps %llu/%llu avg %.3f/max %.3f ms | CPU fallback %llu levels, %.2f MiB compressed -> %.2f MiB output; decode avg %.3f/max %.3f ms\\n",
+    diag_log_detail("[tex] BC decode interval: GPU %llu levels, %.2f MiB compressed -> %.2f MiB output; CPU prep avg %.3f/max %.3f ms; compute timestamps %llu/%llu avg %.3f/max %.3f ms | CPU fallback %llu levels, %.2f MiB compressed -> %.2f MiB output; decode avg %.3f/max %.3f ms\n",
                     (unsigned long long)gc, gs / 1048576.0, go / 1048576.0,
                     gc ? gp / 1e6 / gc : 0.0, gpm / 1e6,
                     (unsigned long long)qn, (unsigned long long)gc, qn ? qns / 1e6 / qn : 0.0, qm / 1e6,
