@@ -647,5 +647,6 @@ int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
     } catch (...) {
         return -1;
     }
+}
 
 } // extern "C"
