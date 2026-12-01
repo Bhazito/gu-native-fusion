@@ -11,6 +11,8 @@
 #include "../../reshade_fx.h"
 #include "shaders.h"
 
+extern bool vk_window_hdr(void);
+
 #define RESHADE_MAX_BINDINGS 96
 #define RESHADE_MAX_SAMPLERS 96
 #define RESHADE_MAX_SPIRV_BYTES (16u << 20)
