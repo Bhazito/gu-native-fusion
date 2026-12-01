@@ -39,6 +39,8 @@
 #include <stdlib.h>
 
 #include "../hle.h"
+#include "../diag.h"
+#include "../platform.h"
 
 #define FN_ATK_UPDATE 0x36919cu  // (attack): the generic attack update
 #define AT_ALIVE      0x05u      // attack: u8, 0 once switched off
@@ -59,12 +61,15 @@
 static struct { uint32_t at; float delay, open; } g_seen[SLOTS];  // attacks seen, their countdowns after the last update
 static unsigned g_next;
 static int g_log;
+static uint64_t g_diag_next, g_diag_windows, g_diag_hunter, g_diag_monster, g_diag_first, g_diag_end;
 
 static void update(Cpu *c) {
     uint32_t at = c->r[0], sys = LD32(G_SYS);
     uint8_t kind = LD8(at + AT_KIND);
     if (kind != KIND_MONSTER && (kind != KIND_HUNTER || LD8(at + AT_VIA) != 0)) { fnhook_call_original(c, FN_ATK_UPDATE); return; }
     float step = sys ? LDF(sys + 0x68) : SWITCH_STEP, delay = LDF(at + AT_DELAY), open = LDF(at + AT_OPEN);
+    float old_delay = delay, old_open = open;
+    bool detail = diag_detailed_log_enabled();
     int k = 0;
     while (k < SLOTS && g_seen[k].at != at) k++;
     // (a window starts: its delay or its open time went up since the last update, or an attack not seen before)
@@ -92,6 +97,26 @@ static void update(Cpu *c) {
                         at, kind, LD32(at + 0x38), LD8(at + AT_FLAGS), (double)speed, (double)LDF(at + AT_DELAY), (double)LDF(at + AT_OPEN),
                         (double)delay, (double)open);
                 STF(at + AT_DELAY, delay), STF(at + AT_OPEN, open);
+                if (detail) {
+                    __atomic_fetch_add(&g_diag_windows, 1, __ATOMIC_RELAXED);
+                    __atomic_fetch_add(kind == KIND_MONSTER ? &g_diag_monster : &g_diag_hunter, 1, __ATOMIC_RELAXED);
+                    if (delay != old_delay) __atomic_fetch_add(&g_diag_first, 1, __ATOMIC_RELAXED);
+                    if (delay + open > old_delay + old_open + EPS) __atomic_fetch_add(&g_diag_end, 1, __ATOMIC_RELAXED);
+                    uint64_t now = plat_now_ns(), due = __atomic_load_n(&g_diag_next, __ATOMIC_RELAXED);
+                    if (!due) {
+                        uint64_t first = now + 10000000000ull;
+                        __atomic_compare_exchange_n(&g_diag_next, &due, first, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+                    } else if (now >= due && __atomic_compare_exchange_n(&g_diag_next, &due, now + 10000000000ull,
+                                                                           false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                        diag_log_detail("[atkstep] 10 s: %llu attack windows aligned at high FPS (hunter %llu, monster %llu); "
+                                        "first-edge adjustments %llu, window-end extensions %llu\n",
+                                        (unsigned long long)__atomic_exchange_n(&g_diag_windows, 0, __ATOMIC_RELAXED),
+                                        (unsigned long long)__atomic_exchange_n(&g_diag_hunter, 0, __ATOMIC_RELAXED),
+                                        (unsigned long long)__atomic_exchange_n(&g_diag_monster, 0, __ATOMIC_RELAXED),
+                                        (unsigned long long)__atomic_exchange_n(&g_diag_first, 0, __ATOMIC_RELAXED),
+                                        (unsigned long long)__atomic_exchange_n(&g_diag_end, 0, __ATOMIC_RELAXED));
+                    }
+                }
             }
         }
     }
@@ -104,6 +129,10 @@ void atkstep_init(void) {
     const char *e = getenv("MHGU_LOG_ATKSTEP");
     g_log = e && *e ? atoi(e) : 0;
     e = getenv("MHGU_NO_ATKSTEP");
-    if (e && *e == '1') return;
+    if (e && *e == '1') {
+        diag_log_detail("[atkstep] high-FPS attack-window alignment disabled by MHGU_NO_ATKSTEP=1\n");
+        return;
+    }
     fnhook_set(FN_ATK_UPDATE, hle_register("atkstep:update", update));
+    diag_log_detail("[atkstep] high-FPS attack-window alignment hook active; 10 s adjustment summaries enabled\n");
 }
