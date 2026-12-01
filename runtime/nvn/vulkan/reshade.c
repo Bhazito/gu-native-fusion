@@ -338,6 +338,28 @@ static bool build_sampler_bindings(const MhguReshadeFx *effect,
     return true;
 }
 
+static bool create_reshade_set_layout(const VkBindingInfo *bindings, int binding_count, uint32_t set,
+                                      VkDescriptorSetLayout *layout) {
+    VkDescriptorSetLayoutBinding layout_bindings[RESHADE_MAX_BINDINGS];
+    uint32_t count = 0;
+    for (int i = 0; i < binding_count; ++i) {
+        if (bindings[i].set != set) continue;
+        if (count >= RESHADE_MAX_BINDINGS) return false;
+        layout_bindings[count++] = (VkDescriptorSetLayoutBinding){
+            .binding = bindings[i].binding,
+            .descriptorType = bindings[i].type,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+        };
+    }
+    VkDescriptorSetLayoutCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = count,
+        .pBindings = layout_bindings
+    };
+    return vkCreateDescriptorSetLayout(g_vk.dev, &info, NULL, layout) == VK_SUCCESS;
+}
+
 static bool build_graphics_pipeline(const MhguReshadeFx *effect, const MhguReshadeFxPassInfo *pass,
                                    VkRenderPass render_pass, char *reason, size_t reason_capacity) {
     char diagnostic[4096] = {0};
@@ -375,16 +397,39 @@ static bool build_graphics_pipeline(const MhguReshadeFx *effect, const MhguResha
         snprintf(reason, reason_capacity, "SPIR-V uniform block has no host storage");
         return false;
     }
-    for (size_t i = 0; i < g_reshade.sampler_count; ++i)
+    size_t reflected_sampled = 0;
+    for (int i = 0; i < binding_count; ++i)
+        if (bindings[i].set == 1) reflected_sampled++;
+    if (reflected_sampled != g_reshade.sampler_count) {
+        snprintf(reason, reason_capacity, "SPIR-V sampled-image bindings (%zu) do not match pass metadata (%zu)",
+                 reflected_sampled, g_reshade.sampler_count);
+        return false;
+    }
+    for (size_t i = 0; i < g_reshade.sampler_count; ++i) {
         if (!has_binding(bindings, binding_count, 1, g_reshade.samplers[i].binding)) {
             snprintf(reason, reason_capacity, "SPIR-V is missing sampled-image binding %u",
                      g_reshade.samplers[i].binding);
             return false;
         }
+        for (size_t j = 0; j < i; ++j)
+            if (g_reshade.samplers[j].binding == g_reshade.samplers[i].binding) {
+                snprintf(reason, reason_capacity, "duplicate sampled-image binding %u",
+                         g_reshade.samplers[i].binding);
+                return false;
+            }
+    }
+    if (g_reshade.uniform_size > g_vk.props.limits.maxUniformBufferRange) {
+        snprintf(reason, reason_capacity, "uniform block exceeds the Vulkan maxUniformBufferRange");
+        return false;
+    }
 
-    for (int set = 0; set < 3; ++set)
-        g_reshade.set_layouts[set] = vk_set_layout(bindings, binding_count, (uint32_t)set,
-                                                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+    for (int set = 0; set < 3; ++set) {
+        if (!create_reshade_set_layout(bindings, binding_count, (uint32_t)set,
+                                       &g_reshade.set_layouts[set])) {
+            snprintf(reason, reason_capacity, "vkCreateDescriptorSetLayout failed for set %d", set);
+            return false;
+        }
+    }
     VkPipelineLayoutCreateInfo layout_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 3,
@@ -505,6 +550,8 @@ void vk_reshade_poll(TexBackend *input, VkRenderPass render_pass) {
     key = reshade_hash_bytes(key, &input->width, sizeof input->width);
     key = reshade_hash_bytes(key, &input->height, sizeof input->height);
     key = reshade_hash_bytes(key, &render_pass, sizeof render_pass);
+    bool hdr_output = vk_window_hdr();
+    key = reshade_hash_bytes(key, &hdr_output, sizeof hdr_output);
     key = reshade_hash_bytes(key, &source_ok, sizeof source_ok);
     if (source_ok) {
         key = reshade_hash_bytes(key, &st.st_size, sizeof st.st_size);
@@ -521,6 +568,10 @@ void vk_reshade_poll(TexBackend *input, VkRenderPass render_pass) {
     g_reshade.key_valid = true;
 
     if (!same_text_ci(active_system, "reshade")) return;
+    if (hdr_output) {
+        LOG("[shader][reshade] HDR10 presentation is not supported by the current FX pass path; keeping stock HDR output\n");
+        return;
+    }
     if (same_text_ci(kind, "preset")) {
         LOG("[shader][reshade] selected preset '%s' is parsed by the UI, but preset technique execution is not wired to Vulkan yet; keeping the stock image\n",
             preset_name);
@@ -595,7 +646,8 @@ void vk_reshade_poll(TexBackend *input, VkRenderPass render_pass) {
 bool vk_reshade_draw(VkCommandBuffer cb, TexBackend *input,
                      float vx, float vy, float vw, float vh, int turn) {
     if (!g_reshade.ready || !g_reshade.pipeline || !input || !input->image ||
-        !cb || !g_vk.sc_extent.width || !g_vk.sc_extent.height)
+        input->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        !cb || !g_vk.sc_extent.width || !g_vk.sc_extent.height || turn != 0)
         return false;
 
     VkDescriptorSet sets[3] = {
