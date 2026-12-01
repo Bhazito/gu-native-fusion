@@ -8391,7 +8391,26 @@ void vk_present_depth_capture(NvnTexture *colour) {
 
 // Called after the guest pass ends and before the swapchain render pass begins.
 void vk_present_depth_resolve(void) {
-    if (vk_present_shader_needs_depth() && user_depth_target) vk_ms_resolve(user_depth_target);
+    if (!vk_present_shader_needs_depth() || !user_depth_target) return;
+    vk_ms_resolve(user_depth_target);
+    if (!diag_detailed_log_enabled()) return;
+
+    static char last_status[64];
+    static uint32_t last_width, last_height;
+    static int last_format = -1;
+    TexBackend *depth = user_depth_target;
+    if (strcmp(last_status, user_depth_reason ? user_depth_reason : "unknown") != 0 ||
+        last_width != depth->width || last_height != depth->height || last_format != (int)depth->format) {
+        diag_log_detail("[shader][detail] paired scene depth status=%s extent=%ux%u vk_format=%d samples=%u aspect=%#x mip=%u layer=%u msaa_dirty=%u msaa_pending=%u\n",
+                        user_depth_reason ? user_depth_reason : "unknown",
+                        depth->width, depth->height, depth->format, depth->samples, depth->aspect,
+                        user_depth_level, user_depth_layer, (unsigned)depth->ms_dirty,
+                        (unsigned)user_depth_msaa_pending);
+        snprintf(last_status, sizeof last_status, "%s", user_depth_reason ? user_depth_reason : "unknown");
+        last_width = depth->width;
+        last_height = depth->height;
+        last_format = (int)depth->format;
+    }
 }
 
 // kind 0: original SDR picture; 1: colour/PS1 filters; 2: colour/PS1 filters and HDR10 encoding;

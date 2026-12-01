@@ -1256,7 +1256,18 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             snprintf(reason, reason_capacity, "could not read texture metadata %zu", i);
             return false;
         }
-        if (backbuffer_semantic(&texture->info)) continue;
+        diag_log_detail("[shader][reshade][detail] texture declaration effect=%s name=%s unique=%s semantic=%s source=%s size=%ux%u dxgi=%d type=%d render_target=%u storage=%u\n",
+                        effect_path ? effect_path : "", texture->info.name,
+                        texture->info.unique_name, texture->info.semantic,
+                        texture->info.source, texture->info.width, texture->info.height,
+                        texture->info.format, texture->info.type,
+                        texture->info.render_target, texture->info.storage_access);
+
+        if (backbuffer_semantic(&texture->info)) {
+            diag_log_detail("[shader][reshade][detail] texture binding %s -> current COLOR/backbuffer\n",
+                            texture->info.unique_name);
+            continue;
+        }
 
         /* DEPTH is supplied by the currently presented game scene, not an imported
            Source file or an effect-owned render target. Capture happens in exec.c. */
@@ -1270,6 +1281,8 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             }
             texture->scene_depth = true;
             g_reshade.needs_depth = true;
+            diag_log_detail("[shader][reshade][detail] texture binding %s -> scene DEPTH requested\n",
+                            texture->info.unique_name);
             continue;
         }
 
@@ -1303,6 +1316,9 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
                                format, &estimated, reason, reason_capacity))
                 return false;
             texture->allocated = true;
+            diag_log_detail("[shader][reshade][detail] render target %s size=%ux%u vk_format=%d levels=%u allocation_total=%llu bytes\n",
+                            texture->info.unique_name, width, height, format, levels,
+                            (unsigned long long)estimated);
             continue;
         }
 
@@ -1320,6 +1336,10 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
                                    texture_search_paths, texture_search_count,
                                    &estimated, reason, reason_capacity))
             return false;
+        diag_log_detail("[shader][reshade][detail] external texture ready name=%s source=%s resolved=%s size=%ux%u file_bytes=%llu vk_format=%d\n",
+                        texture->info.name, texture->info.source, texture->source_path,
+                        texture->info.width, texture->info.height,
+                        (unsigned long long)texture->source_file_size, texture->backend.format);
     }
 
     VkFormat backbuffer_format = input->format;
@@ -1464,6 +1484,12 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
             snprintf(reason, reason_capacity, "could not create sampler '%s'", sampler_info.name);
             return false;
         }
+        const char *source_kind = is_depth ? "scene-depth" : is_backbuffer ? "current-color" : "effect-texture";
+        diag_log_detail("[shader][reshade][detail] sampler technique=%zu pass=%zu name=%s texture=%s binding=%u source=%s srgb=%u filter=%d address=%d/%d/%d lod=%.3f..%.3f\n",
+                        technique_index, pass_index, sampler_info.name, sampler_info.texture_name,
+                        sampler_binding.binding, source_kind, (unsigned)sampler->srgb,
+                        sampler_info.filter, sampler_info.address_u, sampler_info.address_v,
+                        sampler_info.address_w, sampler_info.min_lod, sampler_info.max_lod);
         pass->sampler_count++;
     }
     return true;
@@ -1706,6 +1732,14 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
         return false;
     }
     pass->vertex_count = info->num_vertices;
+    MhguReshadeFxTechniqueInfo detail_technique = {0};
+    (void)mhgu_reshade_fx_get_technique(effect, technique_index, &detail_technique);
+    diag_log_detail("[shader][reshade][detail] pass ready technique=%s index=%zu pass=%zu vertex=%s pixel=%s topology=%u vertices=%u output=%s clear=%u mipmaps=%u samplers=%zu uniforms=%u\n",
+                    detail_technique.name, technique_index, pass_index,
+                    info->vertex_entry, info->pixel_entry, info->topology, info->num_vertices,
+                    info->render_targets[0][0] ? info->render_targets[0] : "BackBuffer",
+                    (unsigned)pass->clear_output, (unsigned)pass->generate_mipmaps, pass->sampler_count,
+                    pass->uses_uniforms ? 1u : 0u);
     return true;
 }
 
@@ -1721,6 +1755,11 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                    const uint32_t *selected_orders,
                                    size_t selected_count,
                                    char *reason, size_t reason_capacity) {
+    const size_t passes_before = g_reshade.pass_count;
+    diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=ReShadeFX-6.8.0/Vulkan-SPIR-V\n",
+                    source_path ? source_path : "", input ? input->width : 0,
+                    input ? input->height : 0, input ? input->format : 0,
+                    extra_include_count, extra_texture_count, preset_parameter_count, selected_count);
     char effect_directory[1600] = {0};
     const char *include_paths[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS + 2];
     size_t include_count = 0;
@@ -1772,9 +1811,15 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     if (!effect) {
         snprintf(reason, reason_capacity, "FX compiler: %.3800s",
                  diagnostic[0] ? diagnostic : "unknown compiler error");
+        diag_log_detail("[shader][reshade][detail] FX compile failed source=%s diagnostic=%s\n",
+                        source_path ? source_path : "", reason);
         return false;
     }
 
+    diag_log_detail("[shader][reshade][detail] FX parsed source=%s techniques=%zu textures=%zu uniforms=%zu entry_points=%zu\n",
+                    source_path, mhgu_reshade_fx_technique_count(effect),
+                    mhgu_reshade_fx_texture_count(effect), mhgu_reshade_fx_uniform_count(effect),
+                    mhgu_reshade_fx_entry_point_count(effect));
     bool ok = false;
     size_t texture_base = 0, texture_count = 0;
     size_t uniform_offset = 0, local_uniform_size = 0;
@@ -1887,6 +1932,9 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
             const int applied = mhgu_reshade_fx_apply_uniform_value(
                 effect, parameter->name, parameter->value,
                 storage + aligned, local_uniform_size);
+            diag_log_detail("[shader][reshade][detail] parameter section=%s name=%s value=%s result=%s\n",
+                            parameter->section, parameter->name, parameter->value,
+                            applied == 0 ? "applied" : applied < 0 ? "invalid-default-kept" : "not-a-numeric-uniform");
             if (applied == 0) {
                 ++applied_parameters;
             } else {
@@ -1944,6 +1992,16 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     ok = true;
 
 done:
+    if (ok) {
+        diag_log_detail("[shader][reshade][detail] FX compile complete source=%s added_passes=%zu total_passes=%zu textures=%zu target_bytes=%llu needs_depth=%u\n",
+                        source_path, g_reshade.pass_count - passes_before,
+                        g_reshade.pass_count, g_reshade.texture_count,
+                        (unsigned long long)g_reshade.estimated_target_bytes,
+                        (unsigned)g_reshade.needs_depth);
+    } else {
+        diag_log_detail("[shader][reshade][detail] FX compile aborted source=%s reason=%s\n",
+                        source_path ? source_path : "", reason && reason[0] ? reason : "unspecified");
+    }
     mhgu_reshade_fx_destroy(effect);
     return ok;
 }
@@ -2056,6 +2114,20 @@ void vk_reshade_poll(TexBackend *input) {
         key = reshade_hash_bytes(key, &preset_cache_generation, sizeof preset_cache_generation);
         if (preset_result <= 0)
             key = reshade_hash_string(key, preset_error);
+        diag_log_detail("[shader][reshade][detail] preset resolution path=%s result=%d enabled_techniques=%zu effect_search_paths=%zu texture_search_paths=%zu parameters=%zu generation=%llu error=%s\n",
+                        preset_relative, preset_result, preset_count, preset_search_path_count,
+                        preset_texture_path_count, preset_parameter_count,
+                        (unsigned long long)preset_cache_generation,
+                        preset_error[0] ? preset_error : "none");
+        for (size_t i = 0; i < preset_search_path_count; ++i)
+            diag_log_detail("[shader][reshade][detail] preset EffectSearchPaths[%zu]=%s\n",
+                            i, preset_search_paths[i]);
+        for (size_t i = 0; i < preset_texture_path_count; ++i)
+            diag_log_detail("[shader][reshade][detail] preset TextureSearchPaths[%zu]=%s\n",
+                            i, preset_texture_paths[i]);
+        for (size_t i = 0; i < preset_count; ++i)
+            diag_log_detail("[shader][reshade][detail] preset technique[%zu]=%s effect=%s\n",
+                            i, preset_items[i].technique_name, preset_items[i].effect_path);
     }
 
     /* Keep the base preset/effect key separate from external-image metadata. When a
@@ -2064,9 +2136,27 @@ void vk_reshade_poll(TexBackend *input) {
     const uint64_t base_key = key;
     key = reshade_hash_external_texture_files(key);
 
+    static bool detailed_was_enabled;
+    const bool detailed_now = diag_detailed_log_enabled();
+    const bool detailed_started = detailed_now && !detailed_was_enabled;
+    detailed_was_enabled = detailed_now;
+    if (detailed_started) {
+        diag_log_detail("[shader][reshade][detail] snapshot renderer=%s kind=%s effect=%s preset=%s runtime_ready=%u passes=%zu textures=%zu needs_depth=%u input=%ux%u format=%d\n",
+                        active_system, kind, relative, preset_relative, (unsigned)g_reshade.ready,
+                        g_reshade.pass_count, g_reshade.texture_count, (unsigned)g_reshade.needs_depth,
+                        input->width, input->height, input->format);
+    }
+
     if (g_reshade.key_valid && g_reshade.key == key) {
         return;
     }
+
+    diag_log_detail("[shader][reshade][detail] selection changed renderer=%s kind=%s effect=%s effect_valid=%u effect_bytes=%lld preset=%s preset_valid=%u preset_bytes=%lld input=%ux%u format=%d hdr=%u frame_generation=%u\n",
+                    active_system, kind, relative, (unsigned)source_ok,
+                    (long long)(source_ok ? effect_stat.st_size : 0),
+                    preset_relative, (unsigned)preset_ok, (long long)(preset_ok ? preset_stat.st_size : 0),
+                    input->width, input->height, input->format,
+                    (unsigned)hdr_output, (unsigned)framegen_output);
 
     bool had_runtime = g_reshade.ready || g_reshade.pass_count || g_reshade.uniform_size ||
                        g_reshade.backbuffers[0].allocated || g_reshade.backbuffers[1].allocated ||
@@ -2162,12 +2252,20 @@ void vk_reshade_poll(TexBackend *input) {
         LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets)\n",
             preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
             (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
+        diag_log_detail("[shader][reshade][detail] runtime ready mode=preset name=%s enabled_techniques=%zu passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u\n",
+                        preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
+                        g_reshade.uniform_size, (unsigned long long)g_reshade.estimated_target_bytes,
+                        (unsigned)g_reshade.needs_depth);
         return;
     }
 
     if (!valid_effect || !source_ok) {
         LOG("[shader][reshade] selected .fx file is missing, invalid, or exceeds %u MB; keeping stock image\n",
             (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
+        diag_log_detail("[shader][reshade][detail] effect fallback name=%s valid_name=%u file_ok=%u bytes=%lld size_limit=%u\n",
+                        effect_name, (unsigned)valid_effect, (unsigned)source_ok,
+                        (long long)(source_ok ? effect_stat.st_size : 0),
+                        (unsigned)RESHADE_MAX_EFFECT_BYTES);
         return;
     }
 
@@ -2175,6 +2273,8 @@ void vk_reshade_poll(TexBackend *input) {
                                  NULL, 0, NULL, NULL, 0, reason, sizeof reason)) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
             relative, reason[0] ? reason : "unsupported effect");
+        diag_log_detail("[shader][reshade][detail] effect compile failed name=%s reason=%s\n",
+                        relative, reason[0] ? reason : "unsupported effect");
         reshade_release(false);
         g_reshade.key = base_key;
         g_reshade.key_valid = true;
@@ -2187,6 +2287,10 @@ void vk_reshade_poll(TexBackend *input) {
     LOG("[shader][reshade] Vulkan multipass effect ready: %s (%zu pass(es), %zu texture(s), %llu KB targets)\n",
         relative, g_reshade.pass_count, g_reshade.texture_count,
         (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
+    diag_log_detail("[shader][reshade][detail] runtime ready mode=single-effect name=%s passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u\n",
+                    relative, g_reshade.pass_count, g_reshade.texture_count,
+                    g_reshade.uniform_size, (unsigned long long)g_reshade.estimated_target_bytes,
+                    (unsigned)g_reshade.needs_depth);
 }
 
 static TexBackend *pass_output_target(const ReshadePass *pass, int current_backbuffer,
