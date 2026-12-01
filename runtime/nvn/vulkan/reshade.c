@@ -25,6 +25,10 @@
 
 extern bool vk_window_hdr(void);
 extern bool vk_framegen_enabled(void);
+extern TexBackend *vk_present_depth_texture(void);
+extern const char *vk_present_depth_status(void);
+extern uint32_t vk_present_depth_level(void);
+extern uint32_t vk_present_depth_layer(void);
 
 #define RESHADE_MAX_BINDINGS 96
 #define RESHADE_MAX_SAMPLERS 96
@@ -43,6 +47,7 @@ typedef struct {
     VmaAllocation memory;
     bool allocated;
     bool external;
+    bool scene_depth;
     char source_path[1600];
     uint64_t source_file_size;
     int64_t source_mtime;
@@ -55,6 +60,7 @@ typedef struct {
     int32_t texture_index; /* -1 = the current COLOR/BackBuffer */
     VkSampler sampler;
     bool srgb;
+    bool scene_depth;
 } ReshadeSampler;
 
 typedef struct {
@@ -90,6 +96,7 @@ typedef struct {
     uint64_t key;
     bool key_valid;
     bool ready;
+    bool needs_depth;
     char effect_path[512];
     ReshadeTexture textures[RESHADE_MAX_TEXTURES];
     size_t texture_count;
@@ -406,6 +413,18 @@ static bool backbuffer_semantic(const MhguReshadeFxTextureInfo *texture) {
             same_text_ci(texture->name, "BackBufferTex") ||
             same_text_ci(texture->unique_name, "BackBuffer") ||
             same_text_ci(texture->unique_name, "BackBufferTex"));
+}
+
+static bool depth_semantic(const MhguReshadeFxTextureInfo *texture) {
+    if (!texture) return false;
+    if (same_text_ci(texture->semantic, "DEPTH") ||
+        same_text_ci(texture->semantic, "DEPTHBUFFER"))
+        return true;
+    return !texture->semantic[0] &&
+           (same_text_ci(texture->name, "DepthBuffer") ||
+            same_text_ci(texture->name, "DepthBufferTex") ||
+            same_text_ci(texture->unique_name, "DepthBuffer") ||
+            same_text_ci(texture->unique_name, "DepthBufferTex"));
 }
 
 static int find_texture_index(const char *name, size_t texture_base, size_t texture_count) {
@@ -1239,6 +1258,21 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
         }
         if (backbuffer_semantic(&texture->info)) continue;
 
+        /* DEPTH is supplied by the currently presented game scene, not an imported
+           Source file or an effect-owned render target. Capture happens in exec.c. */
+        if (depth_semantic(&texture->info)) {
+            if (texture->info.render_target || texture->info.storage_access ||
+                texture->info.type != 2) {
+                snprintf(reason, reason_capacity,
+                         "DEPTH texture '%s' must be a sampled 2D texture, not a render/storage target",
+                         texture->info.name);
+                return false;
+            }
+            texture->scene_depth = true;
+            g_reshade.needs_depth = true;
+            continue;
+        }
+
         if (texture->info.render_target) {
             if (texture->info.storage_access || texture->info.type != 2) {
                 snprintf(reason, reason_capacity, "render target '%s' is not a supported 2D color texture",
@@ -1321,7 +1355,7 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
 static bool resolve_sampler_texture(const char *texture_name,
                                     size_t texture_base, size_t texture_count,
                                     int32_t *texture_index, uint32_t *levels,
-                                    bool *is_backbuffer,
+                                    bool *is_backbuffer, bool *is_depth,
                                     char *reason, size_t reason_capacity) {
     int index = find_texture_index(texture_name, texture_base, texture_count);
     if (index < 0) {
@@ -1329,6 +1363,20 @@ static bool resolve_sampler_texture(const char *texture_name,
         return false;
     }
     ReshadeTexture *texture = &g_reshade.textures[index];
+    if (is_depth) *is_depth = false;
+    if (texture->scene_depth || depth_semantic(&texture->info)) {
+        if (texture->info.type != 2 || texture->info.render_target ||
+            texture->info.storage_access) {
+            snprintf(reason, reason_capacity, "DEPTH sampler '%s' has an unsupported texture declaration",
+                     texture_name);
+            return false;
+        }
+        *texture_index = -2; /* current game depth attachment from exec.c */
+        *levels = 1;
+        *is_backbuffer = false;
+        if (is_depth) *is_depth = true;
+        return true;
+    }
     if (backbuffer_semantic(&texture->info)) {
         if (texture->info.type != 2 || texture->info.storage_access) {
             snprintf(reason, reason_capacity, "COLOR/BackBuffer '%s' has an unsupported texture type",
@@ -1387,21 +1435,29 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
 
         ReshadeSampler *sampler = &pass->samplers[pass->sampler_count];
         uint32_t source_levels = 1;
-        bool is_backbuffer = false;
+        bool is_backbuffer = false, is_depth = false;
         if (!resolve_sampler_texture(sampler_info.texture_name, texture_base, texture_count,
-                                     &sampler->texture_index, &source_levels, &is_backbuffer,
+                                     &sampler->texture_index, &source_levels, &is_backbuffer, &is_depth,
                                      reason, reason_capacity))
             return false;
         sampler->binding = sampler_binding.binding;
+        sampler->scene_depth = is_depth;
         sampler->srgb = sampler_info.srgb != 0;
-        VkFormat source_format = is_backbuffer ? g_reshade.backbuffer_format
-                                               : g_reshade.textures[sampler->texture_index].backend.format;
-        bool view_ok = true;
-        (void)view_format(source_format, sampler->srgb, &view_ok);
-        if (!view_ok) {
-            snprintf(reason, reason_capacity, "sampler '%s' requests an unavailable sRGB view",
+        if (is_depth && sampler->srgb) {
+            snprintf(reason, reason_capacity, "DEPTH sampler '%s' cannot request an sRGB view",
                      sampler_info.name);
             return false;
+        }
+        if (!is_depth) {
+            VkFormat source_format = is_backbuffer ? g_reshade.backbuffer_format
+                                                   : g_reshade.textures[sampler->texture_index].backend.format;
+            bool view_ok = true;
+            (void)view_format(source_format, sampler->srgb, &view_ok);
+            if (!view_ok) {
+                snprintf(reason, reason_capacity, "sampler '%s' requests an unavailable sRGB view",
+                         sampler_info.name);
+                return false;
+            }
         }
         sampler->sampler = create_reshade_sampler(&sampler_info, source_levels);
         if (!sampler->sampler) {
@@ -2146,6 +2202,7 @@ static TexBackend *pass_output_target(const ReshadePass *pass, int current_backb
 
 static TexBackend *sampler_source(const ReshadeSampler *sampler,
                                   TexBackend *current_color) {
+    if (sampler->texture_index == -2) return vk_present_depth_texture();
     if (sampler->texture_index < 0) return current_color;
     if ((size_t)sampler->texture_index >= g_reshade.texture_count) return NULL;
     ReshadeTexture *texture = &g_reshade.textures[sampler->texture_index];
@@ -2215,11 +2272,18 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
         TexBackend *source = sampler_source(sampler, current_color);
         if (!source || !source->image || source == output) return false;
         bool view_ok = true;
-        VkFormat fmt = view_format(source->format, sampler->srgb, &view_ok);
-        if (!view_ok) return false;
+        VkFormat fmt = sampler->scene_depth ? source->format
+                                            : view_format(source->format, sampler->srgb, &view_ok);
+        VkImageAspectFlags aspect = sampler->scene_depth ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                         : VK_IMAGE_ASPECT_COLOR_BIT;
+        uint32_t base_level = sampler->scene_depth ? vk_present_depth_level() : 0;
+        uint32_t base_layer = sampler->scene_depth ? vk_present_depth_layer() : 0;
+        if (!view_ok || (sampler->scene_depth && !(source->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) ||
+            base_level >= source->levels || base_layer >= source->layers)
+            return false;
         VkImageView view = vk_image_view(source, VK_IMAGE_VIEW_TYPE_2D, fmt,
-                                         0, source->levels, 0, 1,
-                                         identity, VK_IMAGE_ASPECT_COLOR_BIT);
+                                         base_level, 1, base_layer, 1,
+                                         identity, aspect);
         if (!view) return false;
         image_infos[i] = (VkDescriptorImageInfo){
             .sampler = sampler->sampler, .imageView = view,
@@ -2307,6 +2371,10 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
 
 static bool g_reshade_output_active;
 
+bool vk_reshade_needs_depth(void) {
+    return g_reshade.needs_depth;
+}
+
 bool vk_reshade_output_active(void) {
     return g_reshade_output_active;
 }
@@ -2316,6 +2384,21 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
     if (!g_reshade.ready || !g_reshade.pass_count || !cb || !input || !input->image ||
         input->aspect != VK_IMAGE_ASPECT_COLOR_BIT || vk_framegen_enabled())
         return input;
+
+    if (g_reshade.needs_depth) {
+        TexBackend *depth = vk_present_depth_texture();
+        static bool waiting_for_depth_reported;
+        if (!depth || !depth->image || !(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+            if (!waiting_for_depth_reported) {
+                LOG("[shader][reshade] waiting for the paired scene DEPTH texture (capture status: %s); "
+                    "preserving the original game image until it is available\\n",
+                    vk_present_depth_status());
+                waiting_for_depth_reported = true;
+            }
+            return input;
+        }
+        waiting_for_depth_reported = false;
+    }
 
     VkDescriptorBufferInfo uniform_info = {0};
     const VkDescriptorBufferInfo *uniform_binding = NULL;

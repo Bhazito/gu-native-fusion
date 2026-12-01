@@ -8,3 +8,5 @@
 void vk_reshade_poll(TexBackend *input);
 TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input);
 bool vk_reshade_output_active(void);
+/* True when an enabled ReShade effect samples the current scene depth. */
+bool vk_reshade_needs_depth(void);

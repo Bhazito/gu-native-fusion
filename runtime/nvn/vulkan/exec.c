@@ -8295,7 +8295,26 @@ void vk_present_depth_reset(void) {
 }
 
 bool vk_present_shader_needs_depth(void) {
-    return user_shader != VK_NULL_HANDLE && user_shader_uses_depth;
+    return (user_shader != VK_NULL_HANDLE && user_shader_uses_depth) ||
+           vk_reshade_needs_depth();
+}
+
+TexBackend *vk_present_depth_texture(void) {
+    return user_depth_target && user_depth_reason &&
+           strcmp(user_depth_reason, "captured") == 0
+        ? user_depth_target : NULL;
+}
+
+const char *vk_present_depth_status(void) {
+    return user_depth_reason ? user_depth_reason : "unknown";
+}
+
+uint32_t vk_present_depth_level(void) {
+    return user_depth_level;
+}
+
+uint32_t vk_present_depth_layer(void) {
+    return user_depth_layer;
 }
 
 // Capture only the depth attachment paired with the game colour image being presented.
