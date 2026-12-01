@@ -93,8 +93,6 @@ int mhgu_reshade_fx_get_entry_point(const MhguReshadeFx *effect,
                                     size_t index,
                                     MhguReshadeFxEntryPointInfo *out);
 
-/* Returns 0 on success, -1 for an unknown entry point or compile error,
- * and -2 when output_capacity is too small. required_capacity includes NUL. */
 typedef struct {
     uint32_t binding;
     uint32_t index;
@@ -149,6 +147,8 @@ int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
                                          void *output, size_t output_capacity,
                                          size_t *required_capacity);
 
+/* Returns 0 on success, -1 for an unknown entry point or compile error,
+ * and -2 when output_capacity is too small. required_capacity includes NUL. */
 int mhgu_reshade_fx_get_glsl(const MhguReshadeFx *effect,
                              const char *entry_point,
                              char *output,

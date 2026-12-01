@@ -383,10 +383,13 @@ int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
         const bool matrix = columns > 1;
         const bool array = type.is_array();
         const uint32_t array_count = array ? type.array_length : 1;
+        // Unsized uniform arrays cannot be represented safely by this fixed-size host block.
+        if (array && (array_count == 0 || array_count == UINT32_MAX)) return -1;
         const size_t element_bytes = matrix ? static_cast<size_t>(rows) * 16u
                                             : static_cast<size_t>(rows) * 4u;
         const size_t stride = array ? ((element_bytes + 15u) & ~size_t(15u)) : element_bytes;
         const uint32_t components = rows * columns;
+        const size_t uniform_end = std::min(required, static_cast<size_t>(uniform.offset) + uniform.size);
 
         for (uint32_t a = 0; a < array_count; ++a) {
             const reshadefx::constant *value = &uniform.initializer_value;
@@ -399,7 +402,7 @@ int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
                     ? static_cast<size_t>(c / rows) * 16u + static_cast<size_t>(c % rows) * 4u
                     : static_cast<size_t>(c) * 4u;
                 const size_t dst = static_cast<size_t>(uniform.offset) + static_cast<size_t>(a) * stride + component_offset;
-                if (dst > required || required - dst < 4u) return -1;
+                if (dst > uniform_end || uniform_end - dst < 4u) return -1;
                 switch (type.base) {
                 case reshadefx::type::t_bool:
                 case reshadefx::type::t_int:
