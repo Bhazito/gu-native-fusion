@@ -2699,7 +2699,7 @@ static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() 
                     LOG("[shader][reshade] parsed preset %s: %zu technique(s), %zu effect source(s), %zu missing, %zu unsupported\n",
                         preset_path.filename().string().c_str(), g_reshade_preset_info->techniques.size(),
                         g_reshade_preset_info->source_effect_count, g_reshade_preset_info->missing_technique_count,
-                        g_reshade_preset_info->unsupported_effect_count);
+                        g_reshade_preset_info->unsupported_technique_count);
                 } else {
                     g_reshade_preset_info.reset();
                     g_reshade_preset_load_error = error.empty() ? "Preset could not be parsed" : error;
@@ -3161,7 +3161,7 @@ void user_shader_rows(std::vector<Row> &r) {
                 char summary[180];
                 snprintf(summary, sizeof summary, "%zu technique(s), %zu effect source(s), %zu missing technique(s), %zu unsupported",
                          preset->techniques.size(), preset->source_effect_count,
-                         preset->missing_technique_count, preset->unsupported_effect_count);
+                         preset->missing_technique_count, preset->unsupported_technique_count);
                 note(r, "shader.preset.summary", summary);
                 if (renderer != "reshade" || active_reshade_kind() != "preset") {
                     action(r, "shader.preset.activate", en_es("Activate ReShade preset", "Activar preset ReShade"),
