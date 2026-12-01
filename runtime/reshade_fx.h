@@ -153,6 +153,14 @@ int mhgu_reshade_fx_get_pass_storage_binding(const MhguReshadeFx *effect,
 int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
                                          void *output, size_t output_capacity,
                                          size_t *required_capacity);
+/* Applies one ReShade preset value to a named uniform in an existing std140 block.
+ * Returns 0 when applied, 1 when the name is not a numeric uniform in this effect,
+ * and -1 when the value or the target layout is invalid. */
+int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
+                                        const char *uniform_name,
+                                        const char *value,
+                                        void *uniform_storage,
+                                        size_t storage_capacity);
 
 /* Returns one entry point as native Vulkan SPIR-V words.
  * Query required_words with output=NULL and output_capacity_words=0 first.

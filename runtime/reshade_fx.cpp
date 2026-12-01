@@ -1,6 +1,11 @@
 #include "reshade_fx.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <vector>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -451,6 +456,123 @@ int mhgu_reshade_fx_copy_uniform_storage(const MhguReshadeFx *effect,
                     // Unsupported scalar types remain zero-initialized.
                     break;
                 }
+            }
+        }
+    }
+    return 0;
+}
+
+int mhgu_reshade_fx_apply_uniform_value(const MhguReshadeFx *effect,
+                                        const char *uniform_name,
+                                        const char *value,
+                                        void *uniform_storage,
+                                        size_t storage_capacity) {
+    if (!effect || !effect->backend || !uniform_name || !*uniform_name ||
+        !value || !uniform_storage)
+        return -1;
+
+    const auto &module = effect->backend->module();
+    const auto it = std::find_if(module.uniforms.begin(), module.uniforms.end(),
+        [&](const reshadefx::uniform &uniform) {
+            if (uniform.name.size() != std::strlen(uniform_name)) return false;
+            return std::equal(uniform.name.begin(), uniform.name.end(), uniform_name,
+                [](char a, char b) {
+                    return static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(a))) ==
+                           static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(b)));
+                });
+        });
+    if (it == module.uniforms.end()) return 1;
+
+    const auto &uniform = *it;
+    const auto &type = uniform.type;
+    if (!type.is_numeric()) return 1;
+
+    const uint32_t rows = type.rows ? type.rows : 1;
+    const uint32_t columns = type.cols ? type.cols : 1;
+    const bool matrix = columns > 1;
+    const bool array = type.is_array();
+    const uint32_t array_count = array ? type.array_length : 1;
+    if (!rows || !columns || (array && (array_count == 0 || array_count == UINT32_MAX)))
+        return -1;
+
+    const uint64_t components_per_element = static_cast<uint64_t>(rows) * columns;
+    const uint64_t required_values = components_per_element * array_count;
+    if (!required_values || required_values > 4096) return -1;
+
+    std::vector<double> parsed;
+    parsed.reserve(static_cast<size_t>(required_values));
+    const char *cursor = value;
+    while (*cursor) {
+        while (std::isspace(static_cast<unsigned char>(*cursor))) ++cursor;
+        if (!*cursor) break;
+        if (parsed.size() >= required_values) return -1;
+
+        errno = 0;
+        char *end = nullptr;
+        const double number = std::strtod(cursor, &end);
+        if (end == cursor || errno == ERANGE || !std::isfinite(number)) return -1;
+        parsed.push_back(number);
+        cursor = end;
+
+        while (std::isspace(static_cast<unsigned char>(*cursor))) ++cursor;
+        if (!*cursor) break;
+        if (*cursor != ',') return -1;
+        ++cursor;
+    }
+    if (parsed.size() != required_values) return -1;
+
+    const size_t element_bytes = matrix ? static_cast<size_t>(rows) * 16u
+                                        : static_cast<size_t>(rows) * 4u;
+    const size_t stride = array ? ((element_bytes + 15u) & ~size_t(15u)) : element_bytes;
+    if (uniform.offset > storage_capacity ||
+        uniform.size > storage_capacity - uniform.offset)
+        return -1;
+    const size_t uniform_end = static_cast<size_t>(uniform.offset) + uniform.size;
+    auto *bytes = static_cast<uint8_t *>(uniform_storage);
+
+    for (uint32_t a = 0; a < array_count; ++a) {
+        for (uint32_t c = 0; c < components_per_element; ++c) {
+            const size_t component_offset = matrix
+                ? static_cast<size_t>(c / rows) * 16u + static_cast<size_t>(c % rows) * 4u
+                : static_cast<size_t>(c) * 4u;
+            const size_t dst = static_cast<size_t>(uniform.offset) +
+                               static_cast<size_t>(a) * stride + component_offset;
+            if (dst > uniform_end || uniform_end - dst < 4u ||
+                dst > storage_capacity || storage_capacity - dst < 4u)
+                return -1;
+
+            const double number = parsed[static_cast<size_t>(a) * components_per_element + c];
+            switch (type.base) {
+            case reshadefx::type::t_bool: {
+                const int32_t result = number != 0.0 ? 1 : 0;
+                std::memcpy(bytes + dst, &result, sizeof result);
+                break;
+            }
+            case reshadefx::type::t_int:
+            case reshadefx::type::t_min16int: {
+                if (number < static_cast<double>(INT32_MIN) ||
+                    number > static_cast<double>(INT32_MAX)) return -1;
+                const int32_t result = static_cast<int32_t>(number);
+                std::memcpy(bytes + dst, &result, sizeof result);
+                break;
+            }
+            case reshadefx::type::t_uint:
+            case reshadefx::type::t_min16uint: {
+                if (number < 0.0 || number > static_cast<double>(UINT32_MAX)) return -1;
+                const uint32_t result = static_cast<uint32_t>(number);
+                std::memcpy(bytes + dst, &result, sizeof result);
+                break;
+            }
+            case reshadefx::type::t_float:
+            case reshadefx::type::t_min16float: {
+                if (number < -static_cast<double>(std::numeric_limits<float>::max()) ||
+                    number > static_cast<double>(std::numeric_limits<float>::max())) return -1;
+                const float result = static_cast<float>(number);
+                std::memcpy(bytes + dst, &result, sizeof result);
+                break;
+            }
+            default:
+                return 1;
             }
         }
     }
