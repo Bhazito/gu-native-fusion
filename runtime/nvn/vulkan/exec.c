@@ -8376,8 +8376,9 @@ static void reshade_depth_capture_report(const char *source_kind) {
 }
 
 // Capture the current paired attachment when possible. If presentation state has
-// already unbound DEPTH, fall back only to a depth-tested full-picture draw paired
-// with this exact colour image.
+// already unbound DEPTH, use the depth-tested full-picture candidate from this presentation:
+// prefer exact colour identity, but allow a same-extent pair if a final blit changed the colour
+// texture object before presentation.
 void vk_present_depth_capture(NvnTexture *colour) {
     const NvnTexture *candidate_colour = reshade_depth_candidate_colour;
     TexBackend *candidate_colour_backend = reshade_depth_candidate_colour_backend;
