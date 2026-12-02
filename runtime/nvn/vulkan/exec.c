@@ -2352,6 +2352,96 @@ static uint32_t pass_natt;
 // pass_want_depth: what the pass began for
 static bool pass_models, pass_want_depth, ms_want_depth;
 
+/* Bounded one-frame guest render chronology, armed by the first presentation needing depth. */
+#define RESHADE_ORDER_TRACE_MAX_PASSES 192
+typedef struct {
+    uint32_t ordinal, width, height, samples, ncolor, draws;
+    uint32_t depth_test_draws, depth_write_draws, blend_draws, scissor_draws;
+    uint32_t unique_fs, unique_textures;
+    uint32_t color_width, color_height, depth_width, depth_height;
+    VkFormat depth_format;
+    uint64_t color_id, depth_id;
+    uint64_t fs[4], textures[6];
+    bool models;
+} ReshadeOrderPassTrace;
+static ReshadeOrderPassTrace reshade_order_trace[RESHADE_ORDER_TRACE_MAX_PASSES];
+static bool reshade_order_trace_started, reshade_order_trace_active;
+static uint32_t reshade_order_trace_pass_count, reshade_order_trace_dropped;
+static int reshade_order_trace_current = -1;
+
+static void reshade_order_trace_begin_pass(void) {
+    if (!reshade_order_trace_active) return;
+    if (reshade_order_trace_pass_count >= RESHADE_ORDER_TRACE_MAX_PASSES) {
+        reshade_order_trace_dropped++;
+        reshade_order_trace_current = -1;
+        return;
+    }
+    const uint32_t index = reshade_order_trace_pass_count++;
+    ReshadeOrderPassTrace *p = &reshade_order_trace[index];
+    memset(p, 0, sizeof *p);
+    p->ordinal = index;
+    p->width = pass_w;
+    p->height = pass_h;
+    p->samples = pass_samples;
+    p->ncolor = pass_ncolor;
+    p->depth_format = pass_depth;
+    p->models = pass_models;
+    if (st.rt.ncolor > 0 && st.rt.color[0]) {
+        p->color_id = st.rt.color[0]->debug_id;
+        p->color_width = st.rt.color[0]->width;
+        p->color_height = st.rt.color[0]->height;
+    }
+    if (st.rt.depth) {
+        p->depth_id = st.rt.depth->debug_id;
+        p->depth_width = st.rt.depth->width;
+        p->depth_height = st.rt.depth->height;
+    }
+    reshade_order_trace_current = (int)index;
+}
+
+static void reshade_order_trace_end_pass(void) {
+    if (reshade_order_trace_active) reshade_order_trace_current = -1;
+}
+
+static void reshade_order_trace_frame_boundary(void) {
+    /* If Detailed Log is toggled off mid-capture, still close at the next boundary. */
+    if (!reshade_order_trace_active && !diag_detailed_log_enabled()) return;
+    if (!reshade_order_trace_started) {
+        reshade_order_trace_started = true;
+        reshade_order_trace_active = true;
+        reshade_order_trace_pass_count = 0;
+        reshade_order_trace_dropped = 0;
+        reshade_order_trace_current = -1;
+        LOG("[vk-pass-order] armed: recording the next guest frame (max %u passes)\n",
+            RESHADE_ORDER_TRACE_MAX_PASSES);
+        return;
+    }
+    if (!reshade_order_trace_active) return;
+    reshade_order_trace_active = false;
+    reshade_order_trace_current = -1;
+    LOG("[vk-pass-order] one-frame capture complete: passes=%u dropped=%u\n",
+        reshade_order_trace_pass_count, reshade_order_trace_dropped);
+    for (uint32_t i = 0; i < reshade_order_trace_pass_count; i++) {
+        const ReshadeOrderPassTrace *p = &reshade_order_trace[i];
+        LOG("[vk-pass-order] pass=%u area=%ux%u samples=%u colours=%u models_hint=%u "
+            "colour=#%llu(%ux%u) depth=#%llu(%ux%u fmt=%d) "
+            "draws=%u ztest=%u zwrite=%u blend=%u scissor=%u "
+            "fs_unique=%u fs=%016llx,%016llx,%016llx,%016llx "
+            "tex_unique=%u tex=#%llu,#%llu,#%llu,#%llu,#%llu,#%llu\n",
+            p->ordinal, p->width, p->height, p->samples, p->ncolor, (unsigned)p->models,
+            (unsigned long long)p->color_id, p->color_width, p->color_height,
+            (unsigned long long)p->depth_id, p->depth_width, p->depth_height, (int)p->depth_format,
+            p->draws, p->depth_test_draws, p->depth_write_draws, p->blend_draws, p->scissor_draws,
+            p->unique_fs,
+            (unsigned long long)p->fs[0], (unsigned long long)p->fs[1],
+            (unsigned long long)p->fs[2], (unsigned long long)p->fs[3],
+            p->unique_textures,
+            (unsigned long long)p->textures[0], (unsigned long long)p->textures[1],
+            (unsigned long long)p->textures[2], (unsigned long long)p->textures[3],
+            (unsigned long long)p->textures[4], (unsigned long long)p->textures[5]);
+    }
+}
+
 void vk_end_pass(void) {
     if (!in_pass) return;
     ui_group_end();
