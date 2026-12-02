@@ -6,6 +6,7 @@
 
 #include "../forge.h"
 #include "../kernel.h"
+#include "../diag.h"
 #include "nvn.h"
 
 static uint64_t next_debug_id = 1;
@@ -355,7 +356,25 @@ NVN(nvnTextureFinalize) {
 }
 NVN(nvnTextureSetDebugLabel) {
     NvnTexture *t = HOST(NvnTexture, A(0));
-    if (t && A(1)) strncpy(t->label, (const char *)AP(1), sizeof t->label - 1);
+    if (t && A(1)) {
+        const char *label = (const char *)AP(1);
+        bool changed = strncmp(t->label, label, sizeof t->label - 1) != 0;
+        strncpy(t->label, label, sizeof t->label - 1);
+        t->label[sizeof t->label - 1] = 0;
+        if (changed && diag_detailed_log_enabled()) {
+            char safe[sizeof t->label];
+            size_t n = 0;
+            while (n + 1 < sizeof safe && t->label[n]) {
+                unsigned char c = (unsigned char)t->label[n];
+                safe[n] = (c >= 32 && c < 127) ? (char)c : '_';
+                n++;
+            }
+            safe[n] = 0;
+            diag_log_detail("[vk-texlabel] tex#%llu label=\"%s\" addr=%llx size=%ux%u fmt=%#x target=%u levels=%u\\n",
+                            (unsigned long long)t->debug_id, safe, (unsigned long long)t->addr,
+                            t->width, t->height, t->format, t->target, t->levels);
+        }
+    }
 }
 #define TEX HOST(NvnTexture, A(0))
 NVN(nvnTextureGetFlags) { RET(TEX->flags); }

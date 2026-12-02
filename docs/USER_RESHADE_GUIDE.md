@@ -154,6 +154,7 @@ Useful ReShade log records include:
 | `depth capture status` | Whether scene depth was captured, source pairing and rejection reason |
 | `depth candidate rejected` | Presented image, candidate colour/depth extents, formats, mip/layer, pass sample count and FSR mapping when same-frame pairing fails |
 | `[vk-texbind]` | First-seen texture descriptor bindings: NVN debug ID/address/label, shader stage/code, pool slots, view, sampler, render-target attachments and depth/blend state (bounded, event-based) |
+| `[vk-texlabel]` | NVN texture debug-label changes, with texture ID, storage address, dimensions, format and target |
 | `technique skipped for missing depth` | Depth-dependent technique skipped while other techniques can continue |
 | `technique execution rollback` | Pass failure and the technique whose output was discarded |
 | `memory budget reached` | Technique that hit the budget, retained techniques and whether a lower-scale retry is scheduled |
