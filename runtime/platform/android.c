@@ -68,6 +68,14 @@
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
 
+JNIEXPORT void JNICALL Java_com_mhgu_recomp_ShaderImportActivity_nativeShaderImportDiagnostic(
+        JNIEnv *env, jclass cls, jstring message) {
+    (void)cls;
+    const char *detail = message ? (*env)->GetStringUTFChars(env, message, NULL) : NULL;
+    diag_log_detail("[shader][import][detail] %s\n", detail ? detail : "<empty>");
+    if (detail) (*env)->ReleaseStringUTFChars(env, message, detail);
+}
+
 JNIEXPORT void JNICALL Java_com_mhgu_recomp_ShaderImportActivity_nativeShaderFilesChanged(
         JNIEnv *env, jclass cls, jstring importer_home, jstring summary) {
     (void)cls;

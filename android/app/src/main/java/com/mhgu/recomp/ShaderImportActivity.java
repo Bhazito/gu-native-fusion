@@ -36,11 +36,22 @@ public final class ShaderImportActivity extends Activity {
     private static final int MAX_NESTED_ZIP_DEPTH = 3;
 
     private static native void nativeShaderFilesChanged(String homeRoot, String summary);
+    private static native void nativeShaderImportDiagnostic(String message);
+
+    private static void detail(String message) {
+        try {
+            nativeShaderImportDiagnostic(message == null ? "" : message);
+        } catch (UnsatisfiedLinkError e) {
+            Log.i(TAG, "DetailedLog import diagnostic unavailable: " + message);
+        }
+    }
 
     private void notifyShaderFilesChanged(File shaderRoot, String summary) throws Exception {
         File home = shaderRoot == null ? null : shaderRoot.getParentFile();
         if (home == null) throw new Exception("The selected shader folder has no application home.");
-        nativeShaderFilesChanged(home.getCanonicalPath(), summary == null ? "" : summary);
+        String canonicalHome = home.getCanonicalPath();
+        detail("import refresh request home=" + canonicalHome + "; " + summary);
+        nativeShaderFilesChanged(canonicalHome, summary == null ? "" : summary);
     }
 
     @Override
@@ -49,6 +60,7 @@ public final class ShaderImportActivity extends Activity {
         AppHome.ensure(this);
         File selectedHome = AppHome.home(this);
         Log.i(TAG, "shader importer application home=" + selectedHome.getAbsolutePath());
+        detail("import activity ready home=" + selectedHome.getAbsolutePath());
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         pick.addCategory(Intent.CATEGORY_OPENABLE);
         pick.setType("*/*");
@@ -102,6 +114,7 @@ public final class ShaderImportActivity extends Activity {
                 }
             } catch (Exception e) {
                 Log.e(TAG, "shader/preset import: " + e);
+                detail("shader/preset import failed reason=" + e.getMessage());
                 Toast.makeText(this, "Import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
@@ -387,6 +400,7 @@ public final class ShaderImportActivity extends Activity {
 
                 String lower = relative.toLowerCase(Locale.ROOT);
                 if (lower.endsWith(".zip")) {
+                    detail("nested ZIP discovered path=" + relative + "; depth=" + depth);
                     if (depth >= MAX_NESTED_ZIP_DEPTH)
                         throw new Exception("Nested ZIP depth exceeds the supported limit at " + relative);
                     File nestedArchive = new File(scratch, "nested-" + stats.entries + ".zip");
@@ -619,6 +633,8 @@ public final class ShaderImportActivity extends Activity {
 
         PackImportStats stats = new PackImportStats();
         boolean installed = false;
+        detail("ReShade package import begin name=" + archiveName + "; staging=" + staging.getAbsolutePath() +
+                "; target=" + new File(libraryRoot, archiveName).getAbsolutePath());
         try {
             try (InputStream raw = getContentResolver().openInputStream(uri)) {
                 if (raw == null) throw new Exception("Cannot read the selected ZIP file.");
@@ -630,6 +646,7 @@ public final class ShaderImportActivity extends Activity {
 
             LibraryValidation staged = validateLibrary(staging);
             compareLibraryValidation(stats, staged);
+            detail("ReShade staging read-back passed package=" + archiveName + "; " + staged.summary());
             Log.i(TAG, "ReShade staging read-back passed: " + archiveName + ", " + staged.summary());
 
             File target = new File(libraryRoot, archiveName);
@@ -659,6 +676,8 @@ public final class ShaderImportActivity extends Activity {
             }
 
             installed = true;
+            detail("ReShade final install read-back passed package=" + archiveName + "; " +
+                    installedValidation.summary() + "; path=" + target.getAbsolutePath());
             if (hadTarget && backup.exists()) {
                 removeTree(backup);
                 if (backup.exists()) Log.w(TAG, "valid new library installed, but old backup could not be removed: " + backup);
