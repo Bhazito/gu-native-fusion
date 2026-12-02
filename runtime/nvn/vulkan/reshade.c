@@ -2295,6 +2295,26 @@ static bool reflected_image_dimensions_match(const VkBindingInfo *bindings, int 
                      item->binding, item->image_dim, texture_type, expected_dim);
             return false;
         }
+        const char *texture_name = "BackBuffer";
+        if (item->set == 1u) {
+            for (size_t j = 0; j < pass->sampler_count; ++j) {
+                if (pass->samplers[j].binding != item->binding) continue;
+                const int32_t index = pass->samplers[j].texture_index;
+                texture_name = index == -2 ? "DEPTH" :
+                    index < 0 ? "BackBuffer" : g_reshade.textures[index].info.unique_name;
+                break;
+            }
+        } else {
+            for (size_t j = 0; j < pass->storage_binding_count; ++j) {
+                if (pass->storage_bindings[j].binding != item->binding) continue;
+                texture_name = g_reshade.textures[pass->storage_bindings[j].texture_index].info.unique_name;
+                break;
+            }
+        }
+        diag_log_detail("[shader][reshade][detail] image dimension match technique=%s pass=%s set=%u binding=%u texture=%s type=%d spv_dim=%u image_view_type=%u\n",
+                        pass->technique_name, pass->pass_name, item->set, item->binding,
+                        texture_name, texture_type, item->image_dim,
+                        (unsigned)reshade_texture_view_type(texture_type));
     }
     return true;
 }
@@ -2451,9 +2471,10 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
         target->binding = binding.binding;
         target->texture_index = texture_index;
         target->level = storage.level;
-        diag_log_detail("[shader][reshade][detail] compute storage technique=%s pass=%s name=%s texture=%s binding=%u mip=%u extent=%ux%u vk_format=%d\n",
+        diag_log_detail("[shader][reshade][detail] compute storage technique=%s pass=%s name=%s texture=%s texture_type=%d view_type=%u binding=%u mip=%u extent=%ux%u vk_format=%d\n",
                         pass->technique_name, pass->pass_name, storage.name,
-                        texture->info.unique_name, target->binding, target->level,
+                        texture->info.unique_name, texture->info.type,
+                        (unsigned)texture->backend.base_type, target->binding, target->level,
                         texture->backend.width, texture->backend.height, texture->backend.format);
     }
 
@@ -3935,7 +3956,7 @@ static bool execute_compute_pass(VkCommandBuffer cb, ReshadePass *pass,
         if (!texture->allocated || !image->image || !texture->info.storage_access ||
             image->samples != VK_SAMPLE_COUNT_1_BIT ||
             !(image->aspect & VK_IMAGE_ASPECT_COLOR_BIT))
-            return execute_pass_fail(failure_reason, failure_capacity, "compute storage target is no longer a valid single-sample 2D storage image");
+            return execute_pass_fail(failure_reason, failure_capacity, "compute storage target is no longer a valid single-sample 1D/2D storage image");
         if (binding->level >= image->levels)
             return execute_pass_fail(failure_reason, failure_capacity, "compute storage mip level is outside the target image");
         VkImageView image_view = vk_image_view(image, image->base_type,
