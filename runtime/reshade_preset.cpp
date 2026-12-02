@@ -2,8 +2,10 @@
 #include "reshade_preset_runtime.h"
 
 #include "reshade_fx.h"
+#include "diag.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstdio>
 #include <cstddef>
@@ -571,6 +573,10 @@ std::vector<std::filesystem::path> effect_include_roots(
 std::string compile_effect(const std::filesystem::path &path,
                            const std::vector<std::filesystem::path> &include_roots,
                            std::vector<std::string> &techniques) {
+    const auto compile_started = std::chrono::steady_clock::now();
+    techniques.clear();
+    diag_log_detail("[shader][reshade][detail] preset FX validation begin path=%s include_roots=%zu\n",
+                    path.string().c_str(), include_roots.size());
     char diagnostic[4096] = {};
     std::vector<std::string> include_path_strings;
     std::vector<const char *> include_path_ptrs;
@@ -588,7 +594,14 @@ std::string compile_effect(const std::filesystem::path &path,
     MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(path.string().c_str(), &environment,
                                                          include_path_ptrs.data(), include_path_ptrs.size(),
                                                          diagnostic, sizeof diagnostic);
-    if (!effect) return diagnostic[0] ? diagnostic : "ReShade FX compiler rejected this effect";
+    if (!effect) {
+        const std::string failure = diagnostic[0] ? diagnostic : "ReShade FX compiler rejected this effect";
+        const double elapsed_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - compile_started).count();
+        diag_log_detail("[shader][reshade][detail] preset FX validation failed path=%s elapsed_ms=%.2f reason=%s\n",
+                        path.string().c_str(), elapsed_ms, failure.c_str());
+        return failure;
+    }
     const size_t count = mhgu_reshade_fx_technique_count(effect);
     for (size_t i = 0; i < count; ++i) {
         MhguReshadeFxTechniqueInfo info = {};
@@ -596,6 +609,10 @@ std::string compile_effect(const std::filesystem::path &path,
             techniques.emplace_back(info.name);
     }
     mhgu_reshade_fx_destroy(effect);
+    const double elapsed_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - compile_started).count();
+    diag_log_detail("[shader][reshade][detail] preset FX validation complete path=%s techniques=%zu elapsed_ms=%.2f\n",
+                    path.string().c_str(), techniques.size(), elapsed_ms);
     return techniques.empty() ? "effect contains no usable techniques" : std::string();
 }
 
@@ -666,8 +683,15 @@ bool load_preset(const std::filesystem::path &preset_path,
                  std::string &error) {
     out = {};
     error.clear();
+    const auto preset_started = std::chrono::steady_clock::now();
+    diag_log_detail("[shader][reshade][detail] preset load begin path=%s shader_root=%s\n",
+                    preset_path.string().c_str(), shader_root.string().c_str());
     std::string text;
-    if (!read_text(preset_path, MAX_PRESET_BYTES, text, error)) return false;
+    if (!read_text(preset_path, MAX_PRESET_BYTES, text, error)) {
+        diag_log_detail("[shader][reshade][detail] preset read failed path=%s reason=%s\n",
+                        preset_path.string().c_str(), error.c_str());
+        return false;
+    }
 
     std::vector<IniItem> items;
     if (!parse_ini(text, items, error)) return false;
@@ -732,6 +756,15 @@ bool load_preset(const std::filesystem::path &preset_path,
 
     const auto effect_roots = build_search_roots(preset_path, shader_root, out.effect_search_paths);
     const auto texture_roots = build_search_roots(preset_path, shader_root, out.texture_search_paths);
+    diag_log_detail("[shader][reshade][detail] preset search roots effect_roots=%zu texture_roots=%zu declared_effect_paths=%zu declared_texture_paths=%zu techniques=%zu parameters=%zu\n",
+                    effect_roots.size(), texture_roots.size(), out.effect_search_paths.size(),
+                    out.texture_search_paths.size(), technique_names.size(), out.parameters.size());
+    for (size_t i = 0; i < effect_roots.size() && i < 64; ++i)
+        diag_log_detail("[shader][reshade][detail] resolved EffectSearchPaths[%zu]=%s\n",
+                        i, effect_roots[i].string().c_str());
+    for (size_t i = 0; i < texture_roots.size() && i < 64; ++i)
+        diag_log_detail("[shader][reshade][detail] resolved TextureSearchPaths[%zu]=%s\n",
+                        i, texture_roots[i].string().c_str());
     std::vector<std::filesystem::path> effect_files;
     enumerate_fx_files(effect_roots, effect_files);
     out.source_effect_count = effect_files.size();
@@ -758,6 +791,10 @@ bool load_preset(const std::filesystem::path &preset_path,
         if (candidate) {
             record.missing_dependency = missing_dependencies(path, preset_path, shader_root, effect_roots, texture_roots);
             const auto include_roots = effect_include_roots(path, preset_path, shader_root, effect_roots);
+            diag_log_detail("[shader][reshade][detail] preset effect candidate path=%s dependency_state=%s include_roots=%zu\n",
+                            path.string().c_str(),
+                            record.missing_dependency.empty() ? "resolved" : record.missing_dependency.c_str(),
+                            include_roots.size());
             record.compile_error = compile_effect(path, include_roots, record.techniques);
             record.compiled = record.compile_error.empty();
         } else {
@@ -856,8 +893,17 @@ bool load_preset(const std::filesystem::path &preset_path,
         }
         if (technique.status == "MISSING") ++out.missing_technique_count;
         if (technique.status == "UNSUPPORTED") ++out.unsupported_technique_count;
+        diag_log_detail("[shader][reshade][detail] preset technique status=%s enabled=%u effect=%s diagnostic=%s\n",
+                        technique.status.c_str(), (unsigned)technique.enabled,
+                        technique.source_path.empty() ? "<unresolved>" : technique.source_path.string().c_str(),
+                        technique.diagnostic.empty() ? "none" : technique.diagnostic.c_str());
         out.techniques.push_back(std::move(technique));
     }
+    const double preset_elapsed_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - preset_started).count();
+    diag_log_detail("[shader][reshade][detail] preset load complete path=%s elapsed_ms=%.2f effects_scanned=%zu techniques=%zu missing=%zu unsupported=%zu\n",
+                    preset_path.string().c_str(), preset_elapsed_ms, out.source_effect_count,
+                    out.techniques.size(), out.missing_technique_count, out.unsupported_technique_count);
     return true;
 }
 

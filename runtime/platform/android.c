@@ -68,10 +68,25 @@
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
 
-JNIEXPORT void JNICALL Java_com_mhgu_recomp_ShaderImportActivity_nativeShaderFilesChanged(JNIEnv *env, jclass cls) {
-    (void)env, (void)cls;
+JNIEXPORT void JNICALL Java_com_mhgu_recomp_ShaderImportActivity_nativeShaderFilesChanged(
+        JNIEnv *env, jclass cls, jstring importer_home, jstring summary) {
+    (void)cls;
+    const char *reported_home = importer_home ? (*env)->GetStringUTFChars(env, importer_home, NULL) : NULL;
+    const char *import_summary = summary ? (*env)->GetStringUTFChars(env, summary, NULL) : NULL;
+    const char *runtime_home = getenv("MHGU_HOME");
+    char runtime_shader_root[1200] = {0};
+    if (runtime_home && *runtime_home)
+        snprintf(runtime_shader_root, sizeof runtime_shader_root, "%s/shaders", runtime_home);
+    const bool path_match = reported_home && runtime_home && strcmp(reported_home, runtime_home) == 0;
+    diag_log_detail("[shader][reshade][detail] import notification importer_home=%s runtime_MHGU_HOME=%s runtime_shader_root=%s path_match=%u summary=%s\n",
+                    reported_home ? reported_home : "<unavailable>",
+                    runtime_home ? runtime_home : "<unset>",
+                    runtime_shader_root[0] ? runtime_shader_root : "<not-resolved>",
+                    (unsigned)path_match, import_summary ? import_summary : "<none>");
     settings_panel_shader_files_changed();
-    diag_log_detail("[shader][detail] Android shader import completed; refresh request sent to the game thread\n");
+    diag_log_detail("[shader][detail] Android shader import completed; list and dependency refresh invalidated\n");
+    if (reported_home) (*env)->ReleaseStringUTFChars(env, importer_home, reported_home);
+    if (import_summary) (*env)->ReleaseStringUTFChars(env, summary, import_summary);
 }
 
 // ---- guest address space

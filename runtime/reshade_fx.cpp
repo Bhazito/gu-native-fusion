@@ -1,6 +1,8 @@
 #include "reshade_fx.h"
+#include "diag.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -51,7 +53,14 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                                             size_t include_path_count,
                                             char *error_buffer,
                                             size_t error_capacity) {
+    const auto compile_started = std::chrono::steady_clock::now();
     if (error_buffer && error_capacity) error_buffer[0] = '\0';
+    diag_log_detail("[shader][reshade][detail] FX compiler begin source=%s include_paths=%zu environment=%ux%u vendor=%#x device=%#x\n",
+                    path ? path : "<null>", include_path_count,
+                    environment ? environment->buffer_width : 0,
+                    environment ? environment->buffer_height : 0,
+                    environment ? environment->vendor_id : 0,
+                    environment ? environment->device_id : 0);
     if (!path || !*path) {
         copy_text(error_buffer, error_capacity, "ReShade FX source path is empty");
         return nullptr;
@@ -129,11 +138,26 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
         }
 
         reshadefx::parser parser;
+        const auto parse_started = std::chrono::steady_clock::now();
         if (!parser.parse(preprocessor.output(), effect->backend.get())) {
             std::string errors = preprocessor.errors() + parser.errors();
             copy_text(error_buffer, error_capacity, errors);
+            diag_log_detail("[shader][reshade][detail] FX parser failed source=%s preprocessed_bytes=%zu elapsed_ms=%.2f reason=%s\n",
+                            path, preprocessor.output().size(),
+                            std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - compile_started).count(),
+                            errors.c_str());
             return nullptr;
         }
+        const auto &module = effect->backend->module();
+        diag_log_detail("[shader][reshade][detail] FX parser complete source=%s preprocessed_bytes=%zu techniques=%zu textures=%zu samplers=%zu storage=%zu uniforms=%zu parse_ms=%.2f total_ms=%.2f\n",
+                        path, preprocessor.output().size(), module.techniques.size(),
+                        module.textures.size(), module.samplers.size(), module.storages.size(),
+                        module.uniforms.size(),
+                        std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - parse_started).count(),
+                        std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - compile_started).count());
 
         if (effect->backend->module().techniques.empty()) {
             copy_text(error_buffer, error_capacity, "ReShade FX file contains no techniques");
@@ -283,6 +307,46 @@ int mhgu_reshade_fx_get_texture(const MhguReshadeFx *effect,
     return 1;
 }
 
+int mhgu_reshade_fx_get_texture_usage(const MhguReshadeFx *effect,
+                                      size_t texture_index,
+                                      const size_t *technique_indices,
+                                      size_t technique_count,
+                                      uint32_t *usage_out) {
+    if (usage_out) *usage_out = 0;
+    if (!effect || !effect->backend || !usage_out ||
+        (technique_count && !technique_indices)) return 0;
+    const auto &module = effect->backend->module();
+    if (texture_index >= module.textures.size()) return 0;
+    const auto &texture = module.textures[texture_index];
+    auto matches = [&](const std::string &name) {
+        return !name.empty() && (name == texture.name || name == texture.unique_name);
+    };
+    if (texture.render_target) *usage_out |= MHGU_RESHADEFX_TEXTURE_DECLARED_RENDER_TARGET;
+    const size_t count = technique_count ? technique_count : module.techniques.size();
+    for (size_t selected = 0; selected < count; ++selected) {
+        const size_t technique_index = technique_count ? technique_indices[selected] : selected;
+        if (technique_index >= module.techniques.size()) return 0;
+        const auto &technique = module.techniques[technique_index];
+        for (const auto &pass : technique.passes) {
+            for (const auto &target : pass.render_target_names)
+                if (matches(target)) *usage_out |= MHGU_RESHADEFX_TEXTURE_USED_AS_RENDER_TARGET;
+            for (const auto &binding : pass.texture_bindings)
+                if (binding.index < module.samplers.size() &&
+                    matches(module.samplers[binding.index].texture_name))
+                    *usage_out |= MHGU_RESHADEFX_TEXTURE_USED_AS_SAMPLED;
+            for (const auto &binding : pass.sampler_bindings)
+                if (binding.index < module.samplers.size() &&
+                    matches(module.samplers[binding.index].texture_name))
+                    *usage_out |= MHGU_RESHADEFX_TEXTURE_USED_AS_SAMPLED;
+            for (const auto &binding : pass.storage_bindings)
+                if (binding.index < module.storages.size() &&
+                    matches(module.storages[binding.index].texture_name))
+                    *usage_out |= MHGU_RESHADEFX_TEXTURE_USED_AS_STORAGE;
+        }
+    }
+    return 1;
+}
+
 size_t mhgu_reshade_fx_uniform_count(const MhguReshadeFx *effect) {
     return effect && effect->backend ? effect->backend->module().uniforms.size() : 0;
 }
@@ -338,6 +402,8 @@ int mhgu_reshade_fx_get_spirv(const MhguReshadeFx *effect,
     std::string binary, assembly, errors;
     if (!effect->backend->assemble_code_for_entry_point(entry_point, binary, assembly, errors)) {
         copy_text(error_buffer, error_capacity, errors.empty() ? "Unknown ReShade FX shader entry point" : errors);
+        diag_log_detail("[shader][reshade][detail] SPIR-V assembly failed entry=%s reason=%s\n",
+                        entry_point, errors.empty() ? "Unknown ReShade FX shader entry point" : errors.c_str());
         return -1;
     }
 
@@ -349,6 +415,8 @@ int mhgu_reshade_fx_get_spirv(const MhguReshadeFx *effect,
     std::memcpy(&magic, binary.data(), sizeof(magic));
     if (magic != 0x07230203u) {
         copy_text(error_buffer, error_capacity, "ReShade FX compiler output is not a SPIR-V module");
+        diag_log_detail("[shader][reshade][detail] SPIR-V assembly rejected entry=%s magic=%#x bytes=%zu\n",
+                        entry_point, magic, binary.size());
         return -1;
     }
 
@@ -357,6 +425,8 @@ int mhgu_reshade_fx_get_spirv(const MhguReshadeFx *effect,
     if (!output && output_capacity_words == 0) return 0;
     if (!output || output_capacity_words < needed_words) return -2;
     std::memcpy(output, binary.data(), binary.size());
+    diag_log_detail("[shader][reshade][detail] SPIR-V ready entry=%s words=%zu bytes=%zu\n",
+                    entry_point, needed_words, binary.size());
     return 0;
 }
 

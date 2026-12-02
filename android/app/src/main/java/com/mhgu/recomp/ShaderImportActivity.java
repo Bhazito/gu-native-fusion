@@ -35,11 +35,20 @@ public final class ShaderImportActivity extends Activity {
     private static final int MAX_PACK_ENTRIES = 8192;
     private static final int MAX_NESTED_ZIP_DEPTH = 3;
 
-    private static native void nativeShaderFilesChanged();
+    private static native void nativeShaderFilesChanged(String homeRoot, String summary);
+
+    private void notifyShaderFilesChanged(File shaderRoot, String summary) throws Exception {
+        File home = shaderRoot == null ? null : shaderRoot.getParentFile();
+        if (home == null) throw new Exception("The selected shader folder has no application home.");
+        nativeShaderFilesChanged(home.getCanonicalPath(), summary == null ? "" : summary);
+    }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        AppHome.ensure(this);
+        File selectedHome = AppHome.home(this);
+        Log.i(TAG, "shader importer application home=" + selectedHome.getAbsolutePath());
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         pick.addCategory(Intent.CATEGORY_OPENABLE);
         pick.setType("*/*");
@@ -75,7 +84,7 @@ public final class ShaderImportActivity extends Activity {
                     File presetDir = new File(shaderRoot, "presets");
                     copyDocument(uri, presetDir, name, MAX_INI_BYTES, "ReShade INI presets");
                     selectReShadePreset(shaderRoot, name);
-                    nativeShaderFilesChanged();
+                    notifyShaderFilesChanged(shaderRoot, "preset=" + name);
                     Toast.makeText(this, "Imported and selected ReShade preset " + name +
                             ". Install its referenced .fx/.fxh files and textures separately.", Toast.LENGTH_LONG).show();
                 } else {
@@ -89,7 +98,7 @@ public final class ShaderImportActivity extends Activity {
                         // Importing a GLSL file does not switch the renderer or overwrite the last GLSL selection.
                         Toast.makeText(this, "Imported " + name + ". Select it in Settings → Shader → GLSL.", Toast.LENGTH_LONG).show();
                     }
-                    nativeShaderFilesChanged();
+                    notifyShaderFilesChanged(shaderRoot, (reshade ? "ReShade FX=" : "GLSL=") + name);
                 }
             } catch (Exception e) {
                 Log.e(TAG, "shader/preset import: " + e);
@@ -173,9 +182,12 @@ public final class ShaderImportActivity extends Activity {
         int entries;
         int assets;
         int effects;
+        int fxh;
         int includes;
+        int inis;
         int textures;
-        long totalBytes;
+        long totalBytes;       // Expanded input bytes, including nested ZIPs and ignored entries.
+        long installedBytes;   // Bytes retained as ordinary files in the installed package.
         String bundledPreset;
         final Set<String> installedPaths = new HashSet<>();
     }
@@ -402,11 +414,14 @@ public final class ShaderImportActivity extends Activity {
 
                 File parent = target.getParentFile();
                 if (parent != null) ensureDirectory(destinationRoot, parent);
-                copyEntry(zip, target, stats);
+                long retainedBytes = copyEntry(zip, target, stats);
+                stats.installedBytes += retainedBytes;
                 if (lower.endsWith(".fx")) stats.effects++;
-                else if (lower.endsWith(".fxh") || lower.endsWith(".h") ||
-                        lower.endsWith(".hpp") || lower.endsWith(".inc") ||
-                        lower.endsWith(".hlsl") || lower.endsWith(".glslinc")) stats.includes++;
+                else if (lower.endsWith(".fxh")) stats.fxh++;
+                else if (lower.endsWith(".h") || lower.endsWith(".hpp") ||
+                        lower.endsWith(".inc") || lower.endsWith(".hlsl") ||
+                        lower.endsWith(".glslinc")) stats.includes++;
+                else if (lower.endsWith(".ini")) stats.inis++;
                 else if (lower.endsWith(".png") || lower.endsWith(".jpg") ||
                         lower.endsWith(".jpeg") || lower.endsWith(".dds") ||
                         lower.endsWith(".bmp") || lower.endsWith(".tga") ||
@@ -482,6 +497,103 @@ public final class ShaderImportActivity extends Activity {
         return name;
     }
 
+    private static final class LibraryValidation {
+        int files;
+        int effects;
+        int fxh;
+        int inis;
+        int textures;
+        long bytes;
+
+        String summary() {
+            return "files=" + files + ", fx=" + effects + ", fxh=" + fxh +
+                    ", ini=" + inis + ", textures=" + textures + ", bytes=" + bytes;
+        }
+    }
+
+    private static boolean isTextureAsset(String lower) {
+        return lower.endsWith(".png") || lower.endsWith(".dds") ||
+                lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                lower.endsWith(".bmp") || lower.endsWith(".tga") ||
+                lower.endsWith(".hdr") || lower.endsWith(".tif") || lower.endsWith(".tiff");
+    }
+
+    private static void validateLibraryTree(File root, File directory, int depth,
+                                            LibraryValidation result, Set<String> visited) throws Exception {
+        if (depth > 24) throw new Exception("The installed library exceeds the validation directory-depth limit.");
+        if (!directory.isDirectory() || !directory.canRead())
+            throw new Exception("The extracted library directory is missing or unreadable: " + directory);
+        String canonicalRoot = root.getCanonicalPath();
+        String canonicalDirectory = directory.getCanonicalPath();
+        if (!canonicalDirectory.equals(canonicalRoot) &&
+                !canonicalDirectory.startsWith(canonicalRoot + File.separator))
+            throw new Exception("An extracted directory resolves outside the library package: " + directory);
+        if (!visited.add(canonicalDirectory))
+            throw new Exception("The extracted library contains a directory alias or cycle: " + directory);
+        File[] children = directory.listFiles();
+        if (children == null)
+            throw new Exception("Cannot enumerate the extracted library directory: " + directory);
+        for (File child : children) {
+            String canonical = child.getCanonicalPath();
+            if (!canonical.equals(canonicalRoot) &&
+                    !canonical.startsWith(canonicalRoot + File.separator))
+                throw new Exception("An extracted path resolves outside the library package: " + child);
+            if (child.isDirectory()) {
+                validateLibraryTree(root, child, depth + 1, result, visited);
+                continue;
+            }
+            if (!child.isFile() || !child.canRead())
+                throw new Exception("An extracted asset is not a readable regular file: " + child);
+            long expected = child.length();
+            if (expected <= 0 || expected > MAX_PACK_TOTAL_BYTES)
+                throw new Exception("An extracted asset is empty or exceeds the package limit: " + child);
+            long actual = 0;
+            byte[] buffer = new byte[32 * 1024];
+            try (InputStream in = new java.io.FileInputStream(child)) {
+                for (int n; (n = in.read(buffer)) != -1; ) {
+                    if (n == 0) continue;
+                    actual += n;
+                    if (actual > MAX_PACK_TOTAL_BYTES || result.bytes > MAX_PACK_TOTAL_BYTES - actual)
+                        throw new Exception("The readable package exceeds the 512 MB validation limit.");
+                }
+            } catch (Exception e) {
+                throw new Exception("Cannot read back extracted asset " + child.getName() + ": " + e.getMessage(), e);
+            }
+            if (actual != expected)
+                throw new Exception("Read-back size mismatch for " + child.getName() +
+                        ": expected " + expected + " bytes, read " + actual + ".");
+            result.files++;
+            result.bytes += actual;
+            String lower = child.getName().toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".fx")) result.effects++;
+            else if (lower.endsWith(".fxh")) result.fxh++;
+            else if (lower.endsWith(".ini")) result.inis++;
+            else if (isTextureAsset(lower)) result.textures++;
+            if (result.files > MAX_PACK_ENTRIES)
+                throw new Exception("The installed library exceeds the " + MAX_PACK_ENTRIES + " file limit.");
+        }
+    }
+
+    private static LibraryValidation validateLibrary(File packageRoot) throws Exception {
+        LibraryValidation result = new LibraryValidation();
+        validateLibraryTree(packageRoot, packageRoot, 0, result, new HashSet<String>());
+        if (result.files == 0 || result.effects == 0)
+            throw new Exception("The expanded package contains no readable files or no ReShade .fx effects (" +
+                    result.summary() + ").");
+        return result;
+    }
+
+    private static void compareLibraryValidation(PackImportStats stats, LibraryValidation actual) throws Exception {
+        if (actual.files != stats.assets || actual.effects != stats.effects ||
+                actual.fxh != stats.fxh || actual.inis != stats.inis ||
+                actual.textures != stats.textures || actual.bytes != stats.installedBytes) {
+            throw new Exception("ZIP extraction/read-back validation mismatch. Extractor expected files=" +
+                    stats.assets + ", fx=" + stats.effects + ", fxh=" + stats.fxh +
+                    ", ini=" + stats.inis + ", textures=" + stats.textures +
+                    ", bytes=" + stats.installedBytes + "; read-back found " + actual.summary() + ".");
+        }
+    }
+
     private void importShaderPack(Uri uri, File shaderRoot) throws Exception {
         if (!shaderRoot.isDirectory() && !shaderRoot.mkdirs())
             throw new Exception("Cannot create the shaders folder.");
@@ -498,44 +610,88 @@ public final class ShaderImportActivity extends Activity {
         File staging = new File(libraryRoot, "." + archiveName + ".importing-" + System.currentTimeMillis());
         File scratch = new File(staging, ".nested-archives");
         if (staging.exists()) removeTree(staging);
-        if (!staging.mkdirs() || !scratch.mkdirs())
-            throw new Exception("Cannot create a temporary shader library staging directory.");
+        if (!staging.mkdirs())
+            throw new Exception("Cannot create a temporary shader library staging directory: " + staging);
+        if (!scratch.mkdirs()) {
+            removeTree(staging);
+            throw new Exception("Cannot create the nested ZIP staging directory: " + scratch);
+        }
 
         PackImportStats stats = new PackImportStats();
         boolean installed = false;
         try {
-            InputStream raw = getContentResolver().openInputStream(uri);
-            if (raw == null) throw new Exception("Cannot read the selected ZIP file.");
-            extractZip(raw, staging, scratch, 0, stats);
+            try (InputStream raw = getContentResolver().openInputStream(uri)) {
+                if (raw == null) throw new Exception("Cannot read the selected ZIP file.");
+                extractZip(raw, staging, scratch, 0, stats);
+            }
             removeTree(scratch);
-            if (stats.assets == 0 || stats.effects == 0)
-                throw new Exception("The archive contains no supported ReShade FX effects.");
+            if (scratch.exists())
+                throw new Exception("Nested ZIP staging files could not be removed; refusing to install an incomplete package.");
+
+            LibraryValidation staged = validateLibrary(staging);
+            compareLibraryValidation(stats, staged);
+            Log.i(TAG, "ReShade staging read-back passed: " + archiveName + ", " + staged.summary());
 
             File target = new File(libraryRoot, archiveName);
-            File backup = new File(libraryRoot, "." + archiveName + ".previous");
-            if (backup.exists()) removeTree(backup);
+            File backup = new File(libraryRoot, "." + archiveName + ".previous-" + System.currentTimeMillis());
             boolean hadTarget = target.exists();
             if (hadTarget && !target.renameTo(backup))
-                throw new Exception("Cannot preserve the previous library package.");
+                throw new Exception("Cannot preserve the previous library package at " + target + ".");
             if (!staging.renameTo(target)) {
-                if (hadTarget && !backup.renameTo(target))
-                    Log.e(TAG, "failed to restore previous shader library package " + target);
-                throw new Exception("Cannot atomically install the expanded shader library.");
+                boolean restored = !hadTarget || backup.renameTo(target);
+                if (!restored) Log.e(TAG, "failed to restore previous shader library package " + target);
+                throw new Exception("Cannot install expanded shader library at " + target +
+                        (restored ? "." : "; previous package retained at " + backup + "."));
             }
+
+            LibraryValidation installedValidation;
+            try {
+                installedValidation = validateLibrary(target);
+                compareLibraryValidation(stats, installedValidation);
+            } catch (Exception validationError) {
+                removeTree(target);
+                boolean restored = !hadTarget || backup.renameTo(target);
+                if (!restored) Log.e(TAG, "post-install validation failed and previous package restore failed: " + backup);
+                throw new Exception("Final installed library failed read-back validation: " +
+                        validationError.getMessage() +
+                        (restored ? " Previous package restored." : " Previous package backup retained at " + backup + "."),
+                        validationError);
+            }
+
             installed = true;
-            if (backup.exists()) removeTree(backup);
+            if (hadTarget && backup.exists()) {
+                removeTree(backup);
+                if (backup.exists()) Log.w(TAG, "valid new library installed, but old backup could not be removed: " + backup);
+            }
+
             String selectedPreset = null;
-            if (stats.bundledPreset != null && !stats.bundledPreset.isEmpty())
-                selectedPreset = installBundledPreset(target, shaderRoot, stats.bundledPreset);
-            nativeShaderFilesChanged();
-            Log.i(TAG, "ReShade library installed: " + archiveName + ", " + stats.effects +
-                    " FX, " + stats.includes + " FXH, " + stats.textures + " textures, " +
-                    stats.assets + " assets, " + stats.totalBytes + " bytes" +
-                    (selectedPreset != null ? ", selected preset=" + selectedPreset : ""));
-            Toast.makeText(this, "Library installed: " + stats.effects + " effects, " +
-                    stats.includes + " includes, " + stats.textures + " textures." +
-                    (selectedPreset != null ? " ReShade preset selected: " + selectedPreset + "." :
-                            " No single root-level preset was found; current selection was kept."),
+            String presetFailure = null;
+            if (stats.bundledPreset != null && !stats.bundledPreset.isEmpty()) {
+                try {
+                    selectedPreset = installBundledPreset(target, shaderRoot, stats.bundledPreset);
+                } catch (Exception presetError) {
+                    presetFailure = presetError.getMessage();
+                    Log.e(TAG, "library installed, but bundled preset could not be installed/selected: " + presetError, presetError);
+                }
+            }
+            String summary = "package=" + archiveName + "; path=" + target.getCanonicalPath() +
+                    "; " + installedValidation.summary() + "; expanded_input_bytes=" + stats.totalBytes;
+            String refreshFailure = null;
+            try {
+                notifyShaderFilesChanged(shaderRoot, summary);
+            } catch (Exception refreshError) {
+                refreshFailure = refreshError.getMessage();
+                Log.e(TAG, "library is installed and verified, but runtime refresh notification failed: " + refreshError, refreshError);
+            }
+            Log.i(TAG, "ReShade library installed and read back successfully: " + summary);
+            Toast.makeText(this, "Library installed and verified: " + stats.effects + " FX, " +
+                    stats.fxh + " FXH, " + stats.inis + " INI, " + stats.textures + " textures, " +
+                    installedValidation.files + " files (" + installedValidation.bytes + " bytes)." +
+                    (selectedPreset != null ? " Preset selected: " + selectedPreset + "." :
+                            stats.bundledPreset == null || stats.bundledPreset.isEmpty()
+                                    ? " No single root-level preset selected; current selection kept."
+                                    : " Library is valid, but bundled preset installation failed: " + presetFailure) +
+                    (refreshFailure != null ? " Runtime refresh notification failed: " + refreshFailure : ""),
                     Toast.LENGTH_LONG).show();
         } finally {
             if (!installed && staging.exists()) removeTree(staging);

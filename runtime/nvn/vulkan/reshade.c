@@ -1419,6 +1419,9 @@ static bool resolve_external_texture_path(const char *source, const char *effect
                                            char *resolved, size_t resolved_capacity,
                                            char *reason, size_t reason_capacity) {
     char relative[512] = {0};
+    diag_log_detail("[shader][reshade][detail] texture resolve begin source=%s effect=%s shader_root=%s texture_search_paths=%zu\n",
+                    source ? source : "<null>", effect_path ? effect_path : "<null>",
+                    shader_root ? shader_root : "<null>", texture_search_count);
     if (texture_search_count && !texture_search_paths) {
         snprintf(reason, reason_capacity, "TextureSearchPaths metadata is unavailable");
         return false;
@@ -1482,12 +1485,18 @@ static bool resolve_external_texture_path(const char *source, const char *effect
     add_texture_root_child(roots, &root_count, shader_root, "textures");
 
     for (size_t i = 0; i < root_count; ++i) {
-        if (resolve_asset_case_insensitive(roots[i], relative, resolved, resolved_capacity))
+        if (resolve_asset_case_insensitive(roots[i], relative, resolved, resolved_capacity)) {
+            diag_log_detail("[shader][reshade][detail] texture resolve success source=%s resolved=%s matched_root=%s package_root=%s candidates=%zu\n",
+                            relative, resolved, roots[i], has_package_root ? package_root : "<none>", root_count);
             return true;
+        }
     }
     if (has_package_root &&
-        find_unique_texture_basename(package_root, relative, resolved, resolved_capacity))
+        find_unique_texture_basename(package_root, relative, resolved, resolved_capacity)) {
+        diag_log_detail("[shader][reshade][detail] texture resolve success source=%s resolved=%s method=unique-package-basename package_root=%s\n",
+                        relative, resolved, package_root);
         return true;
+    }
 #else
     char effect_directory[1600] = {0};
     if (effect_path && *effect_path) {
@@ -1515,6 +1524,9 @@ static bool resolve_external_texture_path(const char *source, const char *effect
     snprintf(reason, reason_capacity,
              "external texture '%s' was not found in the effect folder, package Textures folders, or TextureSearchPaths",
              relative);
+    diag_log_detail("[shader][reshade][detail] texture resolve failed source=%s effect=%s package_root=%s candidates=%zu reason=%s\n",
+                    relative, effect_path ? effect_path : "", has_package_root ? package_root : "<none>",
+                    root_count, reason);
     return false;
 }
 
@@ -1675,6 +1687,7 @@ static bool load_external_texture(ReshadeTexture *texture,
                                    size_t texture_search_count,
                                    uint64_t *estimated_bytes,
                                    char *reason, size_t reason_capacity) {
+    const uint64_t upload_started_ns = plat_now_ns();
     if (!texture || !texture->info.source[0]) {
         snprintf(reason, reason_capacity, "external texture '%s' has no Source annotation",
                  texture ? texture->info.name : "<unknown>");
@@ -1692,8 +1705,14 @@ static bool load_external_texture(ReshadeTexture *texture,
     size_t stride = 0;
     if (!decode_android_texture_rgba(source_path, g_vk.props.limits.maxImageDimension2D,
                                      &pixels, &width, &height, &stride,
-                                     reason, reason_capacity))
+                                     reason, reason_capacity)) {
+        diag_log_detail("[shader][reshade][detail] texture decode failed source=%s resolved=%s reason=%s\n",
+                        texture->info.source, source_path, reason);
         return false;
+    }
+    diag_log_detail("[shader][reshade][detail] texture decode complete source=%s resolved=%s extent=%ux%u stride=%zu elapsed_ms=%.2f\n",
+                    texture->info.source, source_path, width, height, stride,
+                    (plat_now_ns() - upload_started_ns) / 1e6);
 
     const uint32_t decoded_width = width, decoded_height = height;
     uint32_t scaled_width = width, scaled_height = height;
@@ -1740,6 +1759,10 @@ static bool load_external_texture(ReshadeTexture *texture,
     vkCmdCopyBufferToImage(cb, staging.buf, texture->backend.image,
                            VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
     vk_full_barrier(cb);
+    diag_log_detail("[shader][reshade][detail] texture Vulkan upload recorded source=%s resolved=%s extent=%ux%u stride=%zu staging_offset=%llu vk_format=%d image=%p buffer=%p\n",
+                    texture->info.source, source_path, width, height, stride,
+                    (unsigned long long)staging.off, texture->backend.format,
+                    (void *)texture->backend.image, (void *)staging.buf);
 
     struct stat source_stat = {0};
     if (stat(source_path, &source_stat) != 0 || source_stat.st_size <= 0) {
@@ -1761,6 +1784,12 @@ static bool load_external_texture(ReshadeTexture *texture,
     texture->allocated = true;
     LOG("[shader][reshade] loaded external texture %s (%ux%u RGBA8)\n",
         texture->info.source, width, height);
+    diag_log_detail("[shader][reshade][detail] texture upload complete source=%s resolved=%s file_bytes=%llu extent=%ux%u decoded_extent=%ux%u vk_format=%d estimated_target_bytes=%llu elapsed_ms=%.2f\n",
+                    texture->info.source, source_path,
+                    (unsigned long long)texture->source_file_size, width, height,
+                    decoded_width, decoded_height, texture->backend.format,
+                    (unsigned long long)*estimated_bytes,
+                    (plat_now_ns() - upload_started_ns) / 1e6);
     return true;
 #else
     (void)estimated_bytes;
@@ -1773,6 +1802,8 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
                                  const char *effect_path, const char *shader_root,
                                  const char *const *texture_search_paths,
                                  size_t texture_search_count,
+                                 const size_t *selected_technique_indices,
+                                 size_t selected_technique_count,
                                  size_t *texture_base, size_t *texture_count,
                                  char *reason, size_t reason_capacity) {
     size_t count = mhgu_reshade_fx_texture_count(effect);
@@ -1793,12 +1824,34 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             snprintf(reason, reason_capacity, "could not read texture metadata %zu", i);
             return false;
         }
-        diag_log_detail("[shader][reshade][detail] texture declaration effect=%s name=%s unique=%s semantic=%s source=%s size=%ux%u dxgi=%d type=%d render_target=%u storage=%u\n",
+        uint32_t usage = 0;
+        if (!mhgu_reshade_fx_get_texture_usage(effect, i, selected_technique_indices,
+                                                selected_technique_count, &usage)) {
+            snprintf(reason, reason_capacity, "could not resolve active-pass usage for texture '%s'",
+                     texture->info.name);
+            return false;
+        }
+        if (!(usage & (MHGU_RESHADEFX_TEXTURE_USED_AS_SAMPLED |
+                       MHGU_RESHADEFX_TEXTURE_USED_AS_RENDER_TARGET |
+                       MHGU_RESHADEFX_TEXTURE_USED_AS_STORAGE |
+                       MHGU_RESHADEFX_TEXTURE_DECLARED_RENDER_TARGET))) {
+            diag_log_detail("[shader][reshade][detail] unused texture declaration skipped effect=%s name=%s unique=%s source=%s declared_target=%u declared_storage=%u\n",
+                            effect_path ? effect_path : "", texture->info.name,
+                            texture->info.unique_name, texture->info.source,
+                            texture->info.render_target, texture->info.storage_access);
+            continue;
+        }
+        texture->info.render_target =
+            (usage & (MHGU_RESHADEFX_TEXTURE_USED_AS_RENDER_TARGET |
+                      MHGU_RESHADEFX_TEXTURE_DECLARED_RENDER_TARGET)) != 0;
+        texture->info.storage_access =
+            (usage & MHGU_RESHADEFX_TEXTURE_USED_AS_STORAGE) != 0;
+        diag_log_detail("[shader][reshade][detail] texture declaration effect=%s name=%s unique=%s semantic=%s source=%s size=%ux%u dxgi=%d type=%d render_target=%u storage=%u active_usage=%#x\n",
                         effect_path ? effect_path : "", texture->info.name,
                         texture->info.unique_name, texture->info.semantic,
                         texture->info.source, texture->info.width, texture->info.height,
                         texture->info.format, texture->info.type,
-                        texture->info.render_target, texture->info.storage_access);
+                        texture->info.render_target, texture->info.storage_access, usage);
 
         if (backbuffer_semantic(&texture->info)) {
             diag_log_detail("[shader][reshade][detail] texture binding %s -> current COLOR/backbuffer\n",
@@ -1909,8 +1962,12 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             return false;
         }
         if (!texture->info.source[0]) {
-            snprintf(reason, reason_capacity, "non-render-target texture '%s' has no external Source annotation",
-                     texture->info.name);
+            snprintf(reason, reason_capacity,
+                     "active sampled texture '%s' has no Source annotation and is not an active render/storage target (usage=%#x)",
+                     texture->info.name, usage);
+            diag_log_detail("[shader][reshade][detail] texture rejected name=%s unique=%s active_usage=%#x render_target=%u storage=%u source=<empty>; checked active pass bindings before requiring an external Source\n",
+                            texture->info.name, texture->info.unique_name, usage,
+                            texture->info.render_target, texture->info.storage_access);
             return false;
         }
         if (!load_external_texture(texture, effect_path, shader_root,
@@ -3636,6 +3693,7 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
 
     if (!load_effect_textures(effect, input, source_path, root,
                               extra_texture_paths, extra_texture_count,
+                              technique_indices, execute_count,
                               &texture_base, &texture_count, reason, reason_capacity))
         goto done;
 

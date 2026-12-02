@@ -11,6 +11,13 @@ extern "C" {
 #define MHGU_RESHADEFX_PATH_MAX 512
 #define MHGU_RESHADEFX_RENDER_TARGETS 8
 
+enum {
+    MHGU_RESHADEFX_TEXTURE_USED_AS_SAMPLED = 1u,
+    MHGU_RESHADEFX_TEXTURE_USED_AS_RENDER_TARGET = 2u,
+    MHGU_RESHADEFX_TEXTURE_USED_AS_STORAGE = 4u,
+    MHGU_RESHADEFX_TEXTURE_DECLARED_RENDER_TARGET = 8u
+};
+
 typedef struct MhguReshadeFx MhguReshadeFx;
 
 /* Host-provided preprocessor environment. These mirror the public ReShade FX
@@ -115,6 +122,11 @@ size_t mhgu_reshade_fx_texture_count(const MhguReshadeFx *effect);
 int mhgu_reshade_fx_get_texture(const MhguReshadeFx *effect,
                                 size_t index,
                                 MhguReshadeFxTextureInfo *out);
+int mhgu_reshade_fx_get_texture_usage(const MhguReshadeFx *effect,
+                                      size_t texture_index,
+                                      const size_t *technique_indices,
+                                      size_t technique_count,
+                                      uint32_t *usage_out);
 size_t mhgu_reshade_fx_uniform_count(const MhguReshadeFx *effect);
 int mhgu_reshade_fx_get_uniform(const MhguReshadeFx *effect,
                                 size_t index,

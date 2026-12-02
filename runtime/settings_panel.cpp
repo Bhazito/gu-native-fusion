@@ -2818,13 +2818,24 @@ static void request_reshade_library_scan() {
         return;
     const unsigned generation = g_reshade_library_scan_generation.load(std::memory_order_acquire);
     const auto root = user_shader_directory();
-    std::thread([root, generation]() {
+    const auto manifest_path = root / "library_manifest.json";
+    const char *home = std::getenv("MHGU_HOME");
+    const uint64_t scan_started_ns = plat_now_ns();
+    diag_log_detail("[shader][reshade][detail] library scan requested shader_root=%s library_root=%s manifest=%s MHGU_HOME=%s generation=%u\n",
+                    root.string().c_str(), (root / "library").string().c_str(),
+                    manifest_path.string().c_str(), home && *home ? home : "<unset>", generation);
+    std::thread([root, manifest_path, generation, scan_started_ns]() {
         mhgu::reshade::ShaderLibraryManifest manifest;
         std::string error;
         bool ok = mhgu::reshade::scan_shader_library(root, manifest, error);
         if (ok)
-            ok = mhgu::reshade::write_shader_library_manifest(root / "library_manifest.json", manifest, error);
-        if (generation != g_reshade_library_scan_generation.load(std::memory_order_acquire)) return;
+            ok = mhgu::reshade::write_shader_library_manifest(manifest_path, manifest, error);
+        const double elapsed_ms = (plat_now_ns() - scan_started_ns) / 1e6;
+        if (generation != g_reshade_library_scan_generation.load(std::memory_order_acquire)) {
+            diag_log_detail("[shader][reshade][detail] library scan superseded generation=%u elapsed_ms=%.2f root=%s\n",
+                            generation, elapsed_ms, root.string().c_str());
+            return;
+        }
         if (ok) {
             auto snapshot = std::make_shared<mhgu::reshade::ShaderLibraryManifest>(std::move(manifest));
             {
@@ -2851,10 +2862,16 @@ static void request_reshade_library_scan() {
                 snapshot->duplicate_technique_groups, snapshot->missing_dependency_count, snapshot->depth_effect_count,
                 snapshot->compute_effect_count, snapshot->stencil_effect_count, snapshot->blend_effect_count,
                 snapshot->srgb_effect_count, snapshot->mrt_effect_count);
+            diag_log_detail("[shader][reshade][detail] library scan complete result=ok root=%s manifest=%s elapsed_ms=%.2f effects=%zu assets=%zu missing_dependencies=%zu\n",
+                            root.string().c_str(), manifest_path.string().c_str(), elapsed_ms,
+                            snapshot->effects.size(), snapshot->assets.size(), snapshot->missing_dependency_count);
         } else {
             g_reshade_library_scan_state.store(3, std::memory_order_release);
             LOG("[shader][reshade] library manifest generation failed: %s\n",
                 error.empty() ? "unknown error" : error.c_str());
+            diag_log_detail("[shader][reshade][detail] library scan complete result=failed root=%s manifest=%s elapsed_ms=%.2f reason=%s\n",
+                            root.string().c_str(), manifest_path.string().c_str(), elapsed_ms,
+                            error.empty() ? "unknown error" : error.c_str());
         }
     }).detach();
 }
@@ -5094,7 +5111,7 @@ void rows_system_game_10(std::vector<Row> &r) {
     r.back().help = tr("Opens the folder with log.txt, the game's log, to send it to whoever is helping you with a problem.");
 #endif
     add_bool(r, "log.detailed", "Detailed log", &s.draft.detailed_log, ini("DetailedLog"));
-    r.back().help = tr("Adds event and interval diagnostics for Forge/ImGui plugin execution and filesystem calls, optimized dispatch/JIT, NVN texture slots and Android write-watch, Vulkan/FSR/frame generation, audio device and queue timing, touch/controller input, high-FPS attack-window alignment, native Local Play multiplayer, imports, and save/filesystem operations. The new telemetry samples counters and records state changes rather than tracing every frame or packet; its summaries omit raw network payloads, credentials, and private IP values.");
+    r.back().help = tr("Adds event and interval diagnostics across GLSL/ReShade compilation and runtime, preset/FX/FXH/technique/pass/parameter resolution, library and ZIP imports, include/dependency and texture resolution, decoding/allocation/upload/cache, Vulkan shader modules/descriptors/pipelines/synchronization/resources and shader/pipeline caches, asset profiling, Forge/ImGui/plugin loading and memory, CPU/GPU/runtime memory, mods, save, input, audio and other import operations. Summaries report operation state, resource sizes, elapsed time when available, and failure reasons; they avoid per-frame spam and raw network payloads, credentials, or private IP values.");
 }
 MENU_ENTRY("system/game", 10, rows_system_game_10);
 

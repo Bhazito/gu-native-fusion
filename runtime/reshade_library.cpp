@@ -3,6 +3,7 @@
 #include "diag.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <fstream>
 #include <iterator>
@@ -458,9 +459,16 @@ bool scan_shader_library(const std::filesystem::path &shader_root,
                          std::string &error) {
     out = {};
     error.clear();
+    const auto scan_started = std::chrono::steady_clock::now();
+    diag_log_detail("[shader][reshade][detail] scanner begin shader_root=%s library_root=%s\n",
+                    shader_root.lexically_normal().string().c_str(),
+                    (shader_root / "library").lexically_normal().string().c_str());
     std::error_code ec;
     if (!std::filesystem::is_directory(shader_root, ec) || ec) {
-        error = "shader library folder is not available";
+        error = "shader library folder is not available: " + shader_root.string() +
+                (ec ? " (" + ec.message() + ")" : "");
+        diag_log_detail("[shader][reshade][detail] scanner rejected root=%s reason=%s\n",
+                        shader_root.string().c_str(), error.c_str());
         return false;
     }
 
@@ -581,14 +589,16 @@ bool scan_shader_library(const std::filesystem::path &shader_root,
     for (const auto &entry : duplicate_techniques)
         if (entry.second.size() > 1) ++out.duplicate_technique_groups;
 
-    diag_log_detail("[shader][reshade][detail] library inventory fx=%zu include_texture_assets=%zu duplicate_fx_filename_groups=%zu duplicate_asset_filename_groups=%zu duplicate_technique_groups=%zu missing_dependencies=%zu optional_missing_dependencies=%zu depth_effects=%zu source_compute=%zu source_stencil=%zu source_blend=%zu source_srgb=%zu source_mrt=%zu file_limit_hit=%u\n",
-                    out.effects.size(), out.assets.size(),
+    const double scan_elapsed_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - scan_started).count();
+    diag_log_detail("[shader][reshade][detail] library inventory root=%s discovered_files=%zu fx=%zu include_texture_assets=%zu duplicate_fx_filename_groups=%zu duplicate_asset_filename_groups=%zu duplicate_technique_groups=%zu missing_dependencies=%zu optional_missing_dependencies=%zu depth_effects=%zu source_compute=%zu source_stencil=%zu source_blend=%zu source_srgb=%zu source_mrt=%zu file_limit_hit=%u elapsed_ms=%.2f\n",
+                    shader_root.string().c_str(), files.size(), out.effects.size(), out.assets.size(),
                     out.duplicate_effect_filename_groups, out.duplicate_asset_filename_groups,
                     out.duplicate_technique_groups, out.missing_dependency_count,
                     out.optional_missing_dependency_count, out.depth_effect_count,
                     out.compute_effect_count, out.stencil_effect_count, out.blend_effect_count,
                     out.srgb_effect_count, out.mrt_effect_count,
-                    (unsigned)(files.size() >= MAX_LIBRARY_FILES));
+                    (unsigned)(files.size() >= MAX_LIBRARY_FILES), scan_elapsed_ms);
     size_t noted_effects = 0;
     size_t noted_dependencies = 0;
     constexpr size_t MAX_DETAIL_DEPENDENCY_LINES = 512;
