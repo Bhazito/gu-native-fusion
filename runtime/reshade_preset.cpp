@@ -390,7 +390,7 @@ bool resolve_dependency(const std::filesystem::path &effect_file,
                         const std::vector<std::filesystem::path> &extra_roots,
                         std::filesystem::path &resolved) {
     std::string portable = dependency;
-    std::replace(portable.begin(), portable.end(), '\\\\', '/');
+    std::replace(portable.begin(), portable.end(), '\\', '/');
     while (portable.rfind("./", 0) == 0) portable.erase(0, 2);
     const auto relative = std::filesystem::u8path(portable).lexically_normal();
     if (relative.empty() || relative.is_absolute()) return false;
@@ -580,7 +580,12 @@ std::string compile_effect(const std::filesystem::path &path,
         include_path_strings.push_back(root.string());
     for (const auto &root : include_path_strings)
         include_path_ptrs.push_back(root.c_str());
-    MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(path.string().c_str(), 1280, 720,
+    // Static library inspection has no live VkDevice from which to query GPU identifiers.
+    // Use the same neutral Vulkan renderer base as the ReShadeFX host's no-device fallback.
+    const MhguReshadeFxEnvironment environment = {
+        1280, 720, 0, 0, 0x20000u, 0, 0, 8, 0
+    };
+    MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(path.string().c_str(), &environment,
                                                          include_path_ptrs.data(), include_path_ptrs.size(),
                                                          diagnostic, sizeof diagnostic);
     if (!effect) return diagnostic[0] ? diagnostic : "ReShade FX compiler rejected this effect";
@@ -974,7 +979,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         key += '|';
         ec.clear();
         const auto stamp = std::filesystem::last_write_time(path, ec);
-        key += ec ? "no-time" : std::to_string(stamp.time_since_epoch().count());
+        key += ec ? "no-time" : std::to_string(static_cast<long long>(stamp.time_since_epoch().count()));
         key += '\n';
     };
 

@@ -2666,7 +2666,7 @@ static std::shared_ptr<const mhgu::reshade::PresetInfo> loaded_reshade_preset() 
                                  : std::filesystem::file_time_type{};
     const std::string key = preset_path.lexically_normal().string() + "|" +
                             (exists && !ec ? std::to_string(size) : "missing") + "|" +
-                            (exists && !ec ? std::to_string(modified.time_since_epoch().count()) : "0");
+                            (exists && !ec ? std::to_string(static_cast<long long>(modified.time_since_epoch().count())) : "0");
 
     bool launch = false;
     std::uint64_t generation = 0;
