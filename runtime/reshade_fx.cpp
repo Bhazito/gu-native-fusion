@@ -322,7 +322,7 @@ int mhgu_reshade_fx_get_texture_usage(const MhguReshadeFx *effect,
         return !name.empty() && (name == texture.name || name == texture.unique_name);
     };
     if (texture.render_target) *usage_out |= MHGU_RESHADEFX_TEXTURE_DECLARED_RENDER_TARGET;
-    const size_t count = technique_count ? technique_count : module.techniques.size();
+    const size_t count = technique_count;  // Zero selected techniques means no active resources.
     for (size_t selected = 0; selected < count; ++selected) {
         const size_t technique_index = technique_count ? technique_indices[selected] : selected;
         if (technique_index >= module.techniques.size()) return 0;
