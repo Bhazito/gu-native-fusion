@@ -1860,8 +1860,15 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             }
 
             const uint32_t declared_width = width, declared_height = height;
+            const uint32_t internal_buffer_width =
+                reshade_scale_dimension(g_reshade.input_width, g_reshade.target_scale_percent);
+            const uint32_t internal_buffer_height =
+                reshade_scale_dimension(g_reshade.input_height, g_reshade.target_scale_percent);
+            const bool already_at_internal_extent =
+                width == internal_buffer_width && height == internal_buffer_height;
             uint32_t scaled_width = width, scaled_height = height;
-            if (reshade_scaled_screen_extent(width, height, g_reshade.input_width, g_reshade.input_height,
+            if (!already_at_internal_extent &&
+                reshade_scaled_screen_extent(width, height, g_reshade.input_width, g_reshade.input_height,
                                              g_reshade.target_scale_percent, &scaled_width, &scaled_height)) {
                 width = scaled_width;
                 height = scaled_height;
@@ -4063,7 +4070,8 @@ void vk_reshade_poll(TexBackend *input) {
                         (unsigned long long)g_reshade.estimated_target_bytes,
                         (unsigned)g_reshade.needs_depth, g_reshade.target_scale_percent,
                         g_reshade.input_width, g_reshade.input_height,
-                        g_reshade.input_width, g_reshade.input_height);
+                        g_reshade.backbuffers[0].backend.width,
+                        g_reshade.backbuffers[0].backend.height);
         return;
     }
 
@@ -4077,7 +4085,6 @@ void vk_reshade_poll(TexBackend *input) {
         return;
     }
 
-    g_reshade.target_scale_percent = 100u;
     g_reshade.target_scale_percent = 100u;
     if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, 0,
                                  NULL, 0, NULL, NULL, 0, reason, sizeof reason)) {
