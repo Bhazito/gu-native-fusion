@@ -5527,12 +5527,14 @@ static int ps1_level;
 // binding state can move on before backend_present(), so retain the last scene pair for that
 // presentation only. It is consumed/reset by vk_present_depth_capture/reset.
 static NvnTexture *reshade_depth_candidate_colour;
+static TexBackend *reshade_depth_candidate_colour_backend;
 static NvnTexture *reshade_depth_candidate_attachment;
 static uint32_t reshade_depth_candidate_level, reshade_depth_candidate_layer;
 static bool reshade_depth_candidate_fsr_scaled;
 
 static void reshade_depth_candidate_clear(void) {
     reshade_depth_candidate_colour = NULL;
+    reshade_depth_candidate_colour_backend = NULL;
     reshade_depth_candidate_attachment = NULL;
     reshade_depth_candidate_level = reshade_depth_candidate_layer = 0;
     reshade_depth_candidate_fsr_scaled = false;
@@ -7516,6 +7518,7 @@ static void draw(CmdRec *r, bool indexed) {
         renderer_format_is_depth(st.rt.depth->format) &&
         pass_w == g_render_size[0] && pass_h == g_render_size[1]) {
         reshade_depth_candidate_colour = st.rt.color[0];
+        reshade_depth_candidate_colour_backend = st.rt.color[0]->backend;
         reshade_depth_candidate_attachment = st.rt.depth;
         reshade_depth_candidate_level = st.rt.has_dview && (st.rt.dview.setmask & 1)
             ? st.rt.dview.base_level : 0;
@@ -8377,6 +8380,7 @@ static void reshade_depth_capture_report(const char *source_kind) {
 // with this exact colour image.
 void vk_present_depth_capture(NvnTexture *colour) {
     const NvnTexture *candidate_colour = reshade_depth_candidate_colour;
+    TexBackend *candidate_colour_backend = reshade_depth_candidate_colour_backend;
     NvnTexture *candidate_attachment = reshade_depth_candidate_attachment;
     const uint32_t candidate_level = reshade_depth_candidate_level;
     const uint32_t candidate_layer = reshade_depth_candidate_layer;
@@ -8401,8 +8405,10 @@ void vk_present_depth_capture(NvnTexture *colour) {
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] == colour) { paired = true; break; }
 
-    const bool candidate_matches_colour = candidate_colour && candidate_attachment &&
-        candidate_colour == colour;
+    const bool candidate_matches_colour = candidate_attachment &&
+        (candidate_colour == colour ||
+         (candidate_colour_backend && colour->backend &&
+          candidate_colour_backend == colour->backend));
     bool used_candidate = false;
     bool use_fsr_scaled = pass_sx != 1.0f || pass_sy != 1.0f;
     if ((!depth_attachment || !paired) && candidate_matches_colour) {
