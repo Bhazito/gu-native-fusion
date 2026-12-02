@@ -5,7 +5,7 @@
 
 #include "effect_lexer.hpp"
 #include <cassert>
-#include <charconv> // std::from_chars
+#include <cstdlib> // std::strtof
 #include <string_view>
 #include <unordered_map> // Used for static lookup tables
 
@@ -1212,7 +1212,8 @@ void reshadefx::lexer::parse_numeric_literal(token &tok) const
 
 		tok.literal_as_float = exponent_negative ? mantissa / static_cast<float>(e) : mantissa * static_cast<float>(e);
 #else
-		std::from_chars(begin, end, tok.literal_as_float);
+		const std::string literal(begin, end);
+		tok.literal_as_float = std::strtof(literal.c_str(), nullptr);
 #endif
 	}
 
