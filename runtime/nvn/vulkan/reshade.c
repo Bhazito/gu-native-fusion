@@ -764,12 +764,12 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
         snprintf(reason, reason_capacity, "unsupported ReShade render-target format %d", format);
         return false;
     }
-    uint64_t raw_bytes = (uint64_t)width * image_height * bpp;
     uint64_t bytes = 0;
     if (!estimate_target_bytes(width, image_height, levels, bpp, &bytes)) {
         snprintf(reason, reason_capacity, "ReShade target mip-chain memory estimate overflowed");
         return false;
     }
+    const uint64_t raw_bytes = (uint64_t)width * image_height * bpp;
     diag_log_detail("[shader][reshade][detail] target memory estimate extent=%ux%u levels=%u format=%d raw_base_level_bytes=%llu guarded_mip_chain_bytes=%llu reserve=12.5%%\n",
                     width, image_height, levels, format,
                     (unsigned long long)raw_bytes, (unsigned long long)bytes);
