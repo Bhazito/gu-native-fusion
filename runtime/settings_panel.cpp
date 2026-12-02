@@ -3461,7 +3461,7 @@ void user_shader_rows(std::vector<Row> &r) {
                             "\n" + en_es("Includes: ", "Includes: ") + std::to_string(effect.includes.size()) +
                             " · " + en_es("Textures: ", "Texturas: ") + std::to_string(effect.textures.size());
                 if (!effect.missing_dependencies.empty()) {
-                    item.help += "\n" + en_es("Missing dependencies: ", "Dependencias ausentes: ");
+                    item.help += std::string("\n") + en_es("Missing dependencies: ", "Dependencias ausentes: ");
                     for (size_t i = 0; i < effect.missing_dependencies.size() && i < 8; ++i) {
                         if (i) item.help += ", ";
                         item.help += effect.missing_dependencies[i];
@@ -3469,7 +3469,7 @@ void user_shader_rows(std::vector<Row> &r) {
                     if (effect.missing_dependencies.size() > 8) item.help += ", …";
                 }
                 if (!effect.optional_missing_dependencies.empty())
-                    item.help += "\n" + en_es("Optional missing: ", "Opcionales ausentes: ") + std::to_string(effect.optional_missing_dependencies.size());
+                    item.help += std::string("\n") + en_es("Optional missing: ", "Opcionales ausentes: ") + std::to_string(effect.optional_missing_dependencies.size());
 #ifdef __ANDROID__
                 item.help += en_es("\nTap to activate; press and hold to remove this FX file.", "\nToca para activarlo; mantén pulsado para eliminar este archivo FX.");
                 item.long_press = [name = effect.path]() { s.shader_remove_name = name; push(View::ShaderRemove, "dialog.cancel"); };
@@ -3521,7 +3521,6 @@ void user_shader_rows(std::vector<Row> &r) {
         r.back().help = en_es("Adds one .fx effect to the ReShade Library. Its .fxh includes and external textures remain separate library files.",
                               "Añade un efecto .fx a la biblioteca ReShade. Sus includes .fxh y texturas externas siguen siendo archivos separados de la biblioteca.");
     }
-        }
 
         Row builtin;
         builtin.id = "shader.disable.reshade";
