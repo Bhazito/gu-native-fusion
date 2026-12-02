@@ -816,7 +816,7 @@ bool load_preset(const std::filesystem::path &preset_path,
     enumerate_fx_files(effect_roots, effect_files);
     out.source_effect_count = effect_files.size();
 
-    // Most classic presets refer to effect filenames explicitly. Enumerate the whole
+    // Classic presets may refer to an effect basename or a package-relative path. Enumerate the whole
     // library for diagnostics, but compile only candidate files named by the preset.
     std::set<std::string> requested_effects;
     bool has_requested_effects = false;
@@ -938,7 +938,7 @@ bool load_preset(const std::filesystem::path &preset_path,
                 "' matches multiple equally valid .fx files; specify a longer package-relative path after '@'";
         } else if (resolved_source == (size_t)-1) {
             const std::string wanted = lower(technique.runtime_name);
-            size_t fallback_source = SIZE_MAX;
+            size_t fallback_source = (size_t)-1;
             size_t fallback_matches = 0;
             for (size_t i = 0; i < effects.size(); ++i) {
                 const auto &effect = effects[i];
