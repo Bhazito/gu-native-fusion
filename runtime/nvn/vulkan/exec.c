@@ -8409,16 +8409,36 @@ void vk_present_depth_capture(NvnTexture *colour) {
         (candidate_colour == colour ||
          (candidate_colour_backend && colour->backend &&
           candidate_colour_backend == colour->backend));
+
+    /* Some games copy or post-process the full-resolution scene colour into a different
+       NvnTexture before presentation. In that case pointer identity is too strict: keep the
+       depth-tested, full-picture candidate from this same presentation when its effective
+       depth extent still matches the presented colour extent. The candidate is reset for
+       every presentation and is only recorded alongside a full-picture depth-tested draw. */
+    NvnTexture *candidate_depth_extent = candidate_attachment;
+    if (candidate_fsr_scaled && candidate_attachment)
+        candidate_depth_extent = vk_fsr_map(candidate_attachment, true);
+    const bool candidate_matches_extent = candidate_attachment && candidate_colour &&
+        candidate_depth_extent &&
+        level_extent(candidate_depth_extent->width, candidate_level) == colour->width &&
+        level_extent(candidate_depth_extent->height, candidate_level) == colour->height;
+
     bool used_candidate = false;
+    bool used_candidate_extent_match = false;
     bool use_fsr_scaled = pass_sx != 1.0f || pass_sy != 1.0f;
-    if ((!depth_attachment || !paired) && candidate_matches_colour) {
+    if ((!depth_attachment || !paired) &&
+        (candidate_matches_colour || candidate_matches_extent)) {
         depth_attachment = candidate_attachment;
         depth_level = candidate_level;
         depth_layer = candidate_layer;
         use_fsr_scaled = candidate_fsr_scaled;
         paired = true;
         used_candidate = true;
+        used_candidate_extent_match = !candidate_matches_colour && candidate_matches_extent;
     }
+    const char *capture_source = used_candidate
+        ? (used_candidate_extent_match ? "tracked-scene-pair-extent" : "tracked-scene-pair")
+        : "current-render-target";
     user_depth_attachment = depth_attachment;
     if (!depth_attachment) {
         user_depth_reason = candidate_attachment ? "no_depth_attachment_candidate_mismatch" : "no_depth_attachment";
@@ -8436,34 +8456,34 @@ void vk_present_depth_capture(NvnTexture *colour) {
     user_depth_source = depth_texture;
     if (!depth_texture) {
         user_depth_reason = "depth_mapping_failed";
-        reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+        reshade_depth_capture_report(capture_source);
         return;
     }
     if (!renderer_format_is_depth(depth_texture->format)) {
         user_depth_reason = "invalid_depth_format";
-        reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+        reshade_depth_capture_report(capture_source);
         return;
     }
     TexBackend *depth = vk_tex(depth_texture, true);
     user_depth_target = depth;
     if (!depth) {
         user_depth_reason = "depth_backend_missing";
-        reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+        reshade_depth_capture_report(capture_source);
         return;
     }
     if (!depth->image) {
         user_depth_reason = "depth_image_missing";
-        reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+        reshade_depth_capture_report(capture_source);
         return;
     }
     if (depth->stand_in) {
         user_depth_reason = "depth_standin";
-        reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+        reshade_depth_capture_report(capture_source);
         return;
     }
     if (!(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
         user_depth_reason = "missing_depth_aspect";
-        reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+        reshade_depth_capture_report(capture_source);
         return;
     }
 
@@ -8477,18 +8497,18 @@ void vk_present_depth_capture(NvnTexture *colour) {
     if (pending_msaa_resolve) {
         if (user_depth_level || user_depth_layer) {
             user_depth_reason = "unsupported_msaa_subview";
-            reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+            reshade_depth_capture_report(capture_source);
             return;
         }
         if (!depth_copy_ok(depth->ms->format)) {
             user_depth_reason = "unsupported_msaa_format";
-            reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+            reshade_depth_capture_report(capture_source);
             return;
         }
     }
 
     user_depth_reason = "captured";
-    reshade_depth_capture_report(used_candidate ? "tracked-scene-pair" : "current-render-target");
+    reshade_depth_capture_report(capture_source);
 }
 
 // Called after the guest pass ends and before the swapchain render pass begins.
