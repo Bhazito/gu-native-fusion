@@ -178,6 +178,53 @@ std::filesystem::path normalise_path(std::string value) {
     return std::filesystem::u8path(value).lexically_normal();
 }
 
+/* An @Effect reference may be a legacy basename or a package-relative path.
+   Reject traversal and absolute references so a preset cannot escape its library. */
+bool normalise_effect_reference(const std::string &value,
+                                std::string &normalised,
+                                bool &has_path) {
+    normalised.clear();
+    has_path = false;
+    if (value.empty() || value.size() > 512) return false;
+    std::string portable = value;
+    std::replace(portable.begin(), portable.end(), '\\', '/');
+    while (portable.rfind("./", 0) == 0) portable.erase(0, 2);
+    if (portable.empty() || portable.front() == '/') return false;
+    size_t start = 0;
+    while (start <= portable.size()) {
+        const size_t slash = portable.find('/', start);
+        const size_t end = slash == std::string::npos ? portable.size() : slash;
+        const std::string part = portable.substr(start, end - start);
+        if (part == ".." || part.empty()) return false;
+        for (unsigned char ch : part)
+            if (ch < 0x20 || ch == 0x7f || ch == ':') return false;
+        if (slash == std::string::npos) break;
+        start = slash + 1;
+    }
+    const auto path = std::filesystem::u8path(portable).lexically_normal();
+    if (is_absolute_any(path)) return false;
+    for (const auto &part : path)
+        if (part == "..") return false;
+    normalised = lower(path.generic_string());
+    has_path = normalised.find('/') != std::string::npos;
+    return !normalised.empty();
+}
+
+bool effect_path_matches_reference(const std::filesystem::path &effect_path,
+                                   const std::filesystem::path &shader_root,
+                                   const std::string &reference) {
+    if (reference.empty() || reference.find('/') == std::string::npos) return false;
+    const auto relative = effect_path.lexically_normal().lexically_relative(shader_root.lexically_normal());
+    if (relative.empty() || relative.is_absolute()) return false;
+    for (const auto &part : relative)
+        if (part == "..") return false;
+    const std::string candidate = lower(relative.generic_string());
+    if (candidate == reference) return true;
+    if (candidate.size() <= reference.size()) return false;
+    const size_t offset = candidate.size() - reference.size();
+    return candidate[offset - 1] == '/' && candidate.compare(offset, reference.size(), reference) == 0;
+}
+
 void add_unique_path(std::vector<std::filesystem::path> &paths, const std::filesystem::path &path) {
     if (path.empty()) return;
     std::error_code ec;
@@ -775,19 +822,31 @@ bool load_preset(const std::filesystem::path &preset_path,
     for (const auto &name : technique_names) {
         const size_t separator = name.rfind('@');
         if (separator != std::string::npos) {
-            const std::string requested = trim(name.substr(separator + 1));
-            if (!requested.empty()) requested_effects.insert(lower(std::filesystem::u8path(requested).filename().string()));
+            std::string requested;
+            bool has_path = false;
+            if (normalise_effect_reference(trim(name.substr(separator + 1)), requested, has_path))
+                requested_effects.insert(requested);
         }
     }
 
     std::vector<EffectRecord> effects;
     effects.reserve(effect_files.size());
-    std::map<std::string, size_t> technique_sources;
+    std::map<std::string, std::vector<size_t>> technique_source_candidates;
     for (const auto &path : effect_files) {
         EffectRecord record;
         record.path = path;
-        const bool candidate = requested_effects.empty() ||
-                               requested_effects.count(lower(path.filename().string())) != 0;
+        bool candidate = requested_effects.empty();
+        for (const auto &reference : requested_effects) {
+            if (reference.find('/') == std::string::npos) {
+                if (reference == lower(path.filename().string())) {
+                    candidate = true;
+                    break;
+                }
+            } else if (effect_path_matches_reference(path, shader_root, reference)) {
+                candidate = true;
+                break;
+            }
+        }
         if (candidate) {
             record.missing_dependency = missing_dependencies(path, preset_path, shader_root, effect_roots, texture_roots);
             const auto include_roots = effect_include_roots(path, preset_path, shader_root, effect_roots);
@@ -803,23 +862,13 @@ bool load_preset(const std::filesystem::path &preset_path,
         const std::string effect_filename = path.filename().string();
         effects.push_back(std::move(record));
         const size_t index = effects.size() - 1;
-        const auto source_quality = [](const EffectRecord &candidate) {
-            /* An effect with complete dependencies and a successful ReShadeFX compile
-               must win over an earlier same-named copy from an incomplete pack. */
-            return (candidate.missing_dependency.empty() ? 2 : 0) +
-                   (candidate.compiled ? 1 : 0);
-        };
         for (const auto &name : effects[index].techniques) {
             const std::string short_key = lower(name);
             const std::string qualified_key = lower(name + "@" + effect_filename);
             for (const auto &key : {short_key, qualified_key}) {
-                auto existing = technique_sources.find(key);
-                if (existing == technique_sources.end()) {
-                    technique_sources.emplace(key, index);
-                } else if (source_quality(effects[index]) >
-                           source_quality(effects[existing->second])) {
-                    existing->second = index;
-                }
+                auto &candidates = technique_source_candidates[key];
+                if (candidates.empty() || candidates.back() != index)
+                    candidates.push_back(index);
             }
         }
     }
@@ -836,33 +885,89 @@ bool load_preset(const std::filesystem::path &preset_path,
         const auto enabled_it = enabled.find(lower(name));
         technique.enabled = enabled_it != enabled.end() && enabled_it->second;
 
-        auto source_it = technique_sources.find(lower(name));
-        if (source_it == technique_sources.end() && requested_effect.empty())
-            source_it = technique_sources.find(lower(technique.runtime_name));
+        std::string requested_reference;
+        bool requested_reference_has_path = false;
+        const bool requested_reference_valid = requested_effect.empty() ||
+            normalise_effect_reference(requested_effect, requested_reference, requested_reference_has_path);
+        const std::string requested_leaf = requested_effect.empty()
+            ? std::string() : std::filesystem::u8path(requested_reference_valid
+                ? requested_reference : requested_effect).filename().string();
+        const std::string source_key = requested_effect.empty()
+            ? lower(technique.runtime_name)
+            : lower(technique.runtime_name + "@" + requested_leaf);
 
-        if (source_it == technique_sources.end()) {
+        size_t resolved_source = SIZE_MAX;
+        bool ambiguous_source = false;
+        if (requested_reference_valid) {
+            const auto source_candidates = technique_source_candidates.find(source_key);
+            if (source_candidates != technique_source_candidates.end()) {
+                int best_quality = -1;
+                std::vector<size_t> best_candidates;
+                for (const size_t index : source_candidates->second) {
+                    if (index >= effects.size()) continue;
+                    const auto &candidate_effect = effects[index];
+                    if (requested_reference_has_path &&
+                        !effect_path_matches_reference(candidate_effect.path, shader_root, requested_reference))
+                        continue;
+                    const int quality = (candidate_effect.missing_dependency.empty() ? 2 : 0) +
+                                        (candidate_effect.compiled ? 1 : 0);
+                    if (quality > best_quality) {
+                        best_quality = quality;
+                        best_candidates.clear();
+                        best_candidates.push_back(index);
+                    } else if (quality == best_quality) {
+                        best_candidates.push_back(index);
+                    }
+                }
+                if (best_candidates.size() == 1)
+                    resolved_source = best_candidates.front();
+                else if (best_candidates.size() > 1)
+                    ambiguous_source = true;
+            }
+        }
+
+        if (!requested_reference_valid) {
+            technique.status = "MISSING";
+            technique.diagnostic = "unsafe or invalid relative effect path after '@'";
+        } else if (ambiguous_source) {
+            technique.status = "MISSING";
+            technique.diagnostic = "ambiguous effect reference '" + requested_effect +
+                "' matches multiple equally valid .fx files; specify a longer package-relative path after '@'";
+        } else if (resolved_source == SIZE_MAX) {
             const std::string wanted = lower(technique.runtime_name);
-            for (const auto &effect : effects) {
+            size_t fallback_source = SIZE_MAX;
+            size_t fallback_matches = 0;
+            for (size_t i = 0; i < effects.size(); ++i) {
+                const auto &effect = effects[i];
                 const bool requested_file_found = !requested_effect.empty() &&
-                    lower(effect.path.filename().string()) == lower(requested_effect);
+                    (requested_reference_has_path
+                        ? effect_path_matches_reference(effect.path, shader_root, requested_reference)
+                        : lower(effect.path.filename().string()) == lower(requested_leaf));
                 const bool stem_found = lower(effect.path.stem().string()) == wanted;
                 if (requested_file_found || (requested_effect.empty() && stem_found)) {
-                    technique.effect_file = effect.path.filename().string();
-                    technique.source_path = effect.path;
-                    technique.status = effect.missing_dependency.empty() ? "UNSUPPORTED" : "MISSING";
-                    technique.diagnostic = effect.missing_dependency;
-                    const std::string not_declared = "effect file '" + effect.path.filename().string() +
-                        "' does not declare technique '" + technique.runtime_name + "'";
-                    if (!technique.diagnostic.empty()) technique.diagnostic += "; " + not_declared;
-                    else technique.diagnostic = not_declared;
-                    if (!effect.compiled && !effect.compile_error.empty()) {
-                        if (!technique.diagnostic.empty()) technique.diagnostic += "; ";
-                        technique.diagnostic += "FX compile failed: " + effect.compile_error;
-                    }
-                    break;
+                    fallback_source = i;
+                    ++fallback_matches;
                 }
             }
-            if (technique.status.empty()) {
+            if (fallback_matches > 1) {
+                technique.status = "MISSING";
+                technique.diagnostic = "ambiguous .fx source for technique '" +
+                    technique.runtime_name + "'; specify its package-relative path after '@'";
+            } else if (fallback_matches == 1) {
+                const auto &effect = effects[fallback_source];
+                technique.effect_file = effect.path.filename().string();
+                technique.source_path = effect.path;
+                technique.status = effect.missing_dependency.empty() ? "UNSUPPORTED" : "MISSING";
+                technique.diagnostic = effect.missing_dependency;
+                const std::string not_declared = "effect file '" + effect.path.filename().string() +
+                    "' does not declare technique '" + technique.runtime_name + "'";
+                if (!technique.diagnostic.empty()) technique.diagnostic += "; " + not_declared;
+                else technique.diagnostic = not_declared;
+                if (!effect.compiled && !effect.compile_error.empty()) {
+                    if (!technique.diagnostic.empty()) technique.diagnostic += "; ";
+                    technique.diagnostic += "FX compile failed: " + effect.compile_error;
+                }
+            } else {
                 technique.status = "MISSING";
                 technique.diagnostic = requested_effect.empty()
                     ? "no .fx file exposing this technique was found in EffectSearchPaths"
@@ -870,27 +975,25 @@ bool load_preset(const std::filesystem::path &preset_path,
                       "' does not expose technique '" + technique.runtime_name + "'";
             }
         } else {
-            const auto &effect = effects[source_it->second];
-            if (!requested_effect.empty() &&
-                lower(effect.path.filename().string()) != lower(requested_effect)) {
+            const auto &effect = effects[resolved_source];
+            technique.effect_file = effect.path.filename().string();
+            technique.source_path = effect.path;
+            if (!effect.missing_dependency.empty()) {
                 technique.status = "MISSING";
-                technique.diagnostic = "technique identifier points to '" + requested_effect +
-                                       "' but the resolved source is '" +
-                                       effect.path.filename().string() + "'";
+                technique.diagnostic = effect.missing_dependency;
+            } else if (!effect.compiled) {
+                technique.status = "UNSUPPORTED";
+                technique.diagnostic = effect.compile_error;
             } else {
-                technique.effect_file = effect.path.filename().string();
-                technique.source_path = effect.path;
-                if (!effect.missing_dependency.empty()) {
-                    technique.status = "MISSING";
-                    technique.diagnostic = effect.missing_dependency;
-                } else if (!effect.compiled) {
-                    technique.status = "UNSUPPORTED";
-                    technique.diagnostic = effect.compile_error;
-                } else {
-                    technique.status = "AVAILABLE";
-                }
+                technique.status = "AVAILABLE";
             }
         }
+        diag_log_detail("[shader][reshade][detail] preset source selection technique=%s reference=%s path=%s result=%s\n",
+                        technique.runtime_name.c_str(), requested_effect.empty() ? "<auto>" : requested_effect.c_str(),
+                        technique.source_path.empty() ? "<unresolved>" : technique.source_path.string().c_str(),
+                        ambiguous_source ? "ambiguous" :
+                            !requested_reference_valid ? "invalid-reference" :
+                            technique.status.c_str());
         if (technique.status == "MISSING") ++out.missing_technique_count;
         if (technique.status == "UNSUPPORTED") ++out.unsupported_technique_count;
         diag_log_detail("[shader][reshade][detail] preset technique status=%s enabled=%u effect=%s diagnostic=%s\n",
