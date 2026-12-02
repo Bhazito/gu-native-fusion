@@ -2747,6 +2747,7 @@ static std::string active_shader_system() {
 }
 
 static int g_shader_settings_tab = 0;
+static int g_reshade_settings_tab = 0; // 0 presets, 1 library
 static std::string g_reshade_library_query;
 
 // The full library audit runs off the render thread and writes a versioned manifest for
@@ -2766,6 +2767,13 @@ static std::atomic<size_t> g_reshade_library_stencil{0};
 static std::atomic<size_t> g_reshade_library_blend{0};
 static std::atomic<size_t> g_reshade_library_srgb{0};
 static std::atomic<size_t> g_reshade_library_mrt{0};
+static std::mutex g_reshade_library_manifest_mutex;
+static std::shared_ptr<const mhgu::reshade::ShaderLibraryManifest> g_reshade_library_manifest;
+
+static std::shared_ptr<const mhgu::reshade::ShaderLibraryManifest> loaded_reshade_library() {
+    std::lock_guard<std::mutex> lock(g_reshade_library_manifest_mutex);
+    return g_reshade_library_manifest;
+}
 
 static void request_reshade_library_scan() {
     static bool detailed_library_snapshot_logged = false;
@@ -2811,25 +2819,31 @@ static void request_reshade_library_scan() {
             ok = mhgu::reshade::write_shader_library_manifest(root / "library_manifest.json", manifest, error);
         if (generation != g_reshade_library_scan_generation.load(std::memory_order_acquire)) return;
         if (ok) {
-            g_reshade_library_effect_count.store(manifest.effects.size(), std::memory_order_release);
-            g_reshade_library_asset_count.store(manifest.assets.size(), std::memory_order_release);
-            g_reshade_library_duplicate_fx.store(manifest.duplicate_effect_filename_groups, std::memory_order_release);
-            g_reshade_library_duplicate_assets.store(manifest.duplicate_asset_filename_groups, std::memory_order_release);
-            g_reshade_library_duplicate_techniques.store(manifest.duplicate_technique_groups, std::memory_order_release);
-            g_reshade_library_missing.store(manifest.missing_dependency_count, std::memory_order_release);
-            g_reshade_library_optional_missing.store(manifest.optional_missing_dependency_count, std::memory_order_release);
-            g_reshade_library_depth.store(manifest.depth_effect_count, std::memory_order_release);
-            g_reshade_library_compute.store(manifest.compute_effect_count, std::memory_order_release);
-            g_reshade_library_stencil.store(manifest.stencil_effect_count, std::memory_order_release);
-            g_reshade_library_blend.store(manifest.blend_effect_count, std::memory_order_release);
-            g_reshade_library_srgb.store(manifest.srgb_effect_count, std::memory_order_release);
-            g_reshade_library_mrt.store(manifest.mrt_effect_count, std::memory_order_release);
+            auto snapshot = std::make_shared<mhgu::reshade::ShaderLibraryManifest>(std::move(manifest));
+            {
+                std::lock_guard<std::mutex> lock(g_reshade_library_manifest_mutex);
+                if (generation != g_reshade_library_scan_generation.load(std::memory_order_acquire)) return;
+                g_reshade_library_manifest = snapshot;
+            }
+            g_reshade_library_effect_count.store(snapshot->effects.size(), std::memory_order_release);
+            g_reshade_library_asset_count.store(snapshot->assets.size(), std::memory_order_release);
+            g_reshade_library_duplicate_fx.store(snapshot->duplicate_effect_filename_groups, std::memory_order_release);
+            g_reshade_library_duplicate_assets.store(snapshot->duplicate_asset_filename_groups, std::memory_order_release);
+            g_reshade_library_duplicate_techniques.store(snapshot->duplicate_technique_groups, std::memory_order_release);
+            g_reshade_library_missing.store(snapshot->missing_dependency_count, std::memory_order_release);
+            g_reshade_library_optional_missing.store(snapshot->optional_missing_dependency_count, std::memory_order_release);
+            g_reshade_library_depth.store(snapshot->depth_effect_count, std::memory_order_release);
+            g_reshade_library_compute.store(snapshot->compute_effect_count, std::memory_order_release);
+            g_reshade_library_stencil.store(snapshot->stencil_effect_count, std::memory_order_release);
+            g_reshade_library_blend.store(snapshot->blend_effect_count, std::memory_order_release);
+            g_reshade_library_srgb.store(snapshot->srgb_effect_count, std::memory_order_release);
+            g_reshade_library_mrt.store(snapshot->mrt_effect_count, std::memory_order_release);
             g_reshade_library_scan_state.store(2, std::memory_order_release);
             LOG("[shader][reshade] library manifest generated: %zu FX, %zu include/texture assets, %zu duplicate filenames, %zu duplicate techniques, %zu unresolved dependencies, %zu depth effects, source features compute=%zu stencil=%zu blend=%zu sRGB=%zu MRT=%zu\n",
-                manifest.effects.size(), manifest.assets.size(), manifest.duplicate_effect_filename_groups,
-                manifest.duplicate_technique_groups, manifest.missing_dependency_count, manifest.depth_effect_count,
-                manifest.compute_effect_count, manifest.stencil_effect_count, manifest.blend_effect_count,
-                manifest.srgb_effect_count, manifest.mrt_effect_count);
+                snapshot->effects.size(), snapshot->assets.size(), snapshot->duplicate_effect_filename_groups,
+                snapshot->duplicate_technique_groups, snapshot->missing_dependency_count, snapshot->depth_effect_count,
+                snapshot->compute_effect_count, snapshot->stencil_effect_count, snapshot->blend_effect_count,
+                snapshot->srgb_effect_count, snapshot->mrt_effect_count);
         } else {
             g_reshade_library_scan_state.store(3, std::memory_order_release);
             LOG("[shader][reshade] library manifest generation failed: %s\n",
@@ -3129,6 +3143,26 @@ void user_shader_rows(std::vector<Row> &r) {
     const std::string selected_fx = selected_reshade_effect_name();
     const std::string selected_preset = selected_reshade_preset_name();
 
+    if (reshade) {
+        Row presets_tab;
+        presets_tab.id = "shader.reshade.tab.presets";
+        presets_tab.title = en_es("Presets", "Presets");
+        presets_tab.current = g_reshade_settings_tab == 0;
+        presets_tab.tab = true;
+        presets_tab.action = true;
+        presets_tab.activate = []() { g_reshade_settings_tab = 0; };
+        r.push_back(std::move(presets_tab));
+
+        Row library_tab;
+        library_tab.id = "shader.reshade.tab.library";
+        library_tab.title = en_es("Library", "Biblioteca");
+        library_tab.current = g_reshade_settings_tab == 1;
+        library_tab.tab = true;
+        library_tab.action = true;
+        library_tab.activate = []() { g_reshade_settings_tab = 1; };
+        r.push_back(std::move(library_tab));
+    }
+
     if (!reshade) {
         note(r, "shader.active",
              renderer == "glsl" && !selected_glsl.empty()
@@ -3255,6 +3289,7 @@ void user_shader_rows(std::vector<Row> &r) {
             note(r, "shader.library.failed", en_es("The library manifest could not be generated. See the detailed log.",
                                                    "No se pudo generar el manifiesto de la biblioteca. Consulta el registro detallado."));
         }
+        if (g_reshade_settings_tab == 0) {
         header(r, "shader.preset", en_es("ReShade preset", "Preset ReShade"));
         const auto presets = enumerate_reshade_presets();
         if (!presets.empty()) {
@@ -3359,86 +3394,134 @@ void user_shader_rows(std::vector<Row> &r) {
                []() { ui_request_activity("showShaders"); });
         r.back().help = en_es("Imports a ReShade .ini preset. Its .fx/.fxh files and textures are separate files and must also be installed.",
                               "Importa un preset ReShade .ini. Sus archivos .fx/.fxh y texturas son archivos separados y también deben instalarse.");
-#ifdef __ANDROID__
-        action(r, "shader.import.pack", en_es("Import ReShade shader pack (.zip)", "Importar paquete de shaders ReShade (.zip)"),
-               []() { ui_request_activity("showShaders"); });
-        r.back().help = en_es("Safely extracts supported .fx, .fxh, texture, and .ini files from a ZIP while preserving the pack's relative folder structure. Executables and unrelated files are ignored.",
-                              "Extrae de forma segura archivos .fx, .fxh, texturas e .ini de un ZIP conservando las carpetas relativas. Los ejecutables y archivos no relacionados se ignoran.");
-#endif
 
-        action(r, "shader.library.search", en_es("Search shader library", "Buscar en la biblioteca de shaders"), []() {
-            keyboard(en_es("Search ReShade effects", "Buscar efectos ReShade"), g_reshade_library_query, 120,
-                     [](const std::string &value, std::string &) {
-                         g_reshade_library_query = value;
-                         return true;
-                     });
-        });
-        r.back().value = g_reshade_library_query.empty()
-            ? en_es("All effects", "Todos los efectos") : g_reshade_library_query;
-        r.back().help = en_es("Search by effect filename, technique-related path, or package folder.",
-                              "Busca por nombre del efecto, ruta relacionada con la técnica o carpeta del paquete.");
-        if (!g_reshade_library_query.empty()) {
-            action(r, "shader.library.search.clear", en_es("Clear search", "Borrar búsqueda"), []() {
-                g_reshade_library_query.clear();
+
+        } else {
+        const auto library = loaded_reshade_library();
+        if (!library) {
+            note(r, "shader.library.pending",
+                 library_state == 1
+                     ? en_es("Scanning ReShade library files…", "Analizando archivos de la biblioteca ReShade…")
+                     : en_es("The library inventory is not ready yet. Reopen this tab after the scan finishes.", "El inventario de la biblioteca todavía no está listo. Vuelve a abrir esta pestaña cuando termine el análisis."));
+        } else {
+            action(r, "shader.library.search", en_es("Search library", "Buscar en la biblioteca"), []() {
+                keyboard(en_es("Search ReShade library", "Buscar en la biblioteca ReShade"), g_reshade_library_query, 120,
+                         [](const std::string &value, std::string &) { g_reshade_library_query = value; return true; });
             });
-        }
-        header(r, "shader.reshade.effects", en_es("Installed ReShade FX effects", "Efectos ReShade FX instalados"));
-        const auto &shaders = user_shader_files();
-        std::string folded_query = g_reshade_library_query;
-        std::transform(folded_query.begin(), folded_query.end(), folded_query.begin(),
-                       [](unsigned char c) { return (char)std::tolower(c); });
-        size_t shown = 0;
-        std::string last_effect_group;
-        for (const auto &name : shaders) {
-            if (!user_reshade_filename(name)) continue;
-            std::string folded_name = name;
-            std::transform(folded_name.begin(), folded_name.end(), folded_name.begin(),
-                           [](unsigned char c) { return (char)std::tolower(c); });
-            if (!folded_query.empty() && folded_name.find(folded_query) == std::string::npos) continue;
-            shown++;
-            const std::filesystem::path effect_path = std::filesystem::u8path(name);
-            const std::string group = effect_path.has_parent_path()
-                                          ? effect_path.parent_path().generic_string()
-                                          : en_es("Root effects", "Efectos raíz");
-            if (group != last_effect_group) {
-                header(r, "shader.reshade.group." + group, group);
-                last_effect_group = group;
-            }
-            const bool selected = selected_fx == name;
-            const bool active = selected && renderer == "reshade" && active_reshade_kind() == "effect";
-            Row item;
-            item.id = "shader.file." + name;
-            item.title = effect_path.filename().string();
-            item.value = active ? en_es("ACTIVE", "ACTIVO") : selected ? en_es("SAVED", "GUARDADO") : "";
-            item.current = active;
-            item.action = true;
-            item.activate = [name]() {
-                if (set_active_reshade_effect(name))
-                    LOG("[shader] ReShade selected; the independent GLSL choice was retained: %s\n", name.c_str());
-                else
-                    LOG("[shader] could not select ReShade FX effect: %s\n", name.c_str());
+            r.back().value = g_reshade_library_query.empty()
+                ? en_es("FX, FXH and textures", "FX, FXH y texturas") : g_reshade_library_query;
+            r.back().help = en_es("Search by filename, folder, package, or declared technique. FX effects, include files, and textures are shown only in this Library tab.",
+                                  "Busca por nombre, carpeta, paquete o técnica declarada. Los efectos FX, archivos include y texturas solo aparecen en esta pestaña Library.");
+            if (!g_reshade_library_query.empty()) action(r, "shader.library.search.clear", en_es("Clear search", "Borrar búsqueda"), []() { g_reshade_library_query.clear(); });
+
+            std::string folded_query = g_reshade_library_query;
+            std::transform(folded_query.begin(), folded_query.end(), folded_query.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+            auto matches_query = [&](std::string value) {
+                std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                return folded_query.empty() || value.find(folded_query) != std::string::npos;
             };
+            size_t matched_effects = 0, shown_effects = 0;
+            constexpr size_t MAX_LIBRARY_UI_EFFECTS = 320;
+            std::string last_package;
+            header(r, "shader.library.effects", en_es("ReShade effects (.fx)", "Efectos ReShade (.fx)"));
+            for (const auto &effect : library->effects) {
+                std::string technique_names, search_text = effect.path + " " + effect.package + " " + effect.source_archive + " " + effect.version;
+                for (const auto &technique : effect.techniques) {
+                    if (!technique_names.empty()) technique_names += ", ";
+                    technique_names += technique;
+                    search_text += " " + technique;
+                }
+                if (!matches_query(search_text)) continue;
+                ++matched_effects;
+                if (shown_effects >= MAX_LIBRARY_UI_EFFECTS) continue;
+                if (effect.package != last_package) {
+                    const std::string group = effect.package.empty() ? effect.source_archive : effect.package;
+                    header(r, "shader.library.package." + group, group.empty() ? en_es("Other effects", "Otros efectos") : group);
+                    last_package = effect.package;
+                }
+                const std::filesystem::path effect_path = std::filesystem::u8path(effect.path);
+                const bool selected = selected_fx == effect.path;
+                const bool active = selected && renderer == "reshade" && active_reshade_kind() == "effect";
+                Row item;
+                item.id = "shader.library.fx." + effect.path;
+                item.title = effect_path.filename().string();
+                item.value = active ? en_es("ACTIVE", "ACTIVO") : selected ? en_es("SAVED", "GUARDADO")
+                    : std::to_string(effect.techniques.size()) + en_es(" technique(s)", " técnica(s)");
+                item.current = active;
+                item.action = true;
+                item.warn = !effect.missing_dependencies.empty();
+                item.activate = [name = effect.path]() {
+                    if (set_active_reshade_effect(name)) LOG("[shader][reshade] library FX selected: %s\n", name.c_str());
+                    else LOG("[shader][reshade] could not select library FX: %s\n", name.c_str());
+                };
+                item.help = en_es("Package: ", "Paquete: ") + effect.package +
+                            "\n" + en_es("Path: ", "Ruta: ") + effect.path +
+                            "\n" + en_es("Techniques: ", "Técnicas: ") +
+                            (technique_names.empty() ? en_es("none declared", "ninguna declarada") : technique_names) +
+                            "\n" + en_es("Includes: ", "Includes: ") + std::to_string(effect.includes.size()) +
+                            " · " + en_es("Textures: ", "Texturas: ") + std::to_string(effect.textures.size());
+                if (!effect.missing_dependencies.empty()) {
+                    item.help += "\n" + en_es("Missing dependencies: ", "Dependencias ausentes: ");
+                    for (size_t i = 0; i < effect.missing_dependencies.size() && i < 8; ++i) {
+                        if (i) item.help += ", ";
+                        item.help += effect.missing_dependencies[i];
+                    }
+                    if (effect.missing_dependencies.size() > 8) item.help += ", …";
+                }
+                if (!effect.optional_missing_dependencies.empty())
+                    item.help += "\n" + en_es("Optional missing: ", "Opcionales ausentes: ") + std::to_string(effect.optional_missing_dependencies.size());
 #ifdef __ANDROID__
-            item.help = en_es("Library path: ", "Ruta de biblioteca: ") + name +
-                        en_es(". Select it to activate the ReShade Vulkan renderer. Unsupported features or missing assets keep the original game image. Device validation is still pending. Press and hold to remove it.",
-                              ". Selecciónalo para activar el renderizador Vulkan ReShade. Las funciones no compatibles o los recursos que falten mantienen la imagen original del juego. La validación en el dispositivo sigue pendiente. Mantén pulsado para eliminarlo.");
-            item.long_press = [name]() {
-                s.shader_remove_name = name;
-                push(View::ShaderRemove, "dialog.cancel");
-            };
+                item.help += en_es("\nTap to activate; press and hold to remove this FX file.", "\nToca para activarlo; mantén pulsado para eliminar este archivo FX.");
+                item.long_press = [name = effect.path]() { s.shader_remove_name = name; push(View::ShaderRemove, "dialog.cancel"); };
 #else
-            item.remove = [name]() {
-                if (!remove_user_shader_file(name)) LOG("[shader] removal failed from desktop menu: %s\n", name.c_str());
-            };
+                item.remove = [name = effect.path]() { if (!remove_user_shader_file(name)) LOG("[shader] removal failed from library: %s\n", name.c_str()); };
 #endif
-            r.push_back(std::move(item));
+                r.push_back(std::move(item));
+                ++shown_effects;
+            }
+            if (!matched_effects) note(r, "shader.library.effects.none",
+                folded_query.empty() ? en_es("No ReShade FX files found in the library.", "No se encontraron archivos ReShade FX en la biblioteca.")
+                                     : en_es("No FX effects match this search.", "Ningún efecto FX coincide con esta búsqueda."));
+            else if (matched_effects > shown_effects) note(r, "shader.library.effects.limit", fmt("Showing %zu of %zu matching FX files.", shown_effects, matched_effects));
+
+            size_t matched_assets = 0, shown_assets = 0;
+            constexpr size_t MAX_LIBRARY_UI_ASSETS = 320;
+            header(r, "shader.library.assets", en_es("Support files (.fxh / textures)", "Archivos auxiliares (.fxh / texturas)"));
+            std::string last_asset_package;
+            for (const auto &asset : library->assets) {
+                if (!matches_query(asset.path + " " + asset.package + " " + asset.source_archive + " " + asset.kind)) continue;
+                ++matched_assets;
+                if (shown_assets >= MAX_LIBRARY_UI_ASSETS) continue;
+                if (asset.package != last_asset_package) {
+                    const std::string group = asset.package.empty() ? asset.source_archive : asset.package;
+                    header(r, "shader.library.asset.package." + group, group.empty() ? en_es("Other support files", "Otros archivos auxiliares") : group);
+                    last_asset_package = asset.package;
+                }
+                const std::filesystem::path asset_path = std::filesystem::u8path(asset.path);
+                Row item;
+                item.id = "shader.library.asset." + asset.path;
+                item.title = asset_path.filename().string();
+                item.value = asset.kind == "include" ? "FXH / INCLUDE" : "TEXTURE";
+                item.help = en_es("Package: ", "Paquete: ") + asset.package +
+                            "\n" + en_es("Path: ", "Ruta: ") + asset.path +
+                            "\n" + en_es("Size: ", "Tamaño: ") + std::to_string(asset.size) + " bytes";
+                r.push_back(std::move(item));
+                ++shown_assets;
+            }
+            if (matched_assets > shown_assets) note(r, "shader.library.assets.limit", fmt("Showing %zu of %zu matching support files.", shown_assets, matched_assets));
+            if (matched_effects == 0 && matched_assets == 0 && !folded_query.empty())
+                note(r, "shader.library.no.matches", en_es("No library files match this search.", "Ningún archivo de la biblioteca coincide con esta búsqueda."));
         }
-        if (!shown) note(r, "shader.reshade.none",
-                         folded_query.empty()
-                             ? en_es("No ReShade .fx effects found. Import a shader library ZIP or an effect file.",
-                                     "No se encontraron efectos ReShade .fx. Importa un ZIP de biblioteca o un archivo de efecto.")
-                             : en_es("No effects match this search. Clear the search to show the full library.",
-                                     "Ningún efecto coincide con esta búsqueda. Borra la búsqueda para mostrar toda la biblioteca."));
+#ifdef __ANDROID__
+        action(r, "shader.import.pack", en_es("Import ReShade shader pack (.zip)", "Importar paquete ReShade (.zip)"), []() { ui_request_activity("showShaders"); });
+        r.back().help = en_es("Safely imports .fx effects, .fxh includes, textures, and .ini presets while preserving relative folders.",
+                              "Importa de forma segura efectos .fx, includes .fxh, texturas y presets .ini conservando las carpetas relativas.");
+#endif
+        action(r, "shader.import.fx", en_es("Import ReShade effect (.fx)", "Importar efecto ReShade (.fx)"), []() { ui_request_activity("showShaders"); });
+        r.back().help = en_es("Adds one .fx effect to the ReShade Library. Its .fxh includes and external textures remain separate library files.",
+                              "Añade un efecto .fx a la biblioteca ReShade. Sus includes .fxh y texturas externas siguen siendo archivos separados de la biblioteca.");
+    }
+        }
 
         Row builtin;
         builtin.id = "shader.disable.reshade";
@@ -3453,10 +3536,6 @@ void user_shader_rows(std::vector<Row> &r) {
                 LOG("[shader] could not switch to built-in renderer\n");
         };
         r.push_back(std::move(builtin));
-        action(r, "shader.import.fx", en_es("Import ReShade effect (.fx)", "Importar efecto ReShade (.fx)"),
-               []() { ui_request_activity("showShaders"); });
-        r.back().help = en_es("Adds a .fx effect to the library. It does not supply .fxh includes or external textures.",
-                              "Añade un efecto .fx a la biblioteca. No incluye los archivos .fxh ni las texturas externas.");
         note(r, "shader.reshade.status",
              en_es("ReShade Vulkan graphics multi-pass runtime is integrated, including MRT, per-target blend, sRGB output and stencil. The compute executor supports typed 1D/2D storage images (1D internal storage targets only), 1D/2D sampled-image and UBO bindings, reflected image-dimension checks, bounded X/Y/Z dispatch, and Workgroup/groupshared atomics plus storage-image atomics when the bound Vulkan format advertises VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT. Storage-buffer/unknown atomics, formatless storage images, storage buffers, 3D images and same-pass read/write aliases remain unsupported and fall back to the original game image. HDR10 and frame-generation presentation also bypass this executor. Detailed Log records compute entry points, local workgroup size, dispatch groups, storage bindings, and execution fallbacks. Android device validation is still pending.",
                    "El motor gráfico Vulkan multipase de ReShade está integrado, incluidos MRT, mezcla por destino, salida sRGB y stencil. El ejecutor compute admite imágenes storage 1D/2D con formato explícito (solo destinos storage internos 1D), imágenes muestreadas 1D/2D y enlaces UBO, comprobación de dimensiones reflejadas, dispatch X/Y/Z limitado por Vulkan y atomics Workgroup/groupshared más atomics de imágenes storage cuando el formato Vulkan enlazado anuncia VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT. Los atomics de storage buffers o punteros desconocidos, las imágenes storage sin formato, los storage buffers, las imágenes 3D y los alias de lectura/escritura en el mismo pase siguen sin admitirse y vuelven a la imagen original del juego. HDR10 y la generación de fotogramas también omiten este motor. El registro detallado incluye entradas compute, tamaño local de grupo, grupos de dispatch, enlaces storage y fallos de ejecución. La validación en Android sigue pendiente."));
@@ -7792,6 +7871,11 @@ extern "C" void settings_panel_shader_files_changed(void) {
     g_user_shader_files_refresh_requested.store(true, std::memory_order_release);
     g_reshade_library_scan_generation.fetch_add(1, std::memory_order_acq_rel);
     g_reshade_library_scan_state.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(g_reshade_library_manifest_mutex);
+        g_reshade_library_manifest.reset();
+    }
+
     {
         std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
         ++g_reshade_preset_generation;

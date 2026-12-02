@@ -818,8 +818,10 @@ bool load_preset(const std::filesystem::path &preset_path,
                         "' does not declare technique '" + technique.runtime_name + "'";
                     if (!technique.diagnostic.empty()) technique.diagnostic += "; " + not_declared;
                     else technique.diagnostic = not_declared;
-                    if (effect.compiled && !effect.compile_error.empty())
-                        technique.diagnostic += "; " + effect.compile_error;
+                    if (!effect.compiled && !effect.compile_error.empty()) {
+                        if (!technique.diagnostic.empty()) technique.diagnostic += "; ";
+                        technique.diagnostic += "FX compile failed: " + effect.compile_error;
+                    }
                     break;
                 }
             }

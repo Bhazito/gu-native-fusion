@@ -729,7 +729,9 @@ void reshadefx::preprocessor::parse_include()
 		return;
 	}
 
-	std::filesystem::path file_name = std::filesystem::u8path(_token.literal_as_string);
+	std::string portable_file_name = _token.literal_as_string;
+	std::replace(portable_file_name.begin(), portable_file_name.end(), '\\', '/');
+	std::filesystem::path file_name = std::filesystem::u8path(portable_file_name);
 	std::filesystem::path file_path = std::filesystem::u8path(_output_location.source);
 	file_path.replace_filename(file_name);
 
@@ -926,7 +928,9 @@ bool reshadefx::preprocessor::evaluate_expression()
 				if (!expect(tokenid::string_literal))
 					return false;
 
-				std::filesystem::path file_name = std::filesystem::u8path(_token.literal_as_string);
+				std::string portable_file_name = _token.literal_as_string;
+				std::replace(portable_file_name.begin(), portable_file_name.end(), '\\', '/');
+				std::filesystem::path file_name = std::filesystem::u8path(portable_file_name);
 				std::filesystem::path file_path = std::filesystem::u8path(_output_location.source);
 				file_path.replace_filename(file_name);
 
