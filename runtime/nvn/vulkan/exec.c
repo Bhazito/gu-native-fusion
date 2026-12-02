@@ -2444,6 +2444,7 @@ static void reshade_order_trace_frame_boundary(void) {
 
 void vk_end_pass(void) {
     if (!in_pass) return;
+    reshade_order_trace_end_pass();
     ui_group_end();
     if (ui_nrecent) ui_results_last = ui_results_pass;
     vkCmdEndRenderPass(vk_cmd());
