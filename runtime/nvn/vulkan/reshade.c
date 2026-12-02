@@ -154,6 +154,8 @@ typedef struct {
     uint8_t *uniform_data;
     size_t uniform_size;
     uint64_t estimated_target_bytes;
+    uint32_t input_width, input_height;
+    uint32_t target_scale_percent;
 } ReshadeRuntime;
 
 static ReshadeRuntime g_reshade;
@@ -583,6 +585,127 @@ static bool estimate_target_bytes(uint32_t width, uint32_t height, uint32_t leve
     return target_bytes_with_headroom(total_texels * bytes_per_pixel, guarded_bytes);
 }
 
+
+/* Adaptive ReShade scale affects only screen-relative offscreen targets and
+   matching large overlay images. The game input and final ping-pong backbuffers
+   remain at the original game resolution; fixed LUT/noise textures are untouched. */
+static bool reshade_is_screen_relative_extent(uint32_t width, uint32_t height,
+                                               uint32_t reference_width, uint32_t reference_height) {
+    if (!width || !height || !reference_width || !reference_height)
+        return false;
+    if ((uint64_t)width * 8u < reference_width ||
+        (uint64_t)height * 8u < reference_height)
+        return false;
+    const uint64_t lhs = (uint64_t)width * reference_height;
+    const uint64_t rhs = (uint64_t)height * reference_width;
+    const uint64_t larger = lhs > rhs ? lhs : rhs;
+    const uint64_t difference = lhs > rhs ? lhs - rhs : rhs - lhs;
+    return difference <= larger / 4u;
+}
+
+static uint32_t reshade_scale_dimension(uint32_t value, uint32_t scale_percent) {
+    if (scale_percent >= 100u) return value;
+    uint64_t scaled = ((uint64_t)value * scale_percent + 50u) / 100u;
+    if (!scaled) scaled = 1;
+    if (scaled > UINT32_MAX) scaled = UINT32_MAX;
+    return (uint32_t)scaled;
+}
+
+static bool reshade_scaled_screen_extent(uint32_t width, uint32_t height,
+                                          uint32_t reference_width, uint32_t reference_height,
+                                          uint32_t scale_percent,
+                                          uint32_t *scaled_width, uint32_t *scaled_height) {
+    if (scaled_width) *scaled_width = width;
+    if (scaled_height) *scaled_height = height;
+    if (scale_percent >= 100u ||
+        !reshade_is_screen_relative_extent(width, height, reference_width, reference_height))
+        return false;
+    if (scaled_width) *scaled_width = reshade_scale_dimension(width, scale_percent);
+    if (scaled_height) *scaled_height = reshade_scale_dimension(height, scale_percent);
+    return true;
+}
+
+/* Bilinear RGBA8 downsampling for large screen-like external overlays. */
+static bool reshade_resize_rgba8(uint8_t **pixels, uint32_t source_width, uint32_t source_height,
+                                 size_t source_stride, uint32_t target_width, uint32_t target_height,
+                                 size_t *target_stride) {
+    if (!pixels || !*pixels || !source_width || !source_height ||
+        !target_width || !target_height || !target_stride ||
+        target_width > source_width || target_height > source_height)
+        return false;
+    if (target_width == source_width && target_height == source_height) {
+        *target_stride = source_stride;
+        return true;
+    }
+    if (source_width > SIZE_MAX / 4u || source_stride < (size_t)source_width * 4u ||
+        target_width > SIZE_MAX / 4u)
+        return false;
+    const size_t row_bytes = (size_t)target_width * 4u;
+    if (target_height > SIZE_MAX / row_bytes) return false;
+    uint8_t *resized = (uint8_t *)malloc(row_bytes * target_height);
+    if (!resized) return false;
+
+    const uint8_t *input = *pixels;
+    for (uint32_t y = 0; y < target_height; ++y) {
+        float sy = ((float)y + 0.5f) * (float)source_height / (float)target_height - 0.5f;
+        if (sy < 0.0f) sy = 0.0f;
+        uint32_t y0 = (uint32_t)floorf(sy);
+        if (y0 >= source_height) y0 = source_height - 1u;
+        uint32_t y1 = y0 + 1u < source_height ? y0 + 1u : y0;
+        const float fy = sy - (float)y0;
+        const uint8_t *row0 = input + (size_t)y0 * source_stride;
+        const uint8_t *row1 = input + (size_t)y1 * source_stride;
+        uint8_t *output = resized + (size_t)y * row_bytes;
+        for (uint32_t x = 0; x < target_width; ++x) {
+            float sx = ((float)x + 0.5f) * (float)source_width / (float)target_width - 0.5f;
+            if (sx < 0.0f) sx = 0.0f;
+            uint32_t x0 = (uint32_t)floorf(sx);
+            if (x0 >= source_width) x0 = source_width - 1u;
+            uint32_t x1 = x0 + 1u < source_width ? x0 + 1u : x0;
+            const float fx = sx - (float)x0;
+            const uint8_t *p00 = row0 + (size_t)x0 * 4u;
+            const uint8_t *p10 = row0 + (size_t)x1 * 4u;
+            const uint8_t *p01 = row1 + (size_t)x0 * 4u;
+            const uint8_t *p11 = row1 + (size_t)x1 * 4u;
+            uint8_t *dst = output + (size_t)x * 4u;
+            for (unsigned channel = 0; channel < 4; ++channel) {
+                const float top = (float)p00[channel] * (1.0f - fx) + (float)p10[channel] * fx;
+                const float bottom = (float)p01[channel] * (1.0f - fx) + (float)p11[channel] * fx;
+                float value = top * (1.0f - fy) + bottom * fy;
+                if (value < 0.0f) value = 0.0f;
+                if (value > 255.0f) value = 255.0f;
+                dst[channel] = (uint8_t)(value + 0.5f);
+            }
+        }
+    }
+    free(*pixels);
+    *pixels = resized;
+    *target_stride = row_bytes;
+    return true;
+}
+
+static bool reshade_pass_viewport_matches(uint32_t viewport_width, uint32_t viewport_height,
+                                           const TexBackend *output, bool output_is_backbuffer) {
+    if (!output || !output->image) return false;
+    if (!viewport_width && !viewport_height) return true;
+    if (!viewport_width) viewport_width = output->width;
+    if (!viewport_height) viewport_height = output->height;
+    if (viewport_width == output->width && viewport_height == output->height)
+        return true;
+    if (output_is_backbuffer ||
+        !reshade_is_screen_relative_extent(viewport_width, viewport_height,
+                                           g_reshade.input_width, g_reshade.input_height))
+        return false;
+    return reshade_scale_dimension(viewport_width, g_reshade.target_scale_percent) == output->width &&
+           reshade_scale_dimension(viewport_height, g_reshade.target_scale_percent) == output->height;
+}
+
+static bool reshade_memory_pressure_failure(const char *reason) {
+    return reason &&
+           (strstr(reason, "safety budget") != NULL ||
+            strstr(reason, "ran out of memory") != NULL);
+}
+
 static uint32_t reshade_dxgi_format(VkFormat format) {
     switch (format) {
     case VK_FORMAT_R32G32B32A32_SFLOAT: return 2;   /* DXGI_FORMAT_R32G32B32A32_FLOAT */
@@ -798,7 +921,14 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
     VmaAllocation allocation = VK_NULL_HANDLE;
     VkResult result = vk_create_image(&image_info, &image, &allocation);
     if (result != VK_SUCCESS) {
-        snprintf(reason, reason_capacity, "could not allocate ReShade target %ux%u (%d)", width, height, result);
+        if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) {
+            snprintf(reason, reason_capacity,
+                     "ReShade target allocation ran out of memory at %ux%u (VkResult %d)",
+                     width, height, result);
+        } else {
+            snprintf(reason, reason_capacity, "could not allocate ReShade target %ux%u (%d)",
+                     width, height, result);
+        }
         return false;
     }
 
@@ -1547,6 +1677,27 @@ static bool load_external_texture(ReshadeTexture *texture,
                                      reason, reason_capacity))
         return false;
 
+    const uint32_t decoded_width = width, decoded_height = height;
+    uint32_t scaled_width = width, scaled_height = height;
+    if (reshade_scaled_screen_extent(width, height, g_reshade.input_width, g_reshade.input_height,
+                                     g_reshade.target_scale_percent, &scaled_width, &scaled_height)) {
+        size_t scaled_stride = 0;
+        if (!reshade_resize_rgba8(&pixels, width, height, stride,
+                                  scaled_width, scaled_height, &scaled_stride)) {
+            free(pixels);
+            snprintf(reason, reason_capacity,
+                     "ReShade external texture downscale ran out of memory or failed (%ux%u -> %ux%u)",
+                     width, height, scaled_width, scaled_height);
+            return false;
+        }
+        width = scaled_width;
+        height = scaled_height;
+        stride = scaled_stride;
+        LOG("[shader][reshade] scaled external overlay %s: %ux%u -> %ux%u at %u%%\\n",
+            texture->info.source, decoded_width, decoded_height, width, height,
+            g_reshade.target_scale_percent);
+    }
+
     if (!create_target(&texture->backend, &texture->memory, width, height, 1, 2,
                        VK_FORMAT_R8G8B8A8_UNORM, false, false, estimated_bytes,
                        reason, reason_capacity)) {
@@ -1689,6 +1840,28 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
             if (levels > max_levels) {
                 snprintf(reason, reason_capacity, "texture '%s' requests too many mip levels", texture->info.name);
                 return false;
+            }
+
+            const uint32_t declared_width = width, declared_height = height;
+            uint32_t scaled_width = width, scaled_height = height;
+            if (reshade_scaled_screen_extent(width, height, g_reshade.input_width, g_reshade.input_height,
+                                             g_reshade.target_scale_percent, &scaled_width, &scaled_height)) {
+                width = scaled_width;
+                height = scaled_height;
+                uint32_t scaled_max_levels = 1;
+                uint32_t scaled_dimension = is_1d ? width : (width > height ? width : height);
+                while (scaled_dimension > 1) { scaled_dimension >>= 1; scaled_max_levels++; }
+                if (levels > scaled_max_levels) {
+                    diag_log_detail("[shader][reshade][detail] target %s mip levels clamped %u -> %u after scaling\\n",
+                                    texture->info.unique_name, levels, scaled_max_levels);
+                    levels = scaled_max_levels;
+                }
+                texture->info.width = width;
+                texture->info.height = height;
+                texture->info.levels = levels;
+                diag_log_detail("[shader][reshade][detail] scaled screen-relative target %s %ux%u -> %ux%u at %u%%\\n",
+                                texture->info.unique_name, declared_width, declared_height,
+                                width, height, g_reshade.target_scale_percent);
             }
             if (!create_target(&texture->backend, &texture->memory, width, height, levels,
                                texture->info.type, format,
@@ -2913,9 +3086,12 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
             return false;
         }
     }
-    if ((info->viewport_width && info->viewport_width != output_backend->width) ||
-        (info->viewport_height && info->viewport_height != output_backend->height)) {
-        snprintf(reason, reason_capacity, "pass viewport dimensions do not match its selected output target");
+    const bool output_is_backbuffer =
+        pass->output_count == 1 && pass->output_textures[0] < 0;
+    if (!reshade_pass_viewport_matches(info->viewport_width, info->viewport_height,
+                                       output_backend, output_is_backbuffer)) {
+        snprintf(reason, reason_capacity,
+                 "pass viewport dimensions do not match its selected output target at the active ReShade scale");
         return false;
     }
 
@@ -3724,6 +3900,9 @@ void vk_reshade_poll(TexBackend *input) {
     reshade_release(had_runtime);
     g_reshade.key = base_key;
     g_reshade.key_valid = true;
+    g_reshade.input_width = input->width;
+    g_reshade.input_height = input->height;
+    g_reshade.target_scale_percent = 100u;
 
     if (!same_text_ci(active_system, "reshade")) {
         diag_log_detail("[shader][reshade][detail] renderer inactive; ReShade runtime resources released\n");
@@ -3752,58 +3931,83 @@ void vk_reshade_poll(TexBackend *input) {
             return;
         }
 
-        bool compiled_effects[MHGU_RESHADE_PRESET_MAX_TECHNIQUES] = {0};
-        bool preset_compile_ok = true;
-        for (size_t first = 0; first < preset_count && preset_compile_ok; ++first) {
-            if (compiled_effects[first]) continue;
-            const char *selected_names[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
-            uint32_t selected_orders[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
-            size_t selected_count = 0;
-            for (size_t i = first; i < preset_count; ++i) {
-                if (!compiled_effects[i] &&
-                    strcmp(preset_items[first].effect_path, preset_items[i].effect_path) == 0) {
-                    compiled_effects[i] = true;
-                    selected_names[selected_count] = preset_items[i].technique_name;
-                    selected_orders[selected_count] = (uint32_t)i;
-                    ++selected_count;
+        static const uint32_t preset_target_scales[] = {100u, 75u, 67u, 50u, 40u, 33u};
+        const size_t preset_target_scale_count = sizeof preset_target_scales / sizeof preset_target_scales[0];
+        bool preset_compile_ok = false;
+        for (size_t scale_attempt = 0; scale_attempt < preset_target_scale_count; ++scale_attempt) {
+            if (scale_attempt) {
+                reshade_release(false);
+                g_reshade.key = base_key;
+                g_reshade.key_valid = true;
+            }
+            g_reshade.input_width = input->width;
+            g_reshade.input_height = input->height;
+            g_reshade.target_scale_percent = preset_target_scales[scale_attempt];
+            reason[0] = '\\0';
+            if (scale_attempt) {
+                LOG("[shader][reshade] retrying preset %s with %u%% internal target scale; game output remains %ux%u\\n",
+                    preset_name, g_reshade.target_scale_percent, input->width, input->height);
+            }
+            bool compiled_effects[MHGU_RESHADE_PRESET_MAX_TECHNIQUES] = {0};
+                preset_compile_ok = true;
+            for (size_t first = 0; first < preset_count && preset_compile_ok; ++first) {
+                if (compiled_effects[first]) continue;
+                const char *selected_names[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
+                uint32_t selected_orders[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
+                size_t selected_count = 0;
+                for (size_t i = first; i < preset_count; ++i) {
+                    if (!compiled_effects[i] &&
+                        strcmp(preset_items[first].effect_path, preset_items[i].effect_path) == 0) {
+                        compiled_effects[i] = true;
+                        selected_names[selected_count] = preset_items[i].technique_name;
+                        selected_orders[selected_count] = (uint32_t)i;
+                        ++selected_count;
+                    }
+                }
+    
+                struct stat st = {0};
+                if (stat(preset_items[first].effect_path, &st) != 0 || st.st_size <= 0 ||
+                    (uint64_t)st.st_size > RESHADE_MAX_EFFECT_BYTES) {
+                    snprintf(reason, sizeof reason, "effect file is missing or exceeds the %u MB limit",
+                             (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
+                    preset_compile_ok = false;
+                    break;
+                }
+                if (!compile_effect_runtime(preset_items[first].effect_path, root, input,
+                                            preset_search_path_ptrs, preset_search_path_count,
+                                            preset_texture_path_ptrs, preset_texture_path_count,
+                                            preset_parameter_storage, preset_parameter_count,
+                                            selected_names, selected_orders, selected_count,
+                                            reason, sizeof reason)) {
+                    preset_compile_ok = false;
+                    break;
                 }
             }
-
-            struct stat st = {0};
-            if (stat(preset_items[first].effect_path, &st) != 0 || st.st_size <= 0 ||
-                (uint64_t)st.st_size > RESHADE_MAX_EFFECT_BYTES) {
-                snprintf(reason, sizeof reason, "effect file is missing or exceeds the %u MB limit",
-                         (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
-                preset_compile_ok = false;
-                break;
-            }
-            if (!compile_effect_runtime(preset_items[first].effect_path, root, input,
-                                        preset_search_path_ptrs, preset_search_path_count,
-                                        preset_texture_path_ptrs, preset_texture_path_count,
-                                        preset_parameter_storage, preset_parameter_count,
-                                        selected_names, selected_orders, selected_count,
-                                        reason, sizeof reason)) {
-                preset_compile_ok = false;
-                break;
-            }
-        }
-        if (preset_compile_ok) {
-            /* TechniqueSorting can interleave techniques from multiple .fx files.
-               Compile each file once for resource reuse, then restore the exact INI order. */
-            for (size_t i = 1; i < g_reshade.pass_count; ++i) {
-                ReshadePass pass = g_reshade.passes[i];
-                size_t j = i;
-                while (j > 0) {
-                    const ReshadePass *previous = &g_reshade.passes[j - 1];
-                    if (previous->technique_order < pass.technique_order ||
-                        (previous->technique_order == pass.technique_order &&
-                         previous->pass_order <= pass.pass_order))
-                        break;
-                    g_reshade.passes[j] = g_reshade.passes[j - 1];
-                    --j;
+            if (preset_compile_ok) {
+                /* TechniqueSorting can interleave techniques from multiple .fx files.
+                   Compile each file once for resource reuse, then restore the exact INI order. */
+                for (size_t i = 1; i < g_reshade.pass_count; ++i) {
+                    ReshadePass pass = g_reshade.passes[i];
+                    size_t j = i;
+                    while (j > 0) {
+                        const ReshadePass *previous = &g_reshade.passes[j - 1];
+                        if (previous->technique_order < pass.technique_order ||
+                            (previous->technique_order == pass.technique_order &&
+                             previous->pass_order <= pass.pass_order))
+                            break;
+                        g_reshade.passes[j] = g_reshade.passes[j - 1];
+                        --j;
+                    }
+                    g_reshade.passes[j] = pass;
                 }
-                g_reshade.passes[j] = pass;
             }
+                if (preset_compile_ok)
+                break;
+            if (!reshade_memory_pressure_failure(reason) ||
+                scale_attempt + 1u >= preset_target_scale_count)
+                break;
+            LOG("[shader][reshade] preset memory budget reached at %u%%; trying %u%% internal targets\\n",
+                g_reshade.target_scale_percent, preset_target_scales[scale_attempt + 1u]);
         }
         if (!preset_compile_ok) {
             LOG("[shader][reshade] preset '%s' failed: %s; using stock presentation\n",
@@ -3819,14 +4023,16 @@ void vk_reshade_poll(TexBackend *input) {
 
         g_reshade.ready = true;
         g_reshade.key = reshade_hash_external_texture_files(base_key);
-        LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets)\n",
+        LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets, internal scale %u%%)\\n",
             preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
-            (unsigned long long)(g_reshade.estimated_target_bytes >> 10));
-        diag_log_detail("[shader][reshade][detail] runtime ready mode=preset name=%s enabled_techniques=%zu passes=%zu compute_passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u\n",
+            (unsigned long long)(g_reshade.estimated_target_bytes >> 10), g_reshade.target_scale_percent);
+        diag_log_detail("[shader][reshade][detail] runtime ready mode=preset name=%s enabled_techniques=%zu passes=%zu compute_passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u target_scale_percent=%u input=%ux%u output=%ux%u\\n",
                         preset_name, preset_count, g_reshade.pass_count, reshade_compute_pass_count(),
                         g_reshade.texture_count, g_reshade.uniform_size,
                         (unsigned long long)g_reshade.estimated_target_bytes,
-                        (unsigned)g_reshade.needs_depth);
+                        (unsigned)g_reshade.needs_depth, g_reshade.target_scale_percent,
+                        g_reshade.input_width, g_reshade.input_height,
+                        g_reshade.input_width, g_reshade.input_height);
         return;
     }
 
@@ -3840,6 +4046,7 @@ void vk_reshade_poll(TexBackend *input) {
         return;
     }
 
+    g_reshade.target_scale_percent = 100u;
     if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, 0,
                                  NULL, 0, NULL, NULL, 0, reason, sizeof reason)) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
