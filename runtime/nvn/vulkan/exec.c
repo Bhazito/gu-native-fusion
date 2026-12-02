@@ -3165,6 +3165,7 @@ static void begin_pass(void) {
     vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     ss_forget();
     in_pass = true;
+    reshade_order_trace_begin_pass();
     if (fill_index >= 0) {  // (H scaled into H', or the FXAA pass's copy, as the pass's first draw)
         fill_draw(cb, fill.src, pass_rp, (uint32_t)fill_index, pass_ncolor, pass_depth, pass_samples, minw, minh, fill.kind);
         fill.dst = fill.src = NULL, fill_index = -1;
@@ -4844,6 +4845,38 @@ static NvnTexture *shader_texture_object(int stage, ShaderTexture *t) {
     uint32_t tic = h & 0xFFFFF;
     if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) return NULL;
     return ((NvnTexEntry *)st.tpool->entries)[tic].tex;
+}
+
+static void reshade_order_trace_draw(Prog *pr, const PipeKey *k) {
+    if (!reshade_order_trace_active || reshade_order_trace_current < 0 || !pr || !k) return;
+    ReshadeOrderPassTrace *p = &reshade_order_trace[reshade_order_trace_current];
+    p->draws++;
+    p->depth_test_draws += k->depth_test != 0;
+    p->depth_write_draws += k->depth_write != 0;
+    p->blend_draws += k->blend_on != 0;
+    if (st.scissor[0][0] != 0 || st.scissor[0][1] != 0 ||
+        st.scissor[0][2] != (int)pass_w || st.scissor[0][3] != (int)pass_h)
+        p->scissor_draws++;
+
+    const uint64_t fs = pr->code[1];
+    bool known_fs = false;
+    for (uint32_t i = 0; i < p->unique_fs && i < 4; i++) known_fs |= p->fs[i] == fs;
+    if (!known_fs) {
+        if (p->unique_fs < 4) p->fs[p->unique_fs] = fs;
+        p->unique_fs++;
+    }
+
+    if (pr->fi) for (int i = 0; i < pr->fi->ntex; i++) {
+        NvnTexture *texture = shader_texture_object(1, &pr->fi->tex[i]);
+        if (!texture || !texture->debug_id) continue;
+        bool known_texture = false;
+        for (uint32_t j = 0; j < p->unique_textures && j < 6; j++)
+            known_texture |= p->textures[j] == texture->debug_id;
+        if (!known_texture) {
+            if (p->unique_textures < 6) p->textures[p->unique_textures] = texture->debug_id;
+            p->unique_textures++;
+        }
+    }
 }
 
 static bool is_attachment(NvnTexture *t) {
@@ -7656,6 +7689,7 @@ static void draw(CmdRec *r, bool indexed) {
             }
         }
     }
+    reshade_order_trace_draw(pr, &k);
     text_outline(cb, &k, pr, use_index, count, icount, inst, first, base_vertex, base_inst);
     if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
     else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
@@ -8586,6 +8620,9 @@ static void reshade_depth_candidate_reject_report(
 // prefer exact colour identity, but allow a same-extent pair if a final blit changed the colour
 // texture object before presentation.
 void vk_present_depth_capture(NvnTexture *colour) {
+    /* Called at the guest-frame presentation boundary only while a depth-reading shader
+       is active. Arm at one boundary and flush at the next, after one full guest frame. */
+    reshade_order_trace_frame_boundary();
     const NvnTexture *candidate_colour = reshade_depth_candidate_colour;
     TexBackend *candidate_colour_backend = reshade_depth_candidate_colour_backend;
     NvnTexture *candidate_attachment = reshade_depth_candidate_attachment;
