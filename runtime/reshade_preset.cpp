@@ -896,7 +896,7 @@ bool load_preset(const std::filesystem::path &preset_path,
             ? lower(technique.runtime_name)
             : lower(technique.runtime_name + "@" + requested_leaf);
 
-        size_t resolved_source = SIZE_MAX;
+        size_t resolved_source = (size_t)-1;
         bool ambiguous_source = false;
         if (requested_reference_valid) {
             const auto source_candidates = technique_source_candidates.find(source_key);
@@ -933,7 +933,7 @@ bool load_preset(const std::filesystem::path &preset_path,
             technique.status = "MISSING";
             technique.diagnostic = "ambiguous effect reference '" + requested_effect +
                 "' matches multiple equally valid .fx files; specify a longer package-relative path after '@'";
-        } else if (resolved_source == SIZE_MAX) {
+        } else if (resolved_source == (size_t)-1) {
             const std::string wanted = lower(technique.runtime_name);
             size_t fallback_source = SIZE_MAX;
             size_t fallback_matches = 0;
