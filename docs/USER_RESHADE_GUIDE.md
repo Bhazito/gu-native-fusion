@@ -1,0 +1,164 @@
+# ReShade user guide
+
+This guide covers the Android ReShade workflow in MHGU Recomp. The Android implementation uses the project's native ReShade FX compiler and Vulkan renderer; it does **not** inject the Windows ReShade DLL or load desktop add-on DLLs.
+
+## What the ReShade tab does
+
+Open **Settings → Shader → ReShade**. The tab has separate preset and library views:
+
+- **Presets** stores imported INI files, shows their techniques and status, and lets you enable or disable techniques.
+- **Library** indexes installed FX effects, include files and supported texture assets. Search can match filenames, package folders and declared technique names.
+
+Renderer selection is separate from the visible subtab. Selecting a ReShade effect or preset activates ReShade and disables custom GLSL. Selecting GLSL switches back to GLSL. **Use built-in renderer** disables both custom renderers without deleting their saved selections.
+
+Relevant selection files under the app's shader home include:
+
+| File | Purpose |
+| --- | --- |
+| `active_system.txt` | Active renderer: `builtin`, `glsl` or `reshade` |
+| `active_reshade_kind.txt` | Whether the ReShade selection is a direct FX effect or an INI preset |
+| `active_preset.txt` | Last selected ReShade preset |
+| `reshade_active.txt` | Last selected direct FX effect |
+
+## Import a shader pack
+
+1. Open **Settings → Shader → ReShade → Library** and choose the ZIP import action.
+2. Select the shader-pack ZIP in Android's file picker.
+3. Let the importer extract and validate the package. Do not rename or flatten its internal folders.
+4. Open Library and search for one or more expected FX files to confirm that the package was indexed.
+5. Import the preset INI separately when the pack does not contain exactly one root-level ReShade preset.
+
+The expanded package is installed under the app's ReShade library, at `shaders/library/<pack-name>/`. Relative folders are preserved. A nested archive such as `download/main.zip` is expanded under a matching `download/main/` subfolder; its contents are not merged into the parent folder. This keeps source-relative includes and texture paths intact and helps prevent collisions between shader collections.
+
+The Android ZIP importer accepts ReShade shader and support files such as `.fx`, `.fxh`, `.h`, `.hpp`, `.inc`, `.hlsl`, `.glslinc`, supported image/texture formats, `.ini`, and text documentation. It does not install executables, shared libraries, desktop add-on DLLs, fonts or unrelated binary files.
+
+Import safety limits are enforced during nested extraction:
+
+- Maximum 8,192 expanded entries.
+- Maximum 32 MiB for one expanded file.
+- Maximum 512 MiB total expanded input.
+- Maximum nested ZIP depth of 3.
+- Absolute paths, path traversal, case-insensitive duplicate paths, unreadable files and empty retained assets are rejected.
+
+The importer uses a staging directory, validates that extracted files can be read back, then moves the package into its final library folder. If a replacement package fails final validation, the previous package is restored where possible. Import success means the assets passed archive/file validation; it does **not** mean every shader is compatible with the Android Vulkan runtime.
+
+If a ZIP contains exactly one root-level INI with a ReShade `Techniques=` setting, that preset is copied to the preset folder and selected automatically. Desktop runtime configuration files such as `GShade.ini` are not treated as ReShade presets. If there is no root-level preset or more than one candidate, the current preset selection is retained; import the intended INI separately.
+
+## Import and select a preset
+
+A ReShade INI is a configuration file, not a shader pack. It contains technique selections and parameter values, but normally does not contain the source files required by those techniques.
+
+1. Import the shader pack first.
+2. Import the intended `.ini` using the preset import action.
+3. Open the selected preset in the Presets view.
+4. Review the status of each technique. Resolve missing effects, includes or textures before expecting that technique to run.
+5. Select the preset and then check the runtime log after entering a scene.
+
+The preset resolver reads `Techniques`, `TechniqueSorting`, `EffectSearchPaths`, `TextureSearchPaths` and effect parameter sections. Presets remain under `shaders/presets/`; effect sources remain under `shaders/library/`.
+
+### Techniques versus TechniqueSorting
+
+- `Techniques=` determines which techniques are enabled for the preset.
+- `TechniqueSorting=` controls their order in the preset/UI. It can contain optional or unavailable techniques that are not enabled.
+- A missing name that appears only in `TechniqueSorting` does not by itself activate that effect or cause the renderer to compile it.
+- A technique enabled by `Techniques=` must resolve to a usable FX source and its dependencies before it can be compiled.
+
+Do not try to make every entry in a large `TechniqueSorting` list active. Start with the techniques that the preset actually enables.
+
+### Resolve duplicate shader filenames
+
+Different shader collections can contain different files with the same basename, for example multiple versions of `Clarity.fx` or `DOF.fx`. The library scan reports duplicate filename and technique groups; a filename match alone is not a guarantee that the intended source was selected.
+
+For an unambiguous source, qualify the technique with a package-relative path after `@`:
+
+```ini
+Techniques=Clarity@MyShaderPack/Effects/Clarity.fx
+TechniqueSorting=Clarity@MyShaderPack/Effects/Clarity.fx
+```
+
+Use the path as it appears beneath the installed library package, with forward slashes. The resolver accepts a package-relative path suffix, normalizes path separators and rejects absolute paths or `..` traversal. If a basename-only reference matches multiple equally suitable sources, the technique is marked ambiguous instead of silently choosing one. Prefer an explicit path whenever a library contains duplicate basenames.
+
+### Technique status
+
+| Status | Meaning |
+| --- | --- |
+| `AVAILABLE` | The FX source declares the requested technique, required dependencies were found, and the ReShade FX front end accepted the source. This is not proof that Vulkan pipeline creation or frame execution will succeed. |
+| `MISSING` | The source, an include, a required texture, or an unambiguous source reference could not be resolved. |
+| `UNSUPPORTED` | The discovered source could not be accepted by the current FX parser/compiler. |
+
+The status view is a source/dependency check. Final compatibility is established only when the Vulkan renderer successfully creates and executes the technique's passes.
+
+Technique toggles update the selected INI's `Techniques=` selection. INI parameter sections are available for inspection, but arbitrary ReShade uniforms and preset variables are not exposed as fully editable live controls. Removing a saved preset removes its INI, not the installed FX sources or textures.
+
+## Current Android Vulkan runtime
+
+The ReShade renderer is a **partial Android implementation**, not desktop ReShade compatibility. It includes a multi-pass Vulkan executor with supported graphics passes, intermediate render targets, multiple render targets, per-target blend state, sRGB output and stencil handling. A limited compute path supports selected typed 1D/2D storage images, sampled images, uniform-buffer bindings, bounded dispatch and selected atomics.
+
+Important unsupported cases include storage buffers, 3D images, formatless storage images, unsupported atomics, same-pass sampled/storage aliases and other FX/Vulkan features not implemented by the runtime. HDR10 and frame-generation presentation bypass this ReShade executor. Windows injector hooks and add-on DLLs are not used by the Android app.
+
+### Partial technique loading
+
+Enabled techniques are compiled in groups by FX source where possible. If a group compile fails for a non-memory reason, the runtime rolls back the resources created by that attempt and isolates the techniques one at a time. An unsupported or broken technique can therefore be skipped while other techniques from the same preset remain loaded.
+
+At execution time, passes are processed in technique order. If a technique's pass fails, the runtime reverts that technique's output to the colour image that entered that technique and continues with later techniques. A skipped technique may therefore leave part of the intended visual stack unapplied; check the log's loaded/skipped counts rather than assuming that an active INI entry ran.
+
+If no enabled technique can be compiled, the preset falls back to the original game presentation. If all enabled techniques are skipped, there is no ReShade output to display.
+
+### DEPTH-dependent effects
+
+Scene DEPTH is requested only when a compiled pass actually binds a depth sampler. The Vulkan capture path first checks the active colour/depth attachment pair and can retain a candidate pair from a qualifying full-picture, depth-tested scene draw when the game changes render-target state before presentation. The candidate is accepted only when it matches the colour image (or its Vulkan backend image).
+
+Depth availability is scene- and driver-dependent. Menus, loading screens, cutscenes and gameplay may not expose the same usable depth attachment. When scene depth is unavailable, the runtime skips only techniques whose passes require depth and continues with colour-only techniques. It does not fabricate depth data. MXAO, screen-space ambient occlusion, depth of field, depth haze and similar effects may therefore be skipped in scenes where a valid depth pair is unavailable.
+
+### Render-target memory and retries
+
+ReShade render-target allocations are guarded by a **256 MiB aggregate safety budget**. The estimate includes actual mip dimensions and a reserve for implementation-specific allocation overhead; it is not a reading of total physical GPU memory.
+
+The runtime tries lower internal ReShade target scales when a memory-pressure failure prevents any usable pass from being retained. The scale sequence is 100%, 75%, 67%, 50%, 40% and 33%. If at least one technique has already loaded when the budget is reached, the runtime keeps those successful techniques and stops making further allocations for the remaining techniques in that attempt. If no technique survives, memory-pressure retries may be scheduled after the outstanding Vulkan submission retires and deferred allocations are collected. If no scale succeeds, the renderer uses the original game image.
+
+Screen-relative ReShade targets are scaled together; fixed-size LUTs and lookup/noise textures are not treated as screen-sized targets. Lower internal target scale can reduce memory use but may soften or change the appearance of effects.
+
+### Performance expectations
+
+The first preset load can cause a temporary hitch while the runtime scans sources, preprocesses/compiles effects, creates Vulkan pipelines, decodes textures and uploads resources. Large libraries increase scan work; many active passes and large render targets increase memory and GPU work. Do not judge performance from the first frame alone.
+
+For initial testing:
+
+- Enable only a small number of techniques.
+- Add depth effects such as MXAO or DOF after confirming scene-depth capture.
+- Avoid stacking multiple DOF, sharpen or tonemap effects until the basic preset is stable.
+- Watch the loaded/skipped technique counts, target bytes, internal scale and depth status in Detailed Log.
+- If a preset hits the memory budget, remove or disable heavy effects before raising limits. Do not raise the fixed safety budget just to force a preset to load.
+
+## Detailed Log and troubleshooting
+
+Enable **Detailed Log** in Settings before importing the pack or selecting the preset. Importing/altering shader assets invalidates the library scan and causes a fresh scan. Enabling Detailed Log after a completed scan reports the cached manifest summary; it does not automatically rescan the entire library solely to repeat diagnostics.
+
+Useful ReShade log records include:
+
+| Log record | What to check |
+| --- | --- |
+| `library inventory` / `library snapshot manifest` | Library root, FX/include/texture counts, duplicate filename groups, missing dependencies and scan duration |
+| `preset source selection` | Selected FX path, whether the reference was resolved, ambiguous or invalid |
+| `preset technique skipped during resolution` | Missing/unsupported source, include or texture reason |
+| `effect group rollback` / `technique skipped` | FX compile failure and the technique isolated or skipped |
+| `Vulkan preset ready` / `runtime ready` | Enabled, loaded and skipped techniques, pass count, texture count, target bytes, internal scale and depth requirement |
+| `depth capture status` | Whether scene depth was captured, source pairing and rejection reason |
+| `technique skipped for missing depth` | Depth-dependent technique skipped while other techniques can continue |
+| `technique execution rollback` | Pass failure and the technique whose output was discarded |
+| `memory budget reached` | Technique that hit the budget, retained techniques and whether a lower-scale retry is scheduled |
+
+A practical diagnosis sequence:
+
+1. **No visual change:** check that the renderer is set to ReShade, that at least one technique loaded, and that the log reports a frame with executed passes and active output.
+2. **Technique says MISSING:** inspect the selected FX path, include path and texture path. For duplicate names, change the INI reference to an explicit package-relative path.
+3. **Technique says UNSUPPORTED or compile fails:** the FX source may use syntax or features outside the current Android implementation. Try disabling only that technique.
+4. **Depth effect is skipped:** inspect `depth capture status`. A status such as `no_depth_attachment`, `color_not_paired`, `depth_mapping_failed` or an MSAA rejection means the effect has no usable scene-depth input for that frame.
+5. **Memory budget is reached:** inspect target bytes and the internal scale. Disable high-cost techniques or reduce their render scale/quality settings.
+6. **Game stutters during initial activation:** inspect scan time, compile messages, texture decode/upload and pipeline creation; compare subsequent frames after initialization.
+
+Share the complete log through **System → Share log** after reproducing the issue. Include the selected preset name, shader pack name, scene (menu/gameplay/cutscene), device/GPU driver and approximate point in the log. A preset marked AVAILABLE is not considered visually validated until its passes execute and alter the presented frame.
+
+## User-provided shader sources
+
+Shader libraries and presets are user-provided. The app does not bundle third-party shader packs. Keep package folders and upstream license/credit files intact, and follow each shader author's terms. The Android importer does not install desktop ReShade DLL add-ons or Windows injectors. Users should import their own shader sources and presets.
