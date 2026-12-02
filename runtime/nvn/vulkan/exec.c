@@ -8361,7 +8361,7 @@ static void reshade_depth_capture_report(const char *source_kind) {
     if (!strcmp(last_status, status) && !strcmp(last_source, source) &&
         last_width == width && last_height == height && last_format == format)
         return;
-    diag_log_detail("[shader][reshade][detail] depth capture status=%s source=%s colour=%p depth_attachment=%p depth_source=%p extent=%ux%u vk_format=%d mip=%u layer=%u msaa_pending=%u\\n",
+    diag_log_detail("[shader][reshade][detail] depth capture status=%s source=%s colour=%p depth_attachment=%p depth_source=%p extent=%ux%u vk_format=%d mip=%u layer=%u msaa_pending=%u\n",
                     status, source, (void *)user_depth_colour, (void *)user_depth_attachment,
                     (void *)user_depth_source, width, height, format,
                     user_depth_level, user_depth_layer, (unsigned)user_depth_msaa_pending);
@@ -8402,9 +8402,7 @@ void vk_present_depth_capture(NvnTexture *colour) {
         if (st.rt.color[i] == colour) { paired = true; break; }
 
     const bool candidate_matches_colour = candidate_colour && candidate_attachment &&
-        (candidate_colour == colour ||
-         (candidate_colour->backend && colour->backend &&
-          candidate_colour->backend == colour->backend));
+        candidate_colour == colour;
     bool used_candidate = false;
     bool use_fsr_scaled = pass_sx != 1.0f || pass_sy != 1.0f;
     if ((!depth_attachment || !paired) && candidate_matches_colour) {
