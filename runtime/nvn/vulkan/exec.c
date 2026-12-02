@@ -8648,6 +8648,7 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     VkViewport vp = {vx, vy, vw, vh, 0, 1};
     // (the window image drawn turned for the panel, device.c MHGU_PERF_PREROTATE: the rectangle turned with it, and the
     // shader samples the picture turned back)
+    int turn = vk_window_turn();
     float W = (float)g_vk.sc_extent.width, H = (float)g_vk.sc_extent.height;
     if (turn == 1) vp = (VkViewport){H - vy - vh, vx, vh, vw, 0, 1};
     else if (turn == 3) vp = (VkViewport){vy, W - vx - vw, vh, vw, 0, 1};
