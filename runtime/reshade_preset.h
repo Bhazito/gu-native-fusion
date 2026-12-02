@@ -14,7 +14,7 @@ struct PresetParameter {
 };
 
 struct PresetTechnique {
-    std::string name;          // INI identifier, optionally TechniqueName@Effect.fx
+    std::string name;          // INI identifier, optionally TechniqueName@Effect.fx or a package-relative .fx path
     std::string runtime_name;  // bare technique name used by the FX compiler
     std::string effect_file;
     std::filesystem::path source_path; // resolved .fx path used by the runtime; effect_file remains the UI-friendly leaf name
