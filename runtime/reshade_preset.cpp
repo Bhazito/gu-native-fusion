@@ -212,6 +212,47 @@ std::vector<std::filesystem::path> build_search_roots(
         }
         (void)recursive; // all roots are walked recursively with a bounded depth below
     }
+
+    /* Community packs frequently split an effect from shared .fxh files or textures.
+       Expose each package's conventional asset folders as deterministic fallback roots,
+       while keeping the package-local roots first to prevent accidental cross-binding. */
+    const auto library_root = (shader_root / "library").lexically_normal();
+    std::vector<std::filesystem::path> package_roots;
+    std::error_code ec;
+    if (std::filesystem::is_directory(library_root, ec) && !ec) {
+        std::filesystem::recursive_directory_iterator it(
+            library_root, std::filesystem::directory_options::skip_permission_denied, ec), end;
+        while (!ec && it != end) {
+            const auto directory = it->path().filename().string();
+            std::error_code type_error;
+            if (it->is_directory(type_error) && !type_error) {
+                if (!directory.empty() && directory[0] == '.' &&
+                    (directory.find(".importing-") != std::string::npos ||
+                     directory.find(".previous") != std::string::npos ||
+                     directory == ".nested-archives")) {
+                    it.disable_recursion_pending();
+                } else {
+                    const std::string folded = lower(directory);
+                    if (folded == "shaders" || folded == "computeshaders" ||
+                        folded == "textures" || folded == "include" ||
+                        folded == "shader library")
+                        package_roots.push_back(it->path().lexically_normal());
+                    if (it.depth() >= static_cast<int>(MAX_SEARCH_DEPTH))
+                        it.disable_recursion_pending();
+                }
+            }
+            it.increment(ec);
+        }
+    }
+    std::sort(package_roots.begin(), package_roots.end(),
+              [](const auto &a, const auto &b) {
+                  return lower(a.generic_string()) < lower(b.generic_string());
+              });
+    for (const auto &root : package_roots) {
+        if (roots.size() >= MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS)
+            break;
+        add_unique_path(roots, root);
+    }
     return roots;
 }
 
@@ -711,13 +752,28 @@ bool load_preset(const std::filesystem::path &preset_path,
         } else {
             record.compile_error = "not compiled during preset scan (not referenced by this preset)";
         }
-        const size_t index = effects.size();
         const std::string effect_filename = path.filename().string();
-        for (const auto &name : record.techniques) {
-            technique_sources.emplace(lower(name), index);
-            technique_sources.emplace(lower(name + "@" + effect_filename), index);
-        }
         effects.push_back(std::move(record));
+        const size_t index = effects.size() - 1;
+        const auto source_quality = [](const EffectRecord &candidate) {
+            /* An effect with complete dependencies and a successful ReShadeFX compile
+               must win over an earlier same-named copy from an incomplete pack. */
+            return (candidate.missing_dependency.empty() ? 2 : 0) +
+                   (candidate.compiled ? 1 : 0);
+        };
+        for (const auto &name : effects[index].techniques) {
+            const std::string short_key = lower(name);
+            const std::string qualified_key = lower(name + "@" + effect_filename);
+            for (const auto &key : {short_key, qualified_key}) {
+                auto existing = technique_sources.find(key);
+                if (existing == technique_sources.end()) {
+                    technique_sources.emplace(key, index);
+                } else if (source_quality(effects[index]) >
+                           source_quality(effects[existing->second])) {
+                    existing->second = index;
+                }
+            }
+        }
     }
 
     for (const auto &name : technique_names) {
