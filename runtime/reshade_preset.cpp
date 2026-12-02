@@ -1161,14 +1161,17 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
 
         if (result > 0) {
             resolved.reserve(preset.techniques.size());
+            size_t skipped_unavailable = 0;
             for (const auto &technique : preset.techniques) {
                 if (!technique.enabled) continue;
                 if (technique.status != "AVAILABLE" || technique.source_path.empty()) {
-                    error = "enabled technique '" + technique.name + "' is " +
-                            (technique.status.empty() ? std::string("unavailable") : technique.status) +
-                            ": " + technique.diagnostic;
-                    result = -1;
-                    break;
+                    ++skipped_unavailable;
+                    diag_log_detail("[shader][reshade][detail] preset technique skipped during resolution name=%s status=%s effect=%s reason=%s\n",
+                                    technique.name.c_str(),
+                                    technique.status.empty() ? "UNAVAILABLE" : technique.status.c_str(),
+                                    technique.source_path.empty() ? "<unresolved>" : technique.source_path.string().c_str(),
+                                    technique.diagnostic.empty() ? "no diagnostic supplied" : technique.diagnostic.c_str());
+                    continue;
                 }
                 MhguReshadePresetTechnique entry = {};
                 const std::string path = technique.source_path.lexically_normal().string();
@@ -1191,9 +1194,13 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
                     break;
                 }
             }
+            if (result > 0 && skipped_unavailable && !resolved.empty()) {
+                error = "skipped " + std::to_string(skipped_unavailable) +
+                        " enabled technique(s) with missing or unsupported dependencies; remaining techniques will be loaded";
+            }
         }
         if (result > 0 && resolved.empty()) {
-            error = "preset '" + preset.name + "' has no enabled techniques";
+            error = "preset '" + preset.name + "' has no enabled techniques with resolvable effect files";
             result = 0;
         }
     }
