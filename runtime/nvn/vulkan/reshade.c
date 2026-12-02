@@ -680,15 +680,36 @@ static void reshade_release(bool wait_for_gpu) {
     memset(&g_reshade, 0, sizeof g_reshade);
 }
 
+static bool reshade_texture_type_supported(int32_t type) {
+    return type == 1 || type == 2; /* ReShadeFX texture_1d / texture_2d */
+}
+
+static VkImageViewType reshade_texture_view_type(int32_t type) {
+    return type == 1 ? VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
+}
+
+static uint32_t reshade_texture_spirv_dim(int32_t type) {
+    return type == 1 ? 0u : 1u; /* SPIR-V Dim1D / Dim2D */
+}
+
 static bool create_target(TexBackend *backend, VmaAllocation *memory,
                           uint32_t width, uint32_t height, uint32_t levels,
-                          VkFormat format, bool render_target, bool storage_access,
+                          int32_t texture_type, VkFormat format,
+                          bool render_target, bool storage_access,
                           uint64_t *estimated_bytes,
                           char *reason, size_t reason_capacity) {
-    if (!backend || !memory || !width || !height || !levels ||
-        width > g_vk.props.limits.maxImageDimension2D ||
-        height > g_vk.props.limits.maxImageDimension2D || levels > 16) {
-        snprintf(reason, reason_capacity, "invalid or oversized ReShade render target dimensions");
+    const bool is_1d = texture_type == 1;
+    const uint32_t image_height = is_1d ? 1u : height;
+    const uint32_t max_width = is_1d ? g_vk.props.limits.maxImageDimension1D
+                                    : g_vk.props.limits.maxImageDimension2D;
+    if (!backend || !memory || !width || !image_height || !levels ||
+        !reshade_texture_type_supported(texture_type) ||
+        width > max_width ||
+        (!is_1d && height > g_vk.props.limits.maxImageDimension2D) ||
+        (is_1d && (height != 1u || render_target || levels != 1u)) || levels > 16) {
+        snprintf(reason, reason_capacity,
+                 "invalid or oversized ReShade %s target dimensions/state",
+                 is_1d ? "1D storage" : "2D");
         return false;
     }
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT |
@@ -708,7 +729,7 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
         snprintf(reason, reason_capacity, "unsupported ReShade render-target format %d", format);
         return false;
     }
-    uint64_t pixels = (uint64_t)width * height;
+    uint64_t pixels = (uint64_t)width * image_height;
     uint64_t mip_factor = levels > 1 ? 2ull : 1ull;
     uint64_t bytes = pixels * bpp * mip_factor;
     if (bytes > RESHADE_MAX_TARGET_BYTES ||
@@ -721,9 +742,9 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
-        .imageType = VK_IMAGE_TYPE_2D,
+        .imageType = is_1d ? VK_IMAGE_TYPE_1D : VK_IMAGE_TYPE_2D,
         .format = format,
-        .extent = {width, height, 1},
+        .extent = {width, image_height, 1},
         .mipLevels = levels,
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -744,9 +765,9 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
     backend->image = image;
     backend->mem = allocation;
     backend->format = format;
-    backend->base_type = VK_IMAGE_VIEW_TYPE_2D;
+    backend->base_type = reshade_texture_view_type(texture_type);
     backend->width = width;
-    backend->height = height;
+    backend->height = image_height;
     backend->depth = 1;
     backend->layers = 1;
     backend->levels = levels;
@@ -1477,7 +1498,7 @@ static bool load_external_texture(ReshadeTexture *texture,
                                      reason, reason_capacity))
         return false;
 
-    if (!create_target(&texture->backend, &texture->memory, width, height, 1,
+    if (!create_target(&texture->backend, &texture->memory, width, height, 1, 2,
                        VK_FORMAT_R8G8B8A8_UNORM, false, false, estimated_bytes,
                        reason, reason_capacity)) {
         free(pixels);
@@ -1548,7 +1569,6 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
     if (texture_count) *texture_count = count;
 
     uint64_t estimated = g_reshade.estimated_target_bytes;
-    uint32_t max_dimension = g_vk.props.limits.maxImageDimension2D;
     for (size_t i = 0; i < count; ++i) {
         ReshadeTexture *texture = &g_reshade.textures[base + i];
         if (!mhgu_reshade_fx_get_texture(effect, i, &texture->info)) {
@@ -1586,13 +1606,18 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
         }
 
         if (texture->info.render_target || texture->info.storage_access) {
-            if (texture->info.type != 2) {
-                snprintf(reason, reason_capacity, "texture '%s' storage/render-target declaration is not a supported 2D texture",
-                         texture->info.name);
+            if (!reshade_texture_type_supported(texture->info.type) ||
+                (texture->info.type == 1 &&
+                 (texture->info.render_target || !texture->info.storage_access))) {
+                snprintf(reason, reason_capacity,
+                         "texture '%s' type %d is unsupported for an internal render/storage target",
+                         texture->info.name, texture->info.type);
                 return false;
             }
+            const bool is_1d = texture->info.type == 1;
             uint32_t width = texture->info.width ? texture->info.width : input->width;
-            uint32_t height = texture->info.height ? texture->info.height : input->height;
+            uint32_t height = is_1d ? 1u :
+                (texture->info.height ? texture->info.height : input->height);
             uint32_t levels = texture->info.levels ? texture->info.levels : 1;
             VkFormat format = reshade_vk_format(texture->info.format);
             if (format == VK_FORMAT_UNDEFINED) {
@@ -1600,25 +1625,31 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
                          texture->info.name, texture->info.format);
                 return false;
             }
-            if (!width || !height || width > max_dimension || height > max_dimension) {
-                snprintf(reason, reason_capacity, "texture '%s' dimensions exceed Vulkan device limits",
-                         texture->info.name);
+            const uint32_t max_dimension = is_1d ? g_vk.props.limits.maxImageDimension1D
+                                                : g_vk.props.limits.maxImageDimension2D;
+            if (!width || !height || width > max_dimension || height > max_dimension ||
+                (is_1d && levels != 1u)) {
+                snprintf(reason, reason_capacity,
+                         "texture '%s' dimensions/mip count exceed Vulkan %s limits",
+                         texture->info.name, is_1d ? "1D" : "2D");
                 return false;
             }
-            uint32_t max_levels = 1, dimension = width > height ? width : height;
+            uint32_t max_levels = 1, dimension = is_1d ? width : (width > height ? width : height);
             while (dimension > 1) { dimension >>= 1; max_levels++; }
             if (levels > max_levels) {
                 snprintf(reason, reason_capacity, "texture '%s' requests too many mip levels", texture->info.name);
                 return false;
             }
             if (!create_target(&texture->backend, &texture->memory, width, height, levels,
-                               format, texture->info.render_target != 0,
+                               texture->info.type, format,
+                               texture->info.render_target != 0,
                                texture->info.storage_access != 0,
                                &estimated, reason, reason_capacity))
                 return false;
             texture->allocated = true;
-            diag_log_detail("[shader][reshade][detail] effect target %s size=%ux%u vk_format=%d levels=%u render_target=%u storage_access=%u allocation_total=%llu bytes\n",
-                            texture->info.unique_name, width, height, format, levels,
+            diag_log_detail("[shader][reshade][detail] effect target %s type=%s size=%ux%u vk_format=%d levels=%u render_target=%u storage_access=%u allocation_total=%llu bytes\n",
+                            texture->info.unique_name, is_1d ? "1D" : "2D",
+                            width, height, format, levels,
                             texture->info.render_target, texture->info.storage_access,
                             (unsigned long long)estimated);
             continue;
@@ -1661,7 +1692,7 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
         for (int i = 0; i < 2; ++i) {
             ReshadeBackbuffer *backbuffer = &g_reshade.backbuffers[i];
             if (!create_target(&backbuffer->backend, &backbuffer->memory,
-                               input->width, input->height, 1, backbuffer_format,
+                               input->width, input->height, 1, 2, backbuffer_format,
                                true, false, &estimated, reason, reason_capacity))
                 return false;
             backbuffer->allocated = true;
@@ -1715,7 +1746,8 @@ static bool resolve_sampler_texture(const char *texture_name,
         return true;
     }
     if ((!texture->info.render_target && !texture->external && !texture->info.storage_access) ||
-        !texture->allocated || !texture->backend.image || texture->info.type != 2) {
+        !texture->allocated || !texture->backend.image ||
+        !reshade_texture_type_supported(texture->info.type)) {
         snprintf(reason, reason_capacity, "sampler '%s' references an unallocated or unsupported texture",
                  texture_name);
         return false;
@@ -2211,6 +2243,62 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
     }
     return true;
 }
+static bool reflected_image_dimensions_match(const VkBindingInfo *bindings, int binding_count,
+                                                const ReshadePass *pass,
+                                                bool include_storage,
+                                                char *reason, size_t reason_capacity) {
+    for (int i = 0; i < binding_count; ++i) {
+        const VkBindingInfo *item = &bindings[i];
+        if (item->set != 1u && !(include_storage && item->set == 2u))
+            continue;
+        int32_t texture_type = 2;
+        bool found = false;
+        if (item->set == 1u) {
+            for (size_t j = 0; j < pass->sampler_count; ++j) {
+                if (pass->samplers[j].binding != item->binding) continue;
+                const int32_t index = pass->samplers[j].texture_index;
+                if (index >= 0) {
+                    if ((size_t)index >= g_reshade.texture_count) {
+                        snprintf(reason, reason_capacity,
+                                 "sampled-image binding %u references an invalid texture index", item->binding);
+                        return false;
+                    }
+                    texture_type = g_reshade.textures[index].info.type;
+                }
+                found = true;
+                break;
+            }
+        } else {
+            for (size_t j = 0; j < pass->storage_binding_count; ++j) {
+                if (pass->storage_bindings[j].binding != item->binding) continue;
+                const int32_t index = pass->storage_bindings[j].texture_index;
+                if (index < 0 || (size_t)index >= g_reshade.texture_count) {
+                    snprintf(reason, reason_capacity,
+                             "storage-image binding %u references an invalid texture index", item->binding);
+                    return false;
+                }
+                texture_type = g_reshade.textures[index].info.type;
+                found = true;
+                break;
+            }
+        }
+        if (!found || !reshade_texture_type_supported(texture_type)) {
+            snprintf(reason, reason_capacity,
+                     "SPIR-V image binding %u has no supported 1D/2D ReShade texture declaration",
+                     item->binding);
+            return false;
+        }
+        const uint32_t expected_dim = reshade_texture_spirv_dim(texture_type);
+        if (item->image_dim != expected_dim) {
+            snprintf(reason, reason_capacity,
+                     "SPIR-V image binding %u dimension %u does not match ReShade texture type %d (expected Dim%u)",
+                     item->binding, item->image_dim, texture_type, expected_dim);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool build_compute_pass(const MhguReshadeFx *effect,
                                size_t technique_index, size_t pass_index,
                                const MhguReshadeFxPassInfo *info,
@@ -2316,9 +2404,11 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
         }
         ReshadeTexture *texture = &g_reshade.textures[texture_index];
         if (!texture->allocated || !texture->backend.image || !texture->info.storage_access ||
-            texture->info.type != 2 || texture->backend.samples != VK_SAMPLE_COUNT_1_BIT ||
+            !reshade_texture_type_supported(texture->info.type) ||
+            texture->backend.base_type != reshade_texture_view_type(texture->info.type) ||
+            texture->backend.samples != VK_SAMPLE_COUNT_1_BIT ||
             !(texture->backend.aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
-            snprintf(reason, reason_capacity, "compute storage '%s' is not an allocated 2D storage image",
+            snprintf(reason, reason_capacity, "compute storage '%s' is not an allocated 1D/2D storage image",
                      storage.name);
             return false;
         }
@@ -2476,6 +2566,9 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
             return false;
         }
     }
+    if (!reflected_image_dimensions_match(bindings, binding_count, pass, true,
+                                          reason, reason_capacity))
+        return false;
     if (reflected_sampled != pass->sampler_count ||
         reflected_storage != pass->storage_binding_count) {
         snprintf(reason, reason_capacity,
@@ -2828,6 +2921,9 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     }
     binding_count = kept_bindings;
 
+    if (!reflected_image_dimensions_match(bindings, binding_count, pass, false,
+                                          reason, reason_capacity))
+        return false;
     size_t reflected_sampled = 0;
     for (int i = 0; i < binding_count; ++i)
         if (bindings[i].set == 1) reflected_sampled++;
@@ -3799,7 +3895,7 @@ static bool execute_compute_pass(VkCommandBuffer cb, ReshadePass *pass,
             return execute_pass_fail(failure_reason, failure_capacity, "compute sampler image view format/aspect is unsupported");
         if (mip >= image->levels || layer >= image->layers)
             return execute_pass_fail(failure_reason, failure_capacity, "compute sampler mip/layer is outside the source image");
-        VkImageView image_view = vk_image_view(image, VK_IMAGE_VIEW_TYPE_2D, view,
+        VkImageView image_view = vk_image_view(image, image->base_type, view,
                                                mip, 1, layer, 1, identity, aspect);
         if (!image_view)
             return execute_pass_fail(failure_reason, failure_capacity, "could not create compute sampled-image view");
@@ -3842,7 +3938,7 @@ static bool execute_compute_pass(VkCommandBuffer cb, ReshadePass *pass,
             return execute_pass_fail(failure_reason, failure_capacity, "compute storage target is no longer a valid single-sample 2D storage image");
         if (binding->level >= image->levels)
             return execute_pass_fail(failure_reason, failure_capacity, "compute storage mip level is outside the target image");
-        VkImageView image_view = vk_image_view(image, VK_IMAGE_VIEW_TYPE_2D,
+        VkImageView image_view = vk_image_view(image, image->base_type,
                                                image->format, binding->level, 1, 0, 1,
                                                identity, VK_IMAGE_ASPECT_COLOR_BIT);
         if (!image_view)
@@ -3985,7 +4081,7 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
             return execute_pass_fail(failure_reason, failure_capacity, "scene depth source lacks a depth aspect");
         if (base_level >= source->levels || base_layer >= source->layers)
             return execute_pass_fail(failure_reason, failure_capacity, "scene depth mip/layer is outside the source image");
-        VkImageView view = vk_image_view(source, VK_IMAGE_VIEW_TYPE_2D, fmt,
+        VkImageView view = vk_image_view(source, source->base_type, fmt,
                                          base_level, 1, base_layer, 1,
                                          identity, aspect);
         if (!view)
