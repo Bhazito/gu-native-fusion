@@ -963,6 +963,8 @@ static void reshade_release(bool wait_for_gpu) {
     free(g_reshade.uniform_data);
     memset(&g_reshade, 0, sizeof g_reshade);
     g_reshade_execution_logged_key = 0;
+    g_reshade_logged_event_count = 0;
+    g_reshade_logged_event_key = 0;
 }
 
 static bool reshade_texture_type_supported(int32_t type) {
