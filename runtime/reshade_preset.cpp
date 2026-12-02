@@ -819,12 +819,15 @@ bool load_preset(const std::filesystem::path &preset_path,
     // Most classic presets refer to effect filenames explicitly. Enumerate the whole
     // library for diagnostics, but compile only candidate files named by the preset.
     std::set<std::string> requested_effects;
+    bool has_requested_effects = false;
     for (const auto &name : technique_names) {
         const size_t separator = name.rfind('@');
         if (separator != std::string::npos) {
+            const std::string raw_reference = trim(name.substr(separator + 1));
+            if (!raw_reference.empty()) has_requested_effects = true;
             std::string requested;
             bool has_path = false;
-            if (normalise_effect_reference(trim(name.substr(separator + 1)), requested, has_path))
+            if (normalise_effect_reference(raw_reference, requested, has_path))
                 requested_effects.insert(requested);
         }
     }
@@ -835,7 +838,7 @@ bool load_preset(const std::filesystem::path &preset_path,
     for (const auto &path : effect_files) {
         EffectRecord record;
         record.path = path;
-        bool candidate = requested_effects.empty();
+        bool candidate = !has_requested_effects;
         for (const auto &reference : requested_effects) {
             if (reference.find('/') == std::string::npos) {
                 if (reference == lower(path.filename().string())) {
