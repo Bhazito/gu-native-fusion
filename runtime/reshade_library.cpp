@@ -1,4 +1,5 @@
 #include "reshade_library.h"
+#include "reshade_fx.h"
 #include "diag.h"
 
 #include <algorithm>
