@@ -4118,6 +4118,7 @@ void vk_reshade_poll(TexBackend *input) {
         bool preset_compile_ok = true;
         size_t loaded_techniques = 0;
         size_t skipped_techniques = 0;
+        bool stop_after_memory_pressure = false;
         bool compiled_effects[MHGU_RESHADE_PRESET_MAX_TECHNIQUES] = {0};
         for (size_t first = 0; first < preset_count; ++first) {
             if (compiled_effects[first]) continue;
@@ -4169,6 +4170,20 @@ void vk_reshade_poll(TexBackend *input) {
             reshade_rollback_to(group_passes_before, group_textures_before,
                                 group_stencil_before, group_uniform_before,
                                 group_bytes_before);
+            if (reshade_memory_pressure_failure(group_reason)) {
+                skipped_techniques += selected_count;
+                for (size_t i = first + 1; i < preset_count; ++i)
+                    if (!compiled_effects[i]) ++skipped_techniques;
+                snprintf(reason, sizeof reason, "%s", group_reason);
+                LOG("[shader][reshade] memory budget reached while compiling '%s'; retaining %zu loaded technique(s) and stopping further allocations this frame\n",
+                    preset_items[first].effect_path, loaded_techniques);
+                diag_log_detail("[shader][reshade][detail] memory stop source=%s reason=%s loaded_techniques=%zu skipped_techniques=%zu\n",
+                                preset_items[first].effect_path, group_reason,
+                                loaded_techniques, skipped_techniques);
+                stop_after_memory_pressure = true;
+                break;
+            }
+
             LOG("[shader][reshade] effect group '%s' could not compile as a unit; isolating %zu technique(s): %s\n",
                 preset_items[first].effect_path, selected_count,
                 group_reason[0] ? group_reason : "unsupported effect group");
@@ -4217,8 +4232,21 @@ void vk_reshade_poll(TexBackend *input) {
                     diag_log_detail("[shader][reshade][detail] technique skipped name=%s order=%u source=%s reason=%s\n",
                                     selected_names[selected], selected_orders[selected],
                                     preset_items[first].effect_path, reason);
+                    if (reshade_memory_pressure_failure(technique_reason)) {
+                        const size_t remaining_in_group = selected_count - selected - 1;
+                        skipped_techniques += remaining_in_group;
+                        for (size_t i = first + 1; i < preset_count; ++i)
+                            if (!compiled_effects[i]) ++skipped_techniques;
+                        LOG("[shader][reshade] memory budget reached; keeping earlier techniques and stopping further allocations this frame\n");
+                        diag_log_detail("[shader][reshade][detail] memory stop after technique=%s remaining_in_group=%zu loaded_techniques=%zu skipped_techniques=%zu\n",
+                                        selected_names[selected], remaining_in_group,
+                                        loaded_techniques, skipped_techniques);
+                        stop_after_memory_pressure = true;
+                        break;
+                    }
                 }
             }
+            if (stop_after_memory_pressure) break;
         }
 
         reshade_refresh_depth_requirement();
