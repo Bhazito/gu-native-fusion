@@ -118,6 +118,8 @@ The uploaded **HD UI v4** package was also inspected at the ARC-entry level (it 
 
 With Detailed Log enabled, `[vk-texbind]` records the first occurrence of each unique sampled-texture / shader / render-target / view combination (up to 768 records per process). Each record includes the NVN texture debug ID, guest storage address, optional debug label, descriptor-pool texture and sampler slots, view mip/layer selection, shader stage and code address, backend image properties, sampler state, current colour/depth attachments, depth test/write and blend state. `HUD-name-candidate` / `UI-name-candidate` are hints from an actual NVN debug label only. A blank label is explicitly reported as `no-debug-label`; the trace does not invent a filename from an ARC entry. The trace is observational only: it does not suppress draws or change render output.
 
+The first frame after a depth-reading ReShade runtime becomes active also arms a bounded `[vk-pass-order]` capture; it is flushed at the following presentation boundary. It records at most 192 passes from that one guest frame, including their order, attachment IDs and dimensions, draw-state counts, up to four fragment-shader code addresses and up to six sampled texture IDs per pass. Counts above the stored samples are represented as 5+ shaders and 7+ textures. This is a one-shot diagnostic per app process, not an automatic HUD classifier. `models_hint` is a renderer/MSAA hint only and must not be treated as a world/UI label. Match pass texture IDs against `[vk-texbind]` and `[vk-texlabel]` before drawing conclusions.
+
 ### Render-target memory and retries
 
 ReShade render-target allocations are guarded by a **256 MiB aggregate safety budget**. The estimate includes actual mip dimensions and a reserve for implementation-specific allocation overhead; it is not a reading of total physical GPU memory.
@@ -155,6 +157,7 @@ Useful ReShade log records include:
 | `depth candidate rejected` | Presented image, candidate colour/depth extents, formats, mip/layer, pass sample count and FSR mapping when same-frame pairing fails |
 | `[vk-texbind]` | First-seen texture descriptor bindings: NVN debug ID/address/label, shader stage/code, pool slots, view, sampler, render-target attachments and depth/blend state (bounded, event-based) |
 | `[vk-texlabel]` | NVN texture debug-label changes, with texture ID, storage address, dimensions, format and target |
+| `[vk-pass-order]` | A one-shot chronology of the next guest frame after the first presentation that needs scene depth: ordered render passes, target IDs/extents, fragment shader code addresses, sampled texture IDs, draw counts, depth-test/write, blend and scissor counts. Capped at 192 passes and emitted once per process; it observes the command stream but does not classify or move UI draws |
 | `technique skipped for missing depth` | Depth-dependent technique skipped while other techniques can continue |
 | `technique execution rollback` | Pass failure and the technique whose output was discarded |
 | `memory budget reached` | Technique that hit the budget, retained techniques and whether a lower-scale retry is scheduled |
