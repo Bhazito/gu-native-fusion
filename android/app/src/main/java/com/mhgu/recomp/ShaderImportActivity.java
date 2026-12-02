@@ -176,6 +176,7 @@ public final class ShaderImportActivity extends Activity {
         int includes;
         int textures;
         long totalBytes;
+        String bundledPreset;
         final Set<String> installedPaths = new HashSet<>();
     }
 
@@ -382,11 +383,72 @@ public final class ShaderImportActivity extends Activity {
                         lower.endsWith(".hdr") || lower.endsWith(".tif") || lower.endsWith(".tiff"))
                     stats.textures++;
                 stats.assets++;
+                if (depth == 0 && relative.indexOf('/') < 0 && lower.endsWith(".ini")) {
+                    if (stats.bundledPreset == null) stats.bundledPreset = relative;
+                    else stats.bundledPreset = ""; // More than one root preset is ambiguous.
+                }
                 zip.closeEntry();
             }
         }
         if (archiveEntries == 0)
             throw new Exception("A ZIP archive is empty or unreadable.");
+    }
+
+    private String installBundledPreset(File packageRoot, File shaderRoot, String relative) throws Exception {
+        File source = new File(packageRoot, relative);
+        ensureInside(packageRoot, source);
+        if (!source.isFile() || source.length() <= 0 || source.length() > MAX_INI_BYTES)
+            throw new Exception("The bundled ReShade preset is missing or exceeds the INI size limit.");
+
+        File directory = new File(shaderRoot, "presets");
+        if (!directory.isDirectory() && !directory.mkdirs())
+            throw new Exception("Cannot create the ReShade presets folder.");
+        String name = safeName(source.getName());
+        File target = new File(directory, name);
+        File tmp = new File(directory, name + ".importing");
+        File backup = new File(directory, name + ".previous");
+        if (tmp.exists() && !tmp.delete())
+            throw new Exception("Cannot clear the bundled preset temporary file.");
+
+        long total = 0;
+        try (InputStream in = new java.io.FileInputStream(source);
+             FileOutputStream out = new FileOutputStream(tmp)) {
+            byte[] buffer = new byte[32 * 1024];
+            for (int n; (n = in.read(buffer)) != -1; ) {
+                if (n == 0) continue;
+                total += n;
+                if (total > MAX_INI_BYTES)
+                    throw new Exception("The bundled ReShade preset exceeds the INI size limit.");
+                out.write(buffer, 0, n);
+            }
+            out.flush();
+            out.getFD().sync();
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+        if (total == 0) {
+            tmp.delete();
+            throw new Exception("The bundled ReShade preset is empty.");
+        }
+
+        if (backup.exists() && !backup.delete()) {
+            tmp.delete();
+            throw new Exception("Cannot clear the previous preset backup.");
+        }
+        boolean hadTarget = target.exists();
+        if (hadTarget && !target.renameTo(backup)) {
+            tmp.delete();
+            throw new Exception("Cannot preserve the previous preset.");
+        }
+        if (!tmp.renameTo(target)) {
+            if (hadTarget) backup.renameTo(target);
+            tmp.delete();
+            throw new Exception("Cannot install the bundled ReShade preset.");
+        }
+        if (backup.exists()) backup.delete();
+        selectReShadePreset(shaderRoot, name);
+        return name;
     }
 
     private void importShaderPack(Uri uri, File shaderRoot) throws Exception {
@@ -431,13 +493,19 @@ public final class ShaderImportActivity extends Activity {
             }
             installed = true;
             if (backup.exists()) removeTree(backup);
+            String selectedPreset = null;
+            if (stats.bundledPreset != null && !stats.bundledPreset.isEmpty())
+                selectedPreset = installBundledPreset(target, shaderRoot, stats.bundledPreset);
             nativeShaderFilesChanged();
             Log.i(TAG, "ReShade library installed: " + archiveName + ", " + stats.effects +
                     " FX, " + stats.includes + " FXH, " + stats.textures + " textures, " +
-                    stats.assets + " assets, " + stats.totalBytes + " bytes");
+                    stats.assets + " assets, " + stats.totalBytes + " bytes" +
+                    (selectedPreset != null ? ", selected preset=" + selectedPreset : ""));
             Toast.makeText(this, "Library installed: " + stats.effects + " effects, " +
-                    stats.includes + " includes, " + stats.textures +
-                    " textures. Your active shader selection was not changed.", Toast.LENGTH_LONG).show();
+                    stats.includes + " includes, " + stats.textures + " textures." +
+                    (selectedPreset != null ? " ReShade preset selected: " + selectedPreset + "." :
+                            " No single root-level preset was found; current selection was kept."),
+                    Toast.LENGTH_LONG).show();
         } finally {
             if (!installed && staging.exists()) removeTree(staging);
         }
