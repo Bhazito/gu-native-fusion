@@ -1833,8 +1833,7 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
         }
         if (!(usage & (MHGU_RESHADEFX_TEXTURE_USED_AS_SAMPLED |
                        MHGU_RESHADEFX_TEXTURE_USED_AS_RENDER_TARGET |
-                       MHGU_RESHADEFX_TEXTURE_USED_AS_STORAGE |
-                       MHGU_RESHADEFX_TEXTURE_DECLARED_RENDER_TARGET))) {
+                       MHGU_RESHADEFX_TEXTURE_USED_AS_STORAGE))) {
             diag_log_detail("[shader][reshade][detail] unused texture declaration skipped effect=%s name=%s unique=%s source=%s declared_target=%u declared_storage=%u\n",
                             effect_path ? effect_path : "", texture->info.name,
                             texture->info.unique_name, texture->info.source,
