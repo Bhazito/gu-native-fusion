@@ -444,7 +444,7 @@ static bool find_unique_texture_basename(const char *package_root, const char *r
                                          char *resolved, size_t resolved_capacity) {
     if (!package_root || !*package_root || !relative || !*relative ||
         !resolved || !resolved_capacity) return false;
-    resolved[0] = ' ';
+    resolved[0] = '\0';
     struct stat root_stat = {0};
     if (lstat(package_root, &root_stat) != 0 || !S_ISDIR(root_stat.st_mode) ||
         S_ISLNK(root_stat.st_mode)) return false;
@@ -3154,8 +3154,7 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=vendored-ReShadeFX/Vulkan-SPIR-V preprocessor=__RESHADE__:60800 renderer/gpu/color environment supplied from Vulkan device\n",
                     source_path ? source_path : "", input ? input->width : 0,
                     input ? input->height : 0, input ? input->format : 0,
-                    extra_include_count, extra_texture_count, preset_parameter_count, selected_count,
-                    input ? input->width : 0, input ? input->height : 0);
+                    extra_include_count, extra_texture_count, preset_parameter_count, selected_count);
     char effect_directory[1600] = {0};
     const char *include_paths[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS + 2];
     size_t include_count = 0;
