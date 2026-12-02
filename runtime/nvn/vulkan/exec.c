@@ -5529,14 +5529,18 @@ static int ps1_level;
 static NvnTexture *reshade_depth_candidate_colour;
 static TexBackend *reshade_depth_candidate_colour_backend;
 static NvnTexture *reshade_depth_candidate_attachment;
+static uint32_t reshade_depth_candidate_colour_level, reshade_depth_candidate_colour_layer;
 static uint32_t reshade_depth_candidate_level, reshade_depth_candidate_layer;
+static uint32_t reshade_depth_candidate_samples;
 static bool reshade_depth_candidate_fsr_scaled;
 
 static void reshade_depth_candidate_clear(void) {
     reshade_depth_candidate_colour = NULL;
     reshade_depth_candidate_colour_backend = NULL;
     reshade_depth_candidate_attachment = NULL;
+    reshade_depth_candidate_colour_level = reshade_depth_candidate_colour_layer = 0;
     reshade_depth_candidate_level = reshade_depth_candidate_layer = 0;
+    reshade_depth_candidate_samples = 0;
     reshade_depth_candidate_fsr_scaled = false;
 }
 
@@ -7520,10 +7524,15 @@ static void draw(CmdRec *r, bool indexed) {
         reshade_depth_candidate_colour = st.rt.color[0];
         reshade_depth_candidate_colour_backend = st.rt.color[0]->backend;
         reshade_depth_candidate_attachment = st.rt.depth;
+        reshade_depth_candidate_colour_level = st.rt.has_cview[0] && (st.rt.cview[0].setmask & 1)
+            ? st.rt.cview[0].base_level : 0;
+        reshade_depth_candidate_colour_layer = st.rt.has_cview[0] && (st.rt.cview[0].setmask & 2)
+            ? st.rt.cview[0].min_layer : 0;
         reshade_depth_candidate_level = st.rt.has_dview && (st.rt.dview.setmask & 1)
             ? st.rt.dview.base_level : 0;
         reshade_depth_candidate_layer = st.rt.has_dview && (st.rt.dview.setmask & 2)
             ? st.rt.dview.min_layer : 0;
+        reshade_depth_candidate_samples = pass_samples;
         reshade_depth_candidate_fsr_scaled = pass_sx != 1.0f || pass_sy != 1.0f;
     }
     stat_draws++;
@@ -8375,6 +8384,58 @@ static void reshade_depth_capture_report(const char *source_kind) {
     last_format = format;
 }
 
+static void reshade_depth_candidate_reject_report(
+    const NvnTexture *presented_colour,
+    const NvnTexture *candidate_colour,
+    const NvnTexture *candidate_depth,
+    const NvnTexture *effective_candidate_depth,
+    uint32_t candidate_colour_level, uint32_t candidate_colour_layer,
+    uint32_t candidate_depth_level, uint32_t candidate_depth_layer,
+    uint32_t candidate_samples, bool candidate_fsr_scaled) {
+    if (!diag_detailed_log_enabled() || !presented_colour || !candidate_depth) return;
+
+    const uint32_t pw = presented_colour->width, ph = presented_colour->height;
+    const uint32_t cw = candidate_colour
+        ? level_extent(candidate_colour->width, candidate_colour_level) : 0;
+    const uint32_t ch = candidate_colour
+        ? level_extent(candidate_colour->height, candidate_colour_level) : 0;
+    const uint32_t dw = candidate_depth->width, dh = candidate_depth->height;
+    const uint32_t ew = effective_candidate_depth
+        ? level_extent(effective_candidate_depth->width, candidate_depth_level) : 0;
+    const uint32_t eh = effective_candidate_depth
+        ? level_extent(effective_candidate_depth->height, candidate_depth_level) : 0;
+    const int cf = candidate_colour ? (int)candidate_colour->format : -1;
+    const int df = (int)candidate_depth->format;
+    const int ef = effective_candidate_depth ? (int)effective_candidate_depth->format : -1;
+
+    // Deduplicate by dimensions and view metadata, not object addresses: game render targets
+    // rotate between frames, but an unchanged rejection must not produce per-frame log spam.
+    static bool have_last;
+    static uint32_t last_pw, last_ph, last_cw, last_ch, last_dw, last_dh, last_ew, last_eh;
+    static uint32_t last_cl, last_cly, last_dl, last_dly, last_samples;
+    static int last_cf = -1, last_df = -1, last_ef = -1;
+    static bool last_fsr;
+    if (have_last && last_pw == pw && last_ph == ph && last_cw == cw && last_ch == ch &&
+        last_dw == dw && last_dh == dh && last_ew == ew && last_eh == eh &&
+        last_cl == candidate_colour_level && last_cly == candidate_colour_layer &&
+        last_dl == candidate_depth_level && last_dly == candidate_depth_layer &&
+        last_samples == candidate_samples && last_cf == cf && last_df == df &&
+        last_ef == ef && last_fsr == candidate_fsr_scaled)
+        return;
+
+    diag_log_detail("[shader][reshade][detail] depth candidate rejected reason=identity_and_extent_mismatch presented=%ux%u candidate_colour_view=%ux%u candidate_colour_format=%d candidate_colour_mip=%u candidate_colour_layer=%u candidate_depth=%ux%u candidate_depth_format=%d effective_depth_view=%ux%u effective_depth_format=%d candidate_depth_mip=%u candidate_depth_layer=%u pass_samples=%u fsr_scaled=%u\n",
+                    pw, ph, cw, ch, cf, candidate_colour_level, candidate_colour_layer,
+                    dw, dh, df, ew, eh, ef, candidate_depth_level, candidate_depth_layer,
+                    candidate_samples, (unsigned)candidate_fsr_scaled);
+    have_last = true;
+    last_pw = pw; last_ph = ph; last_cw = cw; last_ch = ch;
+    last_dw = dw; last_dh = dh; last_ew = ew; last_eh = eh;
+    last_cl = candidate_colour_level; last_cly = candidate_colour_layer;
+    last_dl = candidate_depth_level; last_dly = candidate_depth_layer;
+    last_samples = candidate_samples; last_cf = cf; last_df = df; last_ef = ef;
+    last_fsr = candidate_fsr_scaled;
+}
+
 // Capture the current paired attachment when possible. If presentation state has
 // already unbound DEPTH, use the depth-tested full-picture candidate from this presentation:
 // prefer exact colour identity, but allow a same-extent pair if a final blit changed the colour
@@ -8383,8 +8444,11 @@ void vk_present_depth_capture(NvnTexture *colour) {
     const NvnTexture *candidate_colour = reshade_depth_candidate_colour;
     TexBackend *candidate_colour_backend = reshade_depth_candidate_colour_backend;
     NvnTexture *candidate_attachment = reshade_depth_candidate_attachment;
+    const uint32_t candidate_colour_level = reshade_depth_candidate_colour_level;
+    const uint32_t candidate_colour_layer = reshade_depth_candidate_colour_layer;
     const uint32_t candidate_level = reshade_depth_candidate_level;
     const uint32_t candidate_layer = reshade_depth_candidate_layer;
+    const uint32_t candidate_samples = reshade_depth_candidate_samples;
     const bool candidate_fsr_scaled = reshade_depth_candidate_fsr_scaled;
     reshade_depth_candidate_clear();
     vk_present_depth_reset();
@@ -8423,6 +8487,10 @@ void vk_present_depth_capture(NvnTexture *colour) {
         candidate_depth_extent &&
         level_extent(candidate_depth_extent->width, candidate_level) == colour->width &&
         level_extent(candidate_depth_extent->height, candidate_level) == colour->height;
+    if (candidate_attachment && !candidate_matches_colour && !candidate_matches_extent)
+        reshade_depth_candidate_reject_report(colour, candidate_colour, candidate_attachment,
+            candidate_depth_extent, candidate_colour_level, candidate_colour_layer,
+            candidate_level, candidate_layer, candidate_samples, candidate_fsr_scaled);
 
     bool used_candidate = false;
     bool used_candidate_extent_match = false;

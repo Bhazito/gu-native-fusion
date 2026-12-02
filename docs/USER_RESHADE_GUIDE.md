@@ -148,6 +148,7 @@ Useful ReShade log records include:
 | `effect group rollback` / `technique skipped` | FX compile failure and the technique isolated or skipped |
 | `Vulkan preset ready` / `runtime ready` | Enabled, loaded and skipped techniques, pass count, texture count, target bytes, internal scale and depth requirement |
 | `depth capture status` | Whether scene depth was captured, source pairing and rejection reason |
+| `depth candidate rejected` | Presented image, candidate colour/depth extents, formats, mip/layer, pass sample count and FSR mapping when same-frame pairing fails |
 | `technique skipped for missing depth` | Depth-dependent technique skipped while other techniques can continue |
 | `technique execution rollback` | Pass failure and the technique whose output was discarded |
 | `memory budget reached` | Technique that hit the budget, retained techniques and whether a lower-scale retry is scheduled |
