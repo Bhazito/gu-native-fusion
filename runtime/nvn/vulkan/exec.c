@@ -7441,6 +7441,7 @@ static void draw(CmdRec *r, bool indexed) {
     VkDescriptorSet sets[2] = {stage_set(pr->nbinds, pr->binds, pr->set_layout[0], 0, 0, pr->vi, 0, 0, 0, pr->dyn_mask[0], doff),
                                stage_set(pr->nbinds, pr->binds, pr->set_layout[1], 1, 1, pr->fi, 0, 0, 0, pr->dyn_mask[1],
                                          doff + pr->ndyn[0])};
+    tex_bind_trace_draw(pr, &k, mode, (uint32_t)r->x[2], indexed);
     ps1_level = 0;
     if (ss_need(SS_SETS, ss.sets_layout == pr->layout && !memcmp(ss.sets, sets, sizeof sets) &&  // (the same ones: kept)
                              (!nd || !memcmp(ss.doff, doff, (size_t)nd * sizeof *doff)))) {
