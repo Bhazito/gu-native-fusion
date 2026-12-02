@@ -1872,11 +1872,9 @@ void backend_present(NvnTexture *t) {
     extern bool vk_present_shader_needs_depth(void);
     extern void vk_present_depth_resolve(void);
     extern void vk_present_shader_poll(void);
-    const bool shader_needs_depth = vk_present_shader_needs_depth();
-    if (shader_needs_depth)
-        vk_present_depth_capture(t);  // capture matching scene depth before PS1/FSR may replace the colour target
-    else
-        vk_present_depth_reset();
+    // Keep the game scene image handle for depth pairing. FSR/PS1 may replace the
+    // presentation image, but the depth capture must still refer to this frame's scene.
+    NvnTexture *scene_colour = t;
     vk_color_fill_flush(NULL);  // (MHGU_PERF_HUDSTART_FUSE, MHGU_PERF_FXAA_COPYDRAW: a picture still to be drawn, now)
     if (g_fsr_on) t = vk_fsr_present(t);  // FSR: its output-size picture with the HUD (fsr.c)
     else vk_ps1_present(t);               // (the PS1 filter's 15-bit colour without FSR: ps1.c)
@@ -1894,13 +1892,21 @@ void backend_present(NvnTexture *t) {
     }
     vk_end_pass();
     vk_ms_resolve(b);
-    if (shader_needs_depth)
-        vk_present_depth_resolve();  // make the paired scene depth sampleable before presentation
     vk_present_shader_poll();    // compile/switch GLSL before frame_begin opens the swapchain pass
     extern void vk_reshade_poll(TexBackend *input);
     extern TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input);
-    vk_reshade_poll(b);  // compile SPIR-V and prepare every ReShade technique/pass
-    vk_user_shader_hud_mask_upload(b);  // keep HUD capture paired with the original game image
+    vk_reshade_poll(b);  // refresh the active ReShade runtime before deciding depth requirements
+
+    // needs_depth belongs to the renderer state after this frame's shader/preset poll.
+    // Capture from the saved pre-FSR/PS1 scene image, then resolve the paired scene depth.
+    const bool shader_needs_depth = vk_present_shader_needs_depth();
+    if (shader_needs_depth) {
+        vk_present_depth_capture(scene_colour);
+        vk_present_depth_resolve();  // make the paired scene depth sampleable before ReShade execution
+    } else {
+        vk_present_depth_reset();
+    }
+    vk_user_shader_hud_mask_upload(b);  // custom GLSL only; not an exact ReShade HUD separation
     b = vk_reshade_execute(vk_cmd(), b);  // execute multipass effects before the swapchain render pass
     overlay_user_textures_prepare(user_tex_view);
 #ifdef __ANDROID__

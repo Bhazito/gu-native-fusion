@@ -8491,8 +8491,8 @@ void vk_present_depth_capture(NvnTexture *colour) {
     user_depth_level = depth_level;
     user_depth_layer = depth_layer;
 
-    // backend_present() captures before vk_end_pass() marks this pass's MSAA companions dirty.
-    // Treat the currently open MSAA pass as pending too; a clean cached companion alone is harmless.
+    // backend_present() ends the guest pass before capture, marking an MSAA companion
+    // dirty here. A clean cached companion alone is harmless.
     const bool pending_msaa_resolve = depth->ms && (depth->ms_dirty || (in_pass && pass_msaa));
     user_depth_msaa_pending = pending_msaa_resolve;
     if (pending_msaa_resolve) {

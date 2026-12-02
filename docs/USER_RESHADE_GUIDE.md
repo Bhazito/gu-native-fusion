@@ -106,9 +106,13 @@ If no enabled technique can be compiled, the preset falls back to the original g
 
 ### DEPTH-dependent effects
 
-Scene DEPTH is requested only when a compiled pass actually binds a depth sampler. The Vulkan capture path first checks the active colour/depth attachment pair and can retain a candidate pair from a qualifying full-picture, depth-tested scene draw when the game changes render-target state before presentation. The candidate is accepted only when it matches the colour image (or its Vulkan backend image).
+Scene DEPTH is requested only when a compiled pass actually binds a depth sampler. During presentation, the runtime first polls the active GLSL selection and refreshes the ReShade preset/effect runtime. It then evaluates the current renderer's depth requirement. This ordering prevents a newly selected preset from being missed because the previous runtime still reported `needs_depth=0`. The capture keeps the pre-FSR/PS1 game scene-colour handle for pairing, even though the final presentation image may be a different texture.
+
+The Vulkan capture path first checks the current colour/depth attachment pair and can retain a candidate pair from a qualifying full-picture, depth-tested draw when the game changes render-target state before presentation. Exact colour/backend identity is preferred; a same-presentation extent fallback is also available for post-process copies. An extent match is only a pairing heuristic, not proof that the candidate contains valid world depth. The capture must still be validated against the actual depth values, mip/layer, sample count, FSR mapping and scene content on the device.
 
 Depth availability is scene- and driver-dependent. Menus, loading screens, cutscenes and gameplay may not expose the same usable depth attachment. When scene depth is unavailable, the runtime skips only techniques whose passes require depth and continues with colour-only techniques. It does not fabricate depth data. MXAO, screen-space ambient occlusion, depth of field, depth haze and similar effects may therefore be skipped in scenes where a valid depth pair is unavailable.
+
+**HUD/UI limitation:** the ReShade executor currently processes the final game colour image, which can already contain HUD/UI draws. The rectangle-based HUD mask belongs to the custom GLSL presentation path; it is an approximate bounds mask, not pixel-accurate segmentation, and it is not an exact HUD-separation solution for ReShade. Do not assume MXAO or ADOF will preserve HUD pixels. Reliable separation requires capturing/replaying the actual UI render layer independently of the scene, which is not implemented yet.
 
 ### Render-target memory and retries
 
