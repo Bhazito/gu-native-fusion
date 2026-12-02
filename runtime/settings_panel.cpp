@@ -3403,9 +3403,6 @@ void user_shader_rows(std::vector<Row> &r) {
                     if (g_reshade_preset_settings_expanded) {
                         header(r, "shader.preset.settings", en_es("Preset and effect settings", "Ajustes del preset y de efectos"));
                         const size_t max_settings = std::min<size_t>(preset->parameters.size(), 256);
-    
-                        header(r, "shader.preset.settings", en_es("Preset and effect settings", "Ajustes del preset y de efectos"));
-                        const size_t max_settings = std::min<size_t>(preset->parameters.size(), 256);
                         for (size_t i = 0; i < max_settings; ++i) {
                             const auto &setting = preset->parameters[i];
                             Row setting_row;
@@ -3419,10 +3416,7 @@ void user_shader_rows(std::vector<Row> &r) {
                         if (preset->parameters.size() > max_settings)
                             note(r, "shader.preset.settings.limit",
                                  en_es("Showing the first 256 settings.", "Mostrando los primeros 256 ajustes."));
-                    
-                        if (preset->parameters.size() > max_settings)
-                            note(r, "shader.preset.settings.limit",
-                                 en_es("Showing the first 256 settings.", "Mostrando los primeros 256 ajustes."));
+
                     }
                 }
             }
