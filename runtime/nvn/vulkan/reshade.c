@@ -770,7 +770,7 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
         snprintf(reason, reason_capacity, "ReShade target mip-chain memory estimate overflowed");
         return false;
     }
-    diag_log_detail("[shader][reshade][detail] target memory estimate extent=%ux%u levels=%u format=%d raw_base_level_bytes=%llu guarded_mip_chain_bytes=%llu reserve=12.5%%\\n",
+    diag_log_detail("[shader][reshade][detail] target memory estimate extent=%ux%u levels=%u format=%d raw_base_level_bytes=%llu guarded_mip_chain_bytes=%llu reserve=12.5%%\n",
                     width, image_height, levels, format,
                     (unsigned long long)raw_bytes, (unsigned long long)bytes);
     if (bytes > RESHADE_MAX_TARGET_BYTES ||
@@ -886,7 +886,7 @@ static bool get_stencil_target(uint32_t width, uint32_t height, int32_t *index_o
         snprintf(reason, reason_capacity, "ReShade stencil memory estimate overflowed");
         return false;
     }
-    diag_log_detail("[shader][reshade][detail] stencil memory estimate extent=%ux%u format=%d raw_bytes=%llu guarded_bytes=%llu reserve=12.5%%\\n",
+    diag_log_detail("[shader][reshade][detail] stencil memory estimate extent=%ux%u format=%d raw_bytes=%llu guarded_bytes=%llu reserve=12.5%%\n",
                     width, height, format,
                     (unsigned long long)raw_bytes, (unsigned long long)bytes);
     if (bytes > RESHADE_MAX_TARGET_BYTES ||
