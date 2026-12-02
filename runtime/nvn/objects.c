@@ -370,7 +370,7 @@ NVN(nvnTextureSetDebugLabel) {
                 n++;
             }
             safe[n] = 0;
-            diag_log_detail("[vk-texlabel] tex#%llu label=\"%s\" addr=%llx size=%ux%u fmt=%#x target=%u levels=%u\\n",
+            diag_log_detail("[vk-texlabel] tex#%llu label=\"%s\" addr=%llx size=%ux%u fmt=%#x target=%u levels=%u\n",
                             (unsigned long long)t->debug_id, safe, (unsigned long long)t->addr,
                             t->width, t->height, t->format, t->target, t->levels);
         }
