@@ -318,6 +318,36 @@ public final class ShaderImportActivity extends Activity {
         if (!file.delete()) Log.w(TAG, "could not remove temporary shader import path " + file);
     }
 
+    private static boolean isReShadePresetIni(File file) {
+        if (file == null || !file.isFile() || file.length() <= 0 || file.length() > MAX_INI_BYTES)
+            return false;
+        try (InputStream in = new java.io.FileInputStream(file)) {
+            byte[] bytes = new byte[(int) file.length()];
+            int offset = 0;
+            while (offset < bytes.length) {
+                int count = in.read(bytes, offset, bytes.length - offset);
+                if (count < 0) break;
+                if (count == 0) continue;
+                offset += count;
+            }
+            if (offset != bytes.length) return false;
+            String contents = new String(bytes, "UTF-8");
+            for (String rawLine : contents.split("\\r?\\n")) {
+                String line = rawLine.trim();
+                if (!line.isEmpty() && line.charAt(0) == '\\uFEFF')
+                    line = line.substring(1).trim();
+                if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue;
+                int equals = line.indexOf('=');
+                if (equals <= 0) continue;
+                if ("Techniques".equalsIgnoreCase(line.substring(0, equals).trim()))
+                    return true;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "could not inspect bundled INI " + file.getName() + ": " + e);
+        }
+        return false;
+    }
+
     private static void extractZip(InputStream source, File destinationRoot, File scratch,
                                    int depth, PackImportStats stats) throws Exception {
         ensureDirectory(destinationRoot, destinationRoot);
@@ -383,9 +413,10 @@ public final class ShaderImportActivity extends Activity {
                         lower.endsWith(".hdr") || lower.endsWith(".tif") || lower.endsWith(".tiff"))
                     stats.textures++;
                 stats.assets++;
-                if (depth == 0 && relative.indexOf('/') < 0 && lower.endsWith(".ini")) {
+                if (depth == 0 && relative.indexOf('/') < 0 && lower.endsWith(".ini") &&
+                        isReShadePresetIni(target)) {
                     if (stats.bundledPreset == null) stats.bundledPreset = relative;
-                    else stats.bundledPreset = ""; // More than one root preset is ambiguous.
+                    else stats.bundledPreset = ""; // More than one root-level ReShade preset is ambiguous.
                 }
                 zip.closeEntry();
             }
