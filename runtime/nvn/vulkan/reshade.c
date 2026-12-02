@@ -602,9 +602,10 @@ static bool estimate_target_bytes(uint32_t width, uint32_t height, uint32_t leve
 }
 
 
-/* Adaptive ReShade scale affects only screen-relative offscreen targets and
-   matching large overlay images. The game input and final ping-pong backbuffers
-   remain at the original game resolution; fixed LUT/noise textures are untouched. */
+/* Adaptive ReShade scale applies to screen-relative effect targets, large screen-like
+   overlay images, FX buffer dimensions and both ping-pong backbuffers. The original
+   game input remains full resolution; the presentation pass upscales the final result.
+   Fixed LUT/noise textures are not scaled. */
 static bool reshade_is_screen_relative_extent(uint32_t width, uint32_t height,
                                                uint32_t reference_width, uint32_t reference_height) {
     if (!width || !height || !reference_width || !reference_height)
