@@ -334,7 +334,7 @@ public final class ShaderImportActivity extends Activity {
             String contents = new String(bytes, "UTF-8");
             for (String rawLine : contents.split("\\r?\\n")) {
                 String line = rawLine.trim();
-                if (!line.isEmpty() && line.charAt(0) == '\\uFEFF')
+                if (!line.isEmpty() && line.charAt(0) == '\uFEFF')
                     line = line.substring(1).trim();
                 if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue;
                 int equals = line.indexOf('=');
