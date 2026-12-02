@@ -157,6 +157,7 @@ typedef struct {
 } ReshadeRuntime;
 
 static ReshadeRuntime g_reshade;
+static uint64_t g_reshade_execution_logged_key;
 
 static size_t reshade_compute_pass_count(void) {
     size_t count = 0;
@@ -678,6 +679,7 @@ static void reshade_release(bool wait_for_gpu) {
                        g_reshade.stencil_targets[i].memory);
     free(g_reshade.uniform_data);
     memset(&g_reshade, 0, sizeof g_reshade);
+    g_reshade_execution_logged_key = 0;
 }
 
 static bool reshade_texture_type_supported(int32_t type) {
@@ -1599,8 +1601,9 @@ static bool load_effect_textures(const MhguReshadeFx *effect, TexBackend *input,
                 return false;
             }
             texture->scene_depth = true;
-            g_reshade.needs_depth = true;
-            diag_log_detail("[shader][reshade][detail] texture binding %s -> scene DEPTH requested\n",
+            /* Merely declaring the global DEPTH semantic does not require capture.
+               The requirement is set later, when a compiled pass actually binds it. */
+            diag_log_detail("[shader][reshade][detail] texture declaration %s exposes scene DEPTH to passes\n",
                             texture->info.unique_name);
             continue;
         }
@@ -1799,6 +1802,11 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
             return false;
         sampler->binding = sampler_binding.binding;
         sampler->scene_depth = is_depth;
+        if (is_depth) {
+            g_reshade.needs_depth = true;
+            diag_log_detail("[shader][reshade][detail] compiled pass sampler %s binds scene DEPTH; capture required\n",
+                            sampler_info.name);
+        }
         sampler->srgb = sampler_info.srgb != 0;
         if (is_depth && sampler->srgb) {
             snprintf(reason, reason_capacity, "DEPTH sampler '%s' cannot request an sRGB view",
@@ -4336,5 +4344,17 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
     }
     g_reshade_output_active = current_color != input;
     current_color->presented = true;
+    if (g_reshade_execution_logged_key != g_reshade.key) {
+        LOG("[shader][reshade] first frame executed successfully: %zu pass(es), %ux%u -> %ux%u, depth=%s, output_active=%u\n",
+            g_reshade.pass_count, input->width, input->height,
+            current_color->width, current_color->height,
+            g_reshade.needs_depth ? "captured" : "not-required",
+            (unsigned)g_reshade_output_active);
+        diag_log_detail("[shader][reshade][detail] frame execution success runtime_key=%llu passes=%zu input=%ux%u output=%ux%u needs_depth=%u output_active=%u\n",
+                        (unsigned long long)g_reshade.key, g_reshade.pass_count,
+                        input->width, input->height, current_color->width, current_color->height,
+                        (unsigned)g_reshade.needs_depth, (unsigned)g_reshade_output_active);
+        g_reshade_execution_logged_key = g_reshade.key;
+    }
     return current_color;
 }

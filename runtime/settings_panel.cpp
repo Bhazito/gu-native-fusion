@@ -124,6 +124,7 @@ struct Keyboard {
                          // until Back puts it away (the view and its text stay; the key brings it back). Up as the
                          // view opens on a phone played by touch (no controller): the phone's keyboard first
     bool game = false;   // the game's text entry's (SETTINGS_VIEW_GAME_TEXT): leaving the view closes the menu
+    bool phone_only = false; // Android: hide the app key grid and use only the system IME.
 };
 bool g_close_now;  // (the game's text entry's view left: the menu closes at its next frame)
 // The phone's sizes (touch_panel, each frame), from the screen's height in its pixels: a row, a tab and a button about
@@ -1173,13 +1174,14 @@ void ask_close(bool *open) {
         *open = false;
 }
 void keyboard(const std::string &title, const std::string &initial, size_t cap,
-              std::function<bool(const std::string &, std::string &)> commit) {
+              std::function<bool(const std::string &, std::string &)> commit,
+              bool phone_only = false) {
     s.keyboard = {title, initial, initial, initial.size(), cap, false, false, std::move(commit)};
+    s.keyboard.phone_only = phone_only;
     push(View::Keyboard, "key.0");
-#ifdef __ANDROID__  // (played by touch: the phone's own keyboard comes up at once, the view's keys under it - a
-    // controller's player keeps the view's keys first. Up to 0.1.9.2 its key had to be found first: "the phone's keyboard
-    // was taken out". The MH4U port's the same)
-    if (!host_input_real_pad()) {
+#ifdef __ANDROID__
+    // A phone-only field always uses the Android IME, including when a controller is connected.
+    if (phone_only || !host_input_real_pad()) {
         s.keyboard.phone = true;
         textinput_menu_keyboard_show();
     }
@@ -2749,6 +2751,10 @@ static std::string active_shader_system() {
 static int g_shader_settings_tab = 0;
 static int g_reshade_settings_tab = 0; // 0 presets, 1 library
 static std::string g_reshade_library_query;
+static bool g_reshade_preset_techniques_expanded = false;
+static bool g_reshade_preset_settings_expanded = false;
+static bool g_reshade_library_effects_expanded = false;
+static bool g_reshade_library_assets_expanded = false;
 
 // The full library audit runs off the render thread and writes a versioned manifest for
 // both the renderer and Shader UI. Import notifications invalidate the generation.
@@ -3163,6 +3169,20 @@ void user_shader_rows(std::vector<Row> &r) {
         r.push_back(std::move(library_tab));
     }
 
+    Row builtin_top;
+    builtin_top.id = "shader.disable.renderer";
+    builtin_top.title = en_es("Use built-in renderer", "Usar motor integrado");
+    builtin_top.value = renderer == "builtin" ? en_es("ACTIVE", "ACTIVO") : "";
+    builtin_top.current = renderer == "builtin";
+    builtin_top.action = true;
+    builtin_top.activate = []() {
+        if (set_active_shader_system("builtin"))
+            LOG("[shader] built-in renderer activated; ReShade and GLSL choices retained\n");
+        else
+            LOG("[shader] could not switch to built-in renderer\n");
+    };
+    r.push_back(std::move(builtin_top));
+
     if (!reshade) {
         note(r, "shader.active",
              renderer == "glsl" && !selected_glsl.empty()
@@ -3207,20 +3227,6 @@ void user_shader_rows(std::vector<Row> &r) {
         }
         if (!shown) note(r, "shader.none", en_es("No GLSL .glsl shaders found in the shaders folder.",
                                                  "No se encontraron shaders GLSL .glsl en la carpeta shaders."));
-
-        Row builtin;
-        builtin.id = "shader.disable";
-        builtin.title = en_es("Use built-in shader", "Usar shader integrado");
-        builtin.value = renderer == "builtin" ? en_es("ACTIVE", "ACTIVO") : "";
-        builtin.current = renderer == "builtin";
-        builtin.action = true;
-        builtin.activate = []() {
-            if (set_active_user_shader(""))
-                LOG("[shader] built-in renderer activated; saved GLSL choice retained\n");
-            else
-                LOG("[shader] could not activate built-in renderer\n");
-        };
-        r.push_back(std::move(builtin));
 
         Row hud_mask;
         hud_mask.id = "shader.hud_mask_protection";
@@ -3342,48 +3348,82 @@ void user_shader_rows(std::vector<Row> &r) {
                                    LOG("[shader][reshade] could not activate preset: %s\n", selected_preset.c_str());
                            });
                 }
-                header(r, "shader.preset.techniques", en_es("Preset techniques", "Técnicas del preset"));
+                Row techniques_toggle;
+                techniques_toggle.id = "shader.preset.techniques.toggle";
+                techniques_toggle.title = g_reshade_preset_techniques_expanded
+                    ? en_es("Hide shaders used by this preset", "Ocultar shaders utilizados por este preset")
+                    : en_es("Show shaders used by this preset", "Mostrar shaders utilizados por este preset");
+                techniques_toggle.value = std::to_string(preset->techniques.size());
+                techniques_toggle.current = g_reshade_preset_techniques_expanded;
+                techniques_toggle.action = true;
+                techniques_toggle.activate = []() {
+                    g_reshade_preset_techniques_expanded = !g_reshade_preset_techniques_expanded;
+                };
+                r.push_back(std::move(techniques_toggle));
+                if (g_reshade_preset_techniques_expanded) {
+                    header(r, "shader.preset.techniques", en_es("Preset techniques", "Técnicas del preset"));
+                    for (size_t i = 0; i < preset->techniques.size(); ++i) {
+                        const auto technique = preset->techniques[i];
+                        Row item;
+                        item.id = "shader.technique." + technique.name;
+                        item.title = std::to_string(i + 1) + ". " + technique.name;
+                        item.value = technique.status;
+                        if (!technique.effect_file.empty()) item.value += " · " + technique.effect_file;
+                        item.warn = technique.status != "AVAILABLE";
+                        item.enabled = true;
+                        item.toggle = technique.enabled ? 1 : 0;
+                        item.adjust = [preset_path, name = technique.name](int d) {
+                            if (d != 0) save_reshade_technique(preset_path, name, d > 0);
+                        };
+                        item.activate = [preset_path, name = technique.name, enabled = technique.enabled]() {
+                            save_reshade_technique(preset_path, name, !enabled);
+                        };
+                        item.help = technique.diagnostic.empty()
+                            ? en_es("Effect source and dependencies were found and accepted by the ReShade FX compiler. Runtime execution still needs an Android device test.",
+                                    "Se encontraron el efecto y sus dependencias y el compilador ReShade FX lo aceptó. La ejecución aún necesita una prueba en Android.")
+                            : technique.diagnostic;
+                        if (!technique.source_path.empty())
+                            item.help = en_es("Source: ", "Origen: ") + technique.source_path.generic_string() +
+                                        "\n" + item.help;
+                        r.push_back(std::move(item));
+                    }                }
                 if (!preset->parameters.empty()) {
-                    header(r, "shader.preset.settings", en_es("Preset and effect settings", "Ajustes del preset y de efectos"));
-                    const size_t max_settings = std::min<size_t>(preset->parameters.size(), 256);
-                    for (size_t i = 0; i < max_settings; ++i) {
-                        const auto &setting = preset->parameters[i];
-                        Row setting_row;
-                        setting_row.id = "shader.preset.setting." + std::to_string(i);
-                        setting_row.title = "[" + setting.section + "] " + setting.name;
-                        setting_row.value = setting.value;
-                        setting_row.help = en_es("Read from the imported INI. Live runtime editing for ReShade uniforms and preset variables is not connected yet.",
-                                                  "Leído del INI importado. La edición en vivo de uniformes ReShade y variables del preset aún no está conectada.");
-                        r.push_back(std::move(setting_row));
+                    Row settings_toggle;
+                    settings_toggle.id = "shader.preset.settings.toggle";
+                    settings_toggle.title = g_reshade_preset_settings_expanded
+                        ? en_es("Hide preset/effect parameters", "Ocultar parámetros del preset/efecto")
+                        : en_es("Show preset/effect parameters", "Mostrar parámetros del preset/efecto");
+                    settings_toggle.value = std::to_string(preset->parameters.size());
+                    settings_toggle.current = g_reshade_preset_settings_expanded;
+                    settings_toggle.action = true;
+                    settings_toggle.activate = []() {
+                        g_reshade_preset_settings_expanded = !g_reshade_preset_settings_expanded;
+                    };
+                    r.push_back(std::move(settings_toggle));
+                    if (g_reshade_preset_settings_expanded) {
+                        header(r, "shader.preset.settings", en_es("Preset and effect settings", "Ajustes del preset y de efectos"));
+                        const size_t max_settings = std::min<size_t>(preset->parameters.size(), 256);
+    
+                        header(r, "shader.preset.settings", en_es("Preset and effect settings", "Ajustes del preset y de efectos"));
+                        const size_t max_settings = std::min<size_t>(preset->parameters.size(), 256);
+                        for (size_t i = 0; i < max_settings; ++i) {
+                            const auto &setting = preset->parameters[i];
+                            Row setting_row;
+                            setting_row.id = "shader.preset.setting." + std::to_string(i);
+                            setting_row.title = "[" + setting.section + "] " + setting.name;
+                            setting_row.value = setting.value;
+                            setting_row.help = en_es("Read from the imported INI. Live runtime editing for ReShade uniforms and preset variables is not connected yet.",
+                                                      "Leído del INI importado. La edición en vivo de uniformes ReShade y variables del preset aún no está conectada.");
+                            r.push_back(std::move(setting_row));
+                        }
+                        if (preset->parameters.size() > max_settings)
+                            note(r, "shader.preset.settings.limit",
+                                 en_es("Showing the first 256 settings.", "Mostrando los primeros 256 ajustes."));
+                    
+                        if (preset->parameters.size() > max_settings)
+                            note(r, "shader.preset.settings.limit",
+                                 en_es("Showing the first 256 settings.", "Mostrando los primeros 256 ajustes."));
                     }
-                    if (preset->parameters.size() > max_settings)
-                        note(r, "shader.preset.settings.limit",
-                             en_es("Showing the first 256 settings.", "Mostrando los primeros 256 ajustes."));
-                }
-                for (size_t i = 0; i < preset->techniques.size(); ++i) {
-                    const auto technique = preset->techniques[i];
-                    Row item;
-                    item.id = "shader.technique." + technique.name;
-                    item.title = std::to_string(i + 1) + ". " + technique.name;
-                    item.value = technique.status;
-                    if (!technique.effect_file.empty()) item.value += " · " + technique.effect_file;
-                    item.warn = technique.status != "AVAILABLE";
-                    item.enabled = true;
-                    item.toggle = technique.enabled ? 1 : 0;
-                    item.adjust = [preset_path, name = technique.name](int d) {
-                        if (d != 0) save_reshade_technique(preset_path, name, d > 0);
-                    };
-                    item.activate = [preset_path, name = technique.name, enabled = technique.enabled]() {
-                        save_reshade_technique(preset_path, name, !enabled);
-                    };
-                    item.help = technique.diagnostic.empty()
-                        ? en_es("Effect source and dependencies were found and accepted by the ReShade FX compiler. Runtime execution still needs an Android device test.",
-                                "Se encontraron el efecto y sus dependencias y el compilador ReShade FX lo aceptó. La ejecución aún necesita una prueba en Android.")
-                        : technique.diagnostic;
-                    if (!technique.source_path.empty())
-                        item.help = en_es("Source: ", "Origen: ") + technique.source_path.generic_string() +
-                                    "\n" + item.help;
-                    r.push_back(std::move(item));
                 }
             }
         } else {
@@ -3394,6 +3434,12 @@ void user_shader_rows(std::vector<Row> &r) {
                []() { ui_request_activity("showShaders"); });
         r.back().help = en_es("Imports a ReShade .ini preset. Its .fx/.fxh files and textures are separate files and must also be installed.",
                               "Importa un preset ReShade .ini. Sus archivos .fx/.fxh y texturas son archivos separados y también deben instalarse.");
+#ifdef __ANDROID__
+        action(r, "shader.import.preset.pack", en_es("Import shader/preset pack (.zip)", "Importar paquete de shaders/preset (.zip)"),
+               []() { ui_request_activity("showShaders"); });
+        r.back().help = en_es("Safely installs supported .fx/.fxh files, textures and any single root-level .ini preset from the ZIP. A bundled preset is selected automatically.",
+                              "Instala de forma segura archivos .fx/.fxh, texturas y un único preset .ini en la raíz del ZIP. El preset incluido se selecciona automáticamente.");
+#endif
 
 
         } else {
@@ -3406,7 +3452,11 @@ void user_shader_rows(std::vector<Row> &r) {
         } else {
             action(r, "shader.library.search", en_es("Search library", "Buscar en la biblioteca"), []() {
                 keyboard(en_es("Search ReShade library", "Buscar en la biblioteca ReShade"), g_reshade_library_query, 120,
-                         [](const std::string &value, std::string &) { g_reshade_library_query = value; return true; });
+                         [](const std::string &value, std::string &) { g_reshade_library_query = value; return true; }
+#ifdef __ANDROID__
+                         , true
+#endif
+                );
             });
             r.back().value = g_reshade_library_query.empty()
                 ? en_es("FX, FXH and textures", "FX, FXH y texturas") : g_reshade_library_query;
@@ -3421,10 +3471,23 @@ void user_shader_rows(std::vector<Row> &r) {
                 return folded_query.empty() || value.find(folded_query) != std::string::npos;
             };
             size_t matched_effects = 0, shown_effects = 0;
-            constexpr size_t MAX_LIBRARY_UI_EFFECTS = 320;
-            std::string last_package;
-            header(r, "shader.library.effects", en_es("ReShade effects (.fx)", "Efectos ReShade (.fx)"));
-            for (const auto &effect : library->effects) {
+            Row effects_toggle;
+            effects_toggle.id = "shader.library.effects.toggle";
+            effects_toggle.title = g_reshade_library_effects_expanded
+                ? en_es("Hide ReShade effects (.fx)", "Ocultar efectos ReShade (.fx)")
+                : en_es("Show ReShade effects (.fx)", "Mostrar efectos ReShade (.fx)");
+            effects_toggle.value = std::to_string(library->effects.size());
+            effects_toggle.current = g_reshade_library_effects_expanded;
+            effects_toggle.action = true;
+            effects_toggle.activate = []() {
+                g_reshade_library_effects_expanded = !g_reshade_library_effects_expanded;
+            };
+            r.push_back(std::move(effects_toggle));
+            if (g_reshade_library_effects_expanded) {
+                constexpr size_t MAX_LIBRARY_UI_EFFECTS = 320;
+                std::string last_package;
+                header(r, "shader.library.effects", en_es("ReShade effects (.fx)", "Efectos ReShade (.fx)"));
+                for (const auto &effect : library->effects) {
                 std::string technique_names, search_text = effect.path + " " + effect.package + " " + effect.source_archive + " " + effect.version;
                 for (const auto &technique : effect.techniques) {
                     if (!technique_names.empty()) technique_names += ", ";
@@ -3479,16 +3542,31 @@ void user_shader_rows(std::vector<Row> &r) {
                 r.push_back(std::move(item));
                 ++shown_effects;
             }
-            if (!matched_effects) note(r, "shader.library.effects.none",
-                folded_query.empty() ? en_es("No ReShade FX files found in the library.", "No se encontraron archivos ReShade FX en la biblioteca.")
-                                     : en_es("No FX effects match this search.", "Ningún efecto FX coincide con esta búsqueda."));
-            else if (matched_effects > shown_effects) note(r, "shader.library.effects.limit", fmt("Showing %zu of %zu matching FX files.", shown_effects, matched_effects));
+                if (!matched_effects) note(r, "shader.library.effects.none",
+                    folded_query.empty() ? en_es("No ReShade FX files found in the library.", "No se encontraron archivos ReShade FX en la biblioteca.")
+                                         : en_es("No FX effects match this search.", "Ningún efecto FX coincide con esta búsqueda."));
+                else if (matched_effects > shown_effects)
+                    note(r, "shader.library.effects.limit", fmt("Showing %zu of %zu matching FX files.", shown_effects, matched_effects));
+            }
 
             size_t matched_assets = 0, shown_assets = 0;
-            constexpr size_t MAX_LIBRARY_UI_ASSETS = 320;
-            header(r, "shader.library.assets", en_es("Support files (.fxh / textures)", "Archivos auxiliares (.fxh / texturas)"));
-            std::string last_asset_package;
-            for (const auto &asset : library->assets) {
+            Row assets_toggle;
+            assets_toggle.id = "shader.library.assets.toggle";
+            assets_toggle.title = g_reshade_library_assets_expanded
+                ? en_es("Hide support files (.fxh / textures)", "Ocultar archivos auxiliares (.fxh / texturas)")
+                : en_es("Show support files (.fxh / textures)", "Mostrar archivos auxiliares (.fxh / texturas)");
+            assets_toggle.value = std::to_string(library->assets.size());
+            assets_toggle.current = g_reshade_library_assets_expanded;
+            assets_toggle.action = true;
+            assets_toggle.activate = []() {
+                g_reshade_library_assets_expanded = !g_reshade_library_assets_expanded;
+            };
+            r.push_back(std::move(assets_toggle));
+            if (g_reshade_library_assets_expanded) {
+                constexpr size_t MAX_LIBRARY_UI_ASSETS = 320;
+                header(r, "shader.library.assets", en_es("Support files (.fxh / textures)", "Archivos auxiliares (.fxh / texturas)"));
+                std::string last_asset_package;
+                for (const auto &asset : library->assets) {
                 if (!matches_query(asset.path + " " + asset.package + " " + asset.source_archive + " " + asset.kind)) continue;
                 ++matched_assets;
                 if (shown_assets >= MAX_LIBRARY_UI_ASSETS) continue;
@@ -3508,8 +3586,11 @@ void user_shader_rows(std::vector<Row> &r) {
                 r.push_back(std::move(item));
                 ++shown_assets;
             }
-            if (matched_assets > shown_assets) note(r, "shader.library.assets.limit", fmt("Showing %zu of %zu matching support files.", shown_assets, matched_assets));
-            if (matched_effects == 0 && matched_assets == 0 && !folded_query.empty())
+                if (matched_assets > shown_assets)
+                    note(r, "shader.library.assets.limit", fmt("Showing %zu of %zu matching support files.", shown_assets, matched_assets));
+            }
+            if (g_reshade_library_effects_expanded && g_reshade_library_assets_expanded &&
+                matched_effects == 0 && matched_assets == 0 && !folded_query.empty())
                 note(r, "shader.library.no.matches", en_es("No library files match this search.", "Ningún archivo de la biblioteca coincide con esta búsqueda."));
         }
 #ifdef __ANDROID__
@@ -3522,19 +3603,6 @@ void user_shader_rows(std::vector<Row> &r) {
                               "Añade un efecto .fx a la biblioteca ReShade. Sus includes .fxh y texturas externas siguen siendo archivos separados de la biblioteca.");
     }
 
-        Row builtin;
-        builtin.id = "shader.disable.reshade";
-        builtin.title = en_es("Use built-in renderer", "Usar motor integrado");
-        builtin.value = renderer == "builtin" ? en_es("ACTIVE", "ACTIVO") : "";
-        builtin.current = renderer == "builtin";
-        builtin.action = true;
-        builtin.activate = []() {
-            if (set_active_shader_system("builtin"))
-                LOG("[shader] built-in renderer activated; ReShade and GLSL choices retained\n");
-            else
-                LOG("[shader] could not switch to built-in renderer\n");
-        };
-        r.push_back(std::move(builtin));
         note(r, "shader.reshade.status",
              en_es("ReShade Vulkan graphics multi-pass runtime is integrated, including MRT, per-target blend, sRGB output and stencil. The compute executor supports typed 1D/2D storage images (1D internal storage targets only), 1D/2D sampled-image and UBO bindings, reflected image-dimension checks, bounded X/Y/Z dispatch, and Workgroup/groupshared atomics plus storage-image atomics when the bound Vulkan format advertises VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT. Storage-buffer/unknown atomics, formatless storage images, storage buffers, 3D images and same-pass read/write aliases remain unsupported and fall back to the original game image. HDR10 and frame-generation presentation also bypass this executor. Detailed Log records compute entry points, local workgroup size, dispatch groups, storage bindings, and execution fallbacks. Android device validation is still pending.",
                    "El motor gráfico Vulkan multipase de ReShade está integrado, incluidos MRT, mezcla por destino, salida sRGB y stencil. El ejecutor compute admite imágenes storage 1D/2D con formato explícito (solo destinos storage internos 1D), imágenes muestreadas 1D/2D y enlaces UBO, comprobación de dimensiones reflejadas, dispatch X/Y/Z limitado por Vulkan y atomics Workgroup/groupshared más atomics de imágenes storage cuando el formato Vulkan enlazado anuncia VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT. Los atomics de storage buffers o punteros desconocidos, las imágenes storage sin formato, los storage buffers, las imágenes 3D y los alias de lectura/escritura en el mismo pase siguen sin admitirse y vuelven a la imagen original del juego. HDR10 y la generación de fotogramas también omiten este motor. El registro detallado incluye entradas compute, tamaño local de grupo, grupos de dispatch, enlaces storage y fallos de ejecución. La validación en Android sigue pendiente."));
@@ -5427,27 +5495,43 @@ std::vector<Row> rows_for_view(bool *open) {
     if (s.view == View::PadMap) { pad_map_rows(r); return r; }
     if (s.view == View::Verify) { verify_rows(r); return r; }
     if (s.view == View::Keyboard) {
-        std::string chars = "1234567890abcdefghijklmnopqrstuvwxyz.:,-_/@";
-        if (s.keyboard.upper)
-            for (char &c : chars)
-                c = (char)SDL_toupper(c);
-        for (int i = 0; i < (int)chars.size(); i++) {
-            std::string ch(1, chars[i]);
-            action(r, "key." + std::to_string(i), ch, [ch]() { insert(ch); });
-        }
-        action(r, "key.delete", tr("Delete"), []() { erase_previous(); });
-        action(r, "key.clear", tr("Clear"), []() {
-            s.keyboard.buffer.clear();
-            s.keyboard.cursor = 0;
-        });
-        action(r, "key.space", tr("Space"), []() { insert(" "); });
-        action(r, "key.case", tr("Case"), []() { s.keyboard.upper = !s.keyboard.upper; });
-#ifdef __ANDROID__  // (the phone's own keyboard, as the MH4U port's: Enter accepts, Back puts it away; textinput.c)
-        action(r, "key.phone", tr("Phone keyboard"), []() {
-            s.keyboard.phone = true;
-            textinput_menu_keyboard_show();
-        });
+        if (s.keyboard.phone_only) {
+            note(r, "key.phone.only.help",
+                 en_es("Type with your phone's keyboard. Press Enter/Search or Accept to apply.",
+                       "Escribe con el teclado del teléfono. Pulsa Intro/Buscar o Aceptar para aplicar."));
+#ifdef __ANDROID__
+            if (!s.keyboard.phone) {
+                action(r, "key.phone", tr("Show phone keyboard"), []() {
+                    s.keyboard.phone = true;
+                    textinput_menu_keyboard_show();
+                });
+            }
 #endif
+        } else {
+            std::string chars = "1234567890abcdefghijklmnopqrstuvwxyz.:,-_/@";
+            if (s.keyboard.upper)
+                for (char &c : chars)
+                    c = (char)SDL_toupper(c);
+            for (int i = 0; i < (int)chars.size(); i++) {
+                std::string ch(1, chars[i]);
+                action(r, "key." + std::to_string(i), ch, [ch]() { insert(ch); });
+            }
+            action(r, "key.delete", tr("Delete"), []() { erase_previous(); });
+            action(r, "key.clear", tr("Clear"), []() {
+                s.keyboard.buffer.clear();
+                s.keyboard.cursor = 0;
+            });
+            action(r, "key.space", tr("Space"), []() { insert(" "); });
+            action(r, "key.case", tr("Case"), []() { s.keyboard.upper = !s.keyboard.upper; });
+#ifdef __ANDROID__
+            if (!s.keyboard.phone) {
+                action(r, "key.phone", tr("Phone keyboard"), []() {
+                    s.keyboard.phone = true;
+                    textinput_menu_keyboard_show();
+                });
+            }
+#endif
+        }
         action(r, "key.accept", tr("Accept"), []() { accept_keyboard(); });
         action(r, "key.cancel", tr("Cancel"), []() {
             if (s.keyboard.game) g_close_now = true;  // (the game's entry stays as it was)
