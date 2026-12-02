@@ -166,6 +166,32 @@ static uint64_t g_reshade_memory_retry_frame;
 static uint64_t g_reshade_memory_retry_submission;
 static uint32_t g_reshade_memory_retry_scale;
 
+static bool reshade_pass_uses_scene_depth(const ReshadePass *pass) {
+    if (!pass) return false;
+    for (size_t i = 0; i < pass->sampler_count; ++i)
+        if (pass->samplers[i].texture_index == -2 || pass->samplers[i].scene_depth)
+            return true;
+    return false;
+}
+
+static bool reshade_technique_uses_scene_depth(uint32_t technique_order) {
+    for (size_t i = 0; i < g_reshade.pass_count; ++i)
+        if (g_reshade.passes[i].technique_order == technique_order &&
+            reshade_pass_uses_scene_depth(&g_reshade.passes[i]))
+            return true;
+    return false;
+}
+
+static void reshade_refresh_depth_requirement(void) {
+    g_reshade.needs_depth = false;
+    for (size_t i = 0; i < g_reshade.pass_count; ++i) {
+        if (reshade_pass_uses_scene_depth(&g_reshade.passes[i])) {
+            g_reshade.needs_depth = true;
+            break;
+        }
+    }
+}
+
 static uint32_t reshade_next_target_scale(uint32_t current) {
     switch (current) {
     case 100u: return 75u;
@@ -814,6 +840,57 @@ static void release_target(TexBackend *backend, VmaAllocation memory) {
     vk_views_forget(backend);
     vk_defer_image(backend->image, memory);
     memset(backend, 0, sizeof *backend);
+}
+
+static void reshade_release_pass(ReshadePass *pass) {
+    if (!pass) return;
+    if (pass->pipeline) vkDestroyPipeline(g_vk.dev, pass->pipeline, NULL);
+    if (pass->layout) vkDestroyPipelineLayout(g_vk.dev, pass->layout, NULL);
+    for (int s = 0; s < 3; ++s)
+        if (pass->set_layouts[s])
+            vkDestroyDescriptorSetLayout(g_vk.dev, pass->set_layouts[s], NULL);
+    if (pass->vertex) vkDestroyShaderModule(g_vk.dev, pass->vertex, NULL);
+    if (pass->fragment) vkDestroyShaderModule(g_vk.dev, pass->fragment, NULL);
+    if (pass->compute) vkDestroyShaderModule(g_vk.dev, pass->compute, NULL);
+    for (size_t j = 0; j < pass->sampler_count; ++j) {
+        if (pass->samplers[j].sampler)
+            vkDestroySampler(g_vk.dev, pass->samplers[j].sampler, NULL);
+        if (pass->samplers[j].nearest_sampler)
+            vkDestroySampler(g_vk.dev, pass->samplers[j].nearest_sampler, NULL);
+    }
+    memset(pass, 0, sizeof *pass);
+}
+
+static void reshade_rollback_to(size_t pass_count, size_t texture_count,
+                                size_t stencil_target_count, size_t uniform_size,
+                                uint64_t estimated_target_bytes) {
+    if (pass_count > g_reshade.pass_count) pass_count = g_reshade.pass_count;
+    for (size_t i = pass_count; i < g_reshade.pass_count; ++i)
+        reshade_release_pass(&g_reshade.passes[i]);
+    g_reshade.pass_count = pass_count;
+
+    if (texture_count > g_reshade.texture_count) texture_count = g_reshade.texture_count;
+    for (size_t i = texture_count; i < g_reshade.texture_count; ++i) {
+        ReshadeTexture *texture = &g_reshade.textures[i];
+        if (texture->backend.image)
+            release_target(&texture->backend, texture->memory);
+        memset(texture, 0, sizeof *texture);
+    }
+    g_reshade.texture_count = texture_count;
+
+    if (stencil_target_count > g_reshade.stencil_target_count)
+        stencil_target_count = g_reshade.stencil_target_count;
+    for (size_t i = stencil_target_count; i < g_reshade.stencil_target_count; ++i) {
+        ReshadeStencilTarget *target = &g_reshade.stencil_targets[i];
+        if (target->backend.image)
+            release_target(&target->backend, target->memory);
+        memset(target, 0, sizeof *target);
+    }
+    g_reshade.stencil_target_count = stencil_target_count;
+    g_reshade.uniform_size = uniform_size <= g_reshade.uniform_size
+        ? uniform_size : g_reshade.uniform_size;
+    g_reshade.estimated_target_bytes = estimated_target_bytes;
+    reshade_refresh_depth_requirement();
 }
 
 static void reshade_release(bool wait_for_gpu) {
@@ -4039,8 +4116,10 @@ void vk_reshade_poll(TexBackend *input) {
         }
 
         bool preset_compile_ok = true;
+        size_t loaded_techniques = 0;
+        size_t skipped_techniques = 0;
         bool compiled_effects[MHGU_RESHADE_PRESET_MAX_TECHNIQUES] = {0};
-        for (size_t first = 0; first < preset_count && preset_compile_ok; ++first) {
+        for (size_t first = 0; first < preset_count; ++first) {
             if (compiled_effects[first]) continue;
             const char *selected_names[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
             uint32_t selected_orders[MHGU_RESHADE_PRESET_MAX_TECHNIQUES];
@@ -4054,28 +4133,105 @@ void vk_reshade_poll(TexBackend *input) {
                     ++selected_count;
                 }
             }
-    
+
+            const size_t group_passes_before = g_reshade.pass_count;
+            const size_t group_textures_before = g_reshade.texture_count;
+            const size_t group_stencil_before = g_reshade.stencil_target_count;
+            const size_t group_uniform_before = g_reshade.uniform_size;
+            const uint64_t group_bytes_before = g_reshade.estimated_target_bytes;
+            char group_reason[4096] = {0};
             struct stat st = {0};
+            bool group_ok = false;
             if (stat(preset_items[first].effect_path, &st) != 0 || st.st_size <= 0 ||
                 (uint64_t)st.st_size > RESHADE_MAX_EFFECT_BYTES) {
-                snprintf(reason, sizeof reason, "effect file is missing or exceeds the %u MB limit",
+                snprintf(group_reason, sizeof group_reason,
+                         "effect file is missing or exceeds the %u MB limit",
                          (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
-                preset_compile_ok = false;
-                break;
+            } else {
+                group_ok = compile_effect_runtime(
+                    preset_items[first].effect_path, root, input,
+                    preset_search_path_ptrs, preset_search_path_count,
+                    preset_texture_path_ptrs, preset_texture_path_count,
+                    preset_parameter_storage, preset_parameter_count,
+                    selected_names, selected_orders, selected_count,
+                    group_reason, sizeof group_reason);
             }
-            if (!compile_effect_runtime(preset_items[first].effect_path, root, input,
-                                        preset_search_path_ptrs, preset_search_path_count,
-                                        preset_texture_path_ptrs, preset_texture_path_count,
-                                        preset_parameter_storage, preset_parameter_count,
-                                        selected_names, selected_orders, selected_count,
-                                        reason, sizeof reason)) {
-                preset_compile_ok = false;
-                break;
+
+            if (group_ok) {
+                loaded_techniques += selected_count;
+                continue;
+            }
+
+            /* The file-level compile is transactional. If any technique in the group
+               fails, release only this group's partial Vulkan resources and isolate
+               its techniques one at a time. Successful techniques from other files
+               remain live and retain their original TechniqueSorting order. */
+            reshade_rollback_to(group_passes_before, group_textures_before,
+                                group_stencil_before, group_uniform_before,
+                                group_bytes_before);
+            LOG("[shader][reshade] effect group '%s' could not compile as a unit; isolating %zu technique(s): %s\n",
+                preset_items[first].effect_path, selected_count,
+                group_reason[0] ? group_reason : "unsupported effect group");
+            diag_log_detail("[shader][reshade][detail] effect group rollback source=%s techniques=%zu reason=%s\n",
+                            preset_items[first].effect_path, selected_count,
+                            group_reason[0] ? group_reason : "unsupported effect group");
+
+            for (size_t selected = 0; selected < selected_count; ++selected) {
+                const size_t pass_before = g_reshade.pass_count;
+                const size_t texture_before = g_reshade.texture_count;
+                const size_t stencil_before = g_reshade.stencil_target_count;
+                const size_t uniform_before = g_reshade.uniform_size;
+                const uint64_t bytes_before = g_reshade.estimated_target_bytes;
+                char technique_reason[4096] = {0};
+                struct stat technique_stat = {0};
+                bool technique_ok = false;
+                if (stat(preset_items[first].effect_path, &technique_stat) != 0 ||
+                    technique_stat.st_size <= 0 ||
+                    (uint64_t)technique_stat.st_size > RESHADE_MAX_EFFECT_BYTES) {
+                    snprintf(technique_reason, sizeof technique_reason,
+                             "effect file is missing or exceeds the %u MB limit",
+                             (unsigned)(RESHADE_MAX_EFFECT_BYTES >> 20));
+                } else {
+                    technique_ok = compile_effect_runtime(
+                        preset_items[first].effect_path, root, input,
+                        preset_search_path_ptrs, preset_search_path_count,
+                        preset_texture_path_ptrs, preset_texture_path_count,
+                        preset_parameter_storage, preset_parameter_count,
+                        &selected_names[selected], &selected_orders[selected], 1,
+                        technique_reason, sizeof technique_reason);
+                }
+
+                if (technique_ok) {
+                    ++loaded_techniques;
+                    diag_log_detail("[shader][reshade][detail] technique accepted name=%s order=%u source=%s\n",
+                                    selected_names[selected], selected_orders[selected],
+                                    preset_items[first].effect_path);
+                } else {
+                    reshade_rollback_to(pass_before, texture_before, stencil_before,
+                                        uniform_before, bytes_before);
+                    ++skipped_techniques;
+                    snprintf(reason, sizeof reason, "%s",
+                             technique_reason[0] ? technique_reason : "unsupported technique");
+                    LOG("[shader][reshade] skipped technique '%s': %s\n",
+                        selected_names[selected], reason);
+                    diag_log_detail("[shader][reshade][detail] technique skipped name=%s order=%u source=%s reason=%s\n",
+                                    selected_names[selected], selected_orders[selected],
+                                    preset_items[first].effect_path, reason);
+                }
             }
         }
-        if (preset_compile_ok) {
+
+        reshade_refresh_depth_requirement();
+        if (!g_reshade.pass_count) {
+            preset_compile_ok = false;
+            if (!reason[0])
+                snprintf(reason, sizeof reason,
+                         "no enabled technique could be compiled within the available Vulkan resource budget");
+        }
+
+        if (g_reshade.pass_count) {
             /* TechniqueSorting can interleave techniques from multiple .fx files.
-               Compile each file once for resource reuse, then restore the exact INI order. */
+               Compile each file once where possible, then restore the exact INI order. */
             for (size_t i = 1; i < g_reshade.pass_count; ++i) {
                 ReshadePass pass = g_reshade.passes[i];
                 size_t j = i;
@@ -4119,11 +4275,13 @@ void vk_reshade_poll(TexBackend *input) {
         g_reshade_memory_retry_pending = false;
         g_reshade.ready = true;
         g_reshade.key = reshade_hash_external_texture_files(base_key);
-        LOG("[shader][reshade] Vulkan preset ready: %s (%zu enabled technique(s), %zu pass(es), %zu texture(s), %llu KB targets, internal scale %u%%)\n",
-            preset_name, preset_count, g_reshade.pass_count, g_reshade.texture_count,
+        LOG("[shader][reshade] Vulkan preset ready: %s (%zu/%zu technique(s) loaded, %zu skipped, %zu pass(es), %zu texture(s), %llu KB targets, internal scale %u%%)\n",
+            preset_name, loaded_techniques, preset_count, skipped_techniques,
+            g_reshade.pass_count, g_reshade.texture_count,
             (unsigned long long)(g_reshade.estimated_target_bytes >> 10), g_reshade.target_scale_percent);
-        diag_log_detail("[shader][reshade][detail] runtime ready mode=preset name=%s enabled_techniques=%zu passes=%zu compute_passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u target_scale_percent=%u input=%ux%u output=%ux%u\n",
-                        preset_name, preset_count, g_reshade.pass_count, reshade_compute_pass_count(),
+        diag_log_detail("[shader][reshade][detail] runtime ready mode=preset name=%s enabled_techniques=%zu loaded_techniques=%zu skipped_techniques=%zu passes=%zu compute_passes=%zu textures=%zu uniform_bytes=%zu target_bytes=%llu needs_depth=%u target_scale_percent=%u input=%ux%u output=%ux%u\n",
+                        preset_name, preset_count, loaded_techniques, skipped_techniques,
+                        g_reshade.pass_count, reshade_compute_pass_count(),
                         g_reshade.texture_count, g_reshade.uniform_size,
                         (unsigned long long)g_reshade.estimated_target_bytes,
                         (unsigned)g_reshade.needs_depth, g_reshade.target_scale_percent,
@@ -4630,31 +4788,39 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
         input->aspect != VK_IMAGE_ASPECT_COLOR_BIT || vk_framegen_enabled())
         return input;
 
+    TexBackend *scene_depth = g_reshade.needs_depth ? vk_present_depth_texture() : NULL;
+    const bool scene_depth_available = scene_depth && scene_depth->image &&
+        (scene_depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT);
     if (g_reshade.needs_depth) {
-        TexBackend *depth = vk_present_depth_texture();
-        static bool waiting_for_depth_reported;
-        static bool depth_ready_reported;
-        if (!depth || !depth->image || !(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
-            if (!waiting_for_depth_reported) {
-                LOG("[shader][reshade] waiting for the paired scene DEPTH texture (capture status: %s); "
-                    "preserving the original game image until it is available\n",
-                    vk_present_depth_status());
-                diag_log_detail("[shader][reshade][detail] depth input pending capture_status=%s; frame output remains stock\n",
-                                vk_present_depth_status());
-                waiting_for_depth_reported = true;
+        static bool depth_state_reported;
+        static bool last_depth_available;
+        static uint64_t last_depth_runtime_key;
+        static char last_depth_status[64];
+        const char *status = vk_present_depth_status();
+        if (!depth_state_reported || last_depth_runtime_key != g_reshade.key ||
+            last_depth_available != scene_depth_available ||
+            strcmp(last_depth_status, status ? status : "unknown") != 0) {
+            if (scene_depth_available) {
+                LOG("[shader][reshade] scene DEPTH is available (%ux%u); depth-dependent techniques enabled\n",
+                    scene_depth->width, scene_depth->height);
+                diag_log_detail("[shader][reshade][detail] depth input ready status=%s extent=%ux%u vk_format=%d samples=%u aspect=%#x levels=%u layers=%u view_mip=%u view_layer=%u msaa_dirty=%u\n",
+                                status ? status : "unknown", scene_depth->width, scene_depth->height,
+                                scene_depth->format, (unsigned)scene_depth->samples,
+                                (unsigned)scene_depth->aspect, scene_depth->levels, scene_depth->layers,
+                                vk_present_depth_level(), vk_present_depth_layer(),
+                                (unsigned)scene_depth->ms_dirty);
+            } else {
+                LOG("[shader][reshade] scene DEPTH unavailable (%s); skipping only depth-dependent techniques and continuing COLOR-only effects\n",
+                    status ? status : "unknown");
+                diag_log_detail("[shader][reshade][detail] depth input unavailable status=%s; color_only_execution=enabled\n",
+                                status ? status : "unknown");
             }
-            depth_ready_reported = false;
-            return input;
+            depth_state_reported = true;
+            last_depth_available = scene_depth_available;
+            last_depth_runtime_key = g_reshade.key;
+            snprintf(last_depth_status, sizeof last_depth_status, "%s",
+                     status ? status : "unknown");
         }
-        if (!depth_ready_reported) {
-            diag_log_detail("[shader][reshade][detail] depth input ready extent=%ux%u vk_format=%d samples=%u aspect=%#x levels=%u layers=%u view_mip=%u view_layer=%u msaa_dirty=%u\n",
-                            depth->width, depth->height, depth->format, (unsigned)depth->samples,
-                            (unsigned)depth->aspect, depth->levels, depth->layers,
-                            vk_present_depth_level(), vk_present_depth_layer(),
-                            (unsigned)depth->ms_dirty);
-            depth_ready_reported = true;
-        }
-        waiting_for_depth_reported = false;
     }
 
     VkDescriptorBufferInfo uniform_info = {0};
@@ -4671,40 +4837,75 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
 
     TexBackend *current_color = input;
     int current_backbuffer = -1;
-    for (size_t i = 0; i < g_reshade.pass_count; ++i) {
-        TexBackend *next_color = current_color;
-        int next_backbuffer = current_backbuffer;
-        char pass_error[512] = {0};
-        if (!execute_pass(cb, &g_reshade.passes[i], current_color, current_backbuffer,
-                          uniform_binding, &next_color, &next_backbuffer,
-                          pass_error, sizeof pass_error)) {
-            const ReshadePass *failed = &g_reshade.passes[i];
-            LOG("[shader][reshade] %s pass '%s' in technique '%s' (index=%zu, order=%u/%u) failed: %s; using original game image\n",
-                failed->is_compute ? "compute" : "graphics", failed->pass_name, failed->technique_name,
-                i, failed->technique_order, failed->pass_order,
-                pass_error[0] ? pass_error : "unknown execution error");
-            diag_log_detail("[shader][reshade][detail] execution fallback failed_pass=%zu technique_order=%u pass_order=%u total_passes=%zu reason=%s current_color=%ux%u format=%d depth_requested=%u\n",
-                            i, failed->technique_order, failed->pass_order, g_reshade.pass_count,
-                            pass_error[0] ? pass_error : "unknown execution error",
-                            current_color->width, current_color->height,
-                            current_color->format, (unsigned)g_reshade.needs_depth);
-            return input;
+    size_t executed_passes = 0;
+    size_t skipped_depth_passes = 0;
+    size_t skipped_depth_techniques = 0;
+    for (size_t first = 0; first < g_reshade.pass_count;) {
+        const uint32_t technique_order = g_reshade.passes[first].technique_order;
+        size_t end = first + 1;
+        while (end < g_reshade.pass_count &&
+               g_reshade.passes[end].technique_order == technique_order)
+            ++end;
+
+        if (!scene_depth_available && reshade_technique_uses_scene_depth(technique_order)) {
+            const ReshadePass *technique = &g_reshade.passes[first];
+            ++skipped_depth_techniques;
+            skipped_depth_passes += end - first;
+            LOG("[shader][reshade] skipping depth-dependent technique '%s' until scene DEPTH is available\n",
+                technique->technique_name);
+            diag_log_detail("[shader][reshade][detail] technique skipped for missing depth name=%s order=%u passes=%zu status=%s\n",
+                            technique->technique_name, technique_order, end - first,
+                            vk_present_depth_status());
+            first = end;
+            continue;
         }
-        current_color = next_color;
-        current_backbuffer = next_backbuffer;
+
+        TexBackend *technique_input = current_color;
+        int technique_backbuffer = current_backbuffer;
+        bool technique_ok = true;
+        for (size_t i = first; i < end; ++i) {
+            TexBackend *next_color = current_color;
+            int next_backbuffer = current_backbuffer;
+            char pass_error[512] = {0};
+            if (!execute_pass(cb, &g_reshade.passes[i], current_color, current_backbuffer,
+                              uniform_binding, &next_color, &next_backbuffer,
+                              pass_error, sizeof pass_error)) {
+                const ReshadePass *failed = &g_reshade.passes[i];
+                LOG("[shader][reshade] %s pass '%s' in technique '%s' (order=%u/%u) failed: %s; reverting only this technique\n",
+                    failed->is_compute ? "compute" : "graphics", failed->pass_name,
+                    failed->technique_name, failed->technique_order, failed->pass_order,
+                    pass_error[0] ? pass_error : "unknown execution error");
+                diag_log_detail("[shader][reshade][detail] technique execution rollback name=%s failed_pass=%s pass_order=%u reason=%s passes_in_technique=%zu\n",
+                                failed->technique_name, failed->pass_name, failed->pass_order,
+                                pass_error[0] ? pass_error : "unknown execution error",
+                                end - first);
+                current_color = technique_input;
+                current_backbuffer = technique_backbuffer;
+                technique_ok = false;
+                break;
+            }
+            current_color = next_color;
+            current_backbuffer = next_backbuffer;
+            ++executed_passes;
+        }
+        (void)technique_ok;
+        first = end;
     }
     g_reshade_output_active = current_color != input;
     current_color->presented = true;
-    if (g_reshade_execution_logged_key != g_reshade.key) {
-        LOG("[shader][reshade] first frame executed successfully: %zu pass(es), %ux%u -> %ux%u, depth=%s, output_active=%u\n",
-            g_reshade.pass_count, input->width, input->height,
+    if (executed_passes && g_reshade_execution_logged_key != g_reshade.key) {
+        LOG("[shader][reshade] first frame processed: %zu/%zu pass(es) executed, %zu depth-dependent technique(s) skipped (%zu pass(es)), %ux%u -> %ux%u, depth=%s, output_active=%u\n",
+            executed_passes, g_reshade.pass_count, skipped_depth_techniques,
+            skipped_depth_passes, input->width, input->height,
             current_color->width, current_color->height,
-            g_reshade.needs_depth ? "captured" : "not-required",
+            g_reshade.needs_depth ? (scene_depth_available ? "captured" : "pending") : "not-required",
             (unsigned)g_reshade_output_active);
-        diag_log_detail("[shader][reshade][detail] frame execution success runtime_key=%llu passes=%zu input=%ux%u output=%ux%u needs_depth=%u output_active=%u\n",
-                        (unsigned long long)g_reshade.key, g_reshade.pass_count,
+        diag_log_detail("[shader][reshade][detail] frame execution success runtime_key=%llu executed_passes=%zu total_passes=%zu skipped_depth_techniques=%zu skipped_depth_passes=%zu input=%ux%u output=%ux%u needs_depth=%u depth_available=%u output_active=%u\n",
+                        (unsigned long long)g_reshade.key, executed_passes, g_reshade.pass_count,
+                        skipped_depth_techniques, skipped_depth_passes,
                         input->width, input->height, current_color->width, current_color->height,
-                        (unsigned)g_reshade.needs_depth, (unsigned)g_reshade_output_active);
+                        (unsigned)g_reshade.needs_depth, (unsigned)scene_depth_available,
+                        (unsigned)g_reshade_output_active);
         g_reshade_execution_logged_key = g_reshade.key;
     }
     return current_color;
