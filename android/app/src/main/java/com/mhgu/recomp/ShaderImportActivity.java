@@ -204,8 +204,8 @@ public final class ShaderImportActivity extends Activity {
     private static String safeZipRelativePath(String raw) throws Exception {
         if (raw == null || raw.length() > 360)
             throw new Exception("The ZIP contains an overlong or invalid path.");
-        String value = raw.replace('\\\\', '/');
-        if (value.startsWith("/") || value.indexOf(':') >= 0 || value.indexOf('\\0') >= 0)
+        String value = raw.replace('\\', '/');
+        if (value.startsWith("/") || value.indexOf(':') >= 0 || value.indexOf(0) >= 0)
             throw new Exception("The ZIP contains an absolute or invalid path.");
         StringBuilder clean = new StringBuilder();
         String[] parts = value.split("/");
