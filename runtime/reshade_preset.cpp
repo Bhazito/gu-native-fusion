@@ -223,6 +223,12 @@ std::vector<std::filesystem::path> build_search_roots(
         std::filesystem::recursive_directory_iterator it(
             library_root, std::filesystem::directory_options::skip_permission_denied, ec), end;
         while (!ec && it != end) {
+            std::error_code link_error;
+            if (it->is_symlink(link_error) || link_error) {
+                it.disable_recursion_pending();
+                it.increment(ec);
+                continue;
+            }
             const auto directory = it->path().filename().string();
             std::error_code type_error;
             if (it->is_directory(type_error) && !type_error) {
