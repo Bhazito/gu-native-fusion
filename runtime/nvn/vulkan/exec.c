@@ -7514,7 +7514,7 @@ static void draw(CmdRec *r, bool indexed) {
     if (k.depth_test && (k.write_mask[0] & 0xFu) &&
         st.rt.ncolor > 0 && st.rt.color[0] && st.rt.depth &&
         renderer_format_is_depth(st.rt.depth->format) &&
-        full_picture(pass_w, pass_h)) {
+        pass_w == g_render_size[0] && pass_h == g_render_size[1]) {
         reshade_depth_candidate_colour = st.rt.color[0];
         reshade_depth_candidate_attachment = st.rt.depth;
         reshade_depth_candidate_level = st.rt.has_dview && (st.rt.dview.setmask & 1)
@@ -8374,7 +8374,7 @@ static void reshade_depth_capture_report(const char *source_kind) {
 
 // Capture the current paired attachment when possible. If presentation state has
 // already unbound DEPTH, fall back only to a depth-tested full-picture draw paired
-// with this exact colour image (or its same Vulkan backend image).
+// with this exact colour image.
 void vk_present_depth_capture(NvnTexture *colour) {
     const NvnTexture *candidate_colour = reshade_depth_candidate_colour;
     NvnTexture *candidate_attachment = reshade_depth_candidate_attachment;
