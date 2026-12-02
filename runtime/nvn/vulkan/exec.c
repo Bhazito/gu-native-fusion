@@ -5725,6 +5725,150 @@ static VkDescriptorSet stage_set(int nbinds, const VkBindingInfo *binds, VkDescr
     return ds;
 }
 
+
+// ================================================================== sampled texture trace (Detailed Log)
+// A texture is reported once per shader/attachment/view binding combination, never once per frame.
+// This records the guest NVN object behind a real reflected image descriptor; it does not classify or
+// exclude the draw as HUD. ARC resource names are not assumed to be NVN debug labels.
+#define TEX_BIND_TRACE_SLOTS 2048
+#define TEX_BIND_TRACE_LIMIT 768
+static uint64_t tex_bind_trace_seen[TEX_BIND_TRACE_SLOTS];
+static uint32_t tex_bind_trace_count;
+static bool tex_bind_trace_limit_logged;
+
+static bool tex_bind_trace_first(uint64_t key) {
+    if (!key) key = 1;
+    if (tex_bind_trace_count >= TEX_BIND_TRACE_LIMIT) {
+        if (!tex_bind_trace_limit_logged) {
+            tex_bind_trace_limit_logged = true;
+            diag_log_detail("[vk-texbind] unique binding trace limit reached (%u); further texture events are suppressed\n",
+                            TEX_BIND_TRACE_LIMIT);
+        }
+        return false;
+    }
+    uint32_t slot = (uint32_t)(key ^ (key >> 32)) & (TEX_BIND_TRACE_SLOTS - 1);
+    for (int probe = 0; probe < 16; probe++, slot = (slot + 1) & (TEX_BIND_TRACE_SLOTS - 1)) {
+        if (tex_bind_trace_seen[slot] == key) return false;
+        if (!tex_bind_trace_seen[slot]) {
+            tex_bind_trace_seen[slot] = key;
+            tex_bind_trace_count++;
+            return true;
+        }
+    }
+    return false;  // bounded probe: diagnostics must not turn into a render-thread hash-table search
+}
+
+static const char *tex_bind_asset_hint(const char *label) {
+    if (!label || !*label) return "no-debug-label";
+    if (strstr(label, "hud") || strstr(label, "HUD") || strstr(label, "map_icon") ||
+        strstr(label, "questCounter") || strstr(label, "QuestCounter"))
+        return "HUD-name-candidate";
+    if (strstr(label, "window") || strstr(label, "cmn_icon") || strstr(label, "custom_pnl") ||
+        strstr(label, "micon") || strstr(label, "quest"))
+        return "UI-name-candidate";
+    return "label-unclassified";
+}
+
+static void tex_bind_trace_draw(Prog *pr, const PipeKey *k, uint32_t mode, uint32_t count, bool indexed) {
+    if (!diag_detailed_log_enabled() || !pr) return;
+    for (int stage = 0; stage < 2; stage++) {
+        ShaderInfo *si = stage == 0 ? pr->vi : pr->fi;
+        if (!si) continue;
+        for (int i = 0; i < si->ntex; i++) {
+            bool bound = false;
+            for (int b = 0; b < pr->nbinds; b++) {
+                const VkBindingInfo *bi = &pr->binds[b];
+                if (bi->set == (uint32_t)stage && bi->binding == 32u + (uint32_t)i &&
+                    bi->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                    bound = true;
+                    break;
+                }
+            }
+            if (!bound) continue;
+
+            ShaderTexture *stx = &si->tex[i];
+            int handle_slot = ((int)stx->handle_offset - 0x20) / 8;
+            uint64_t handle = handle_slot >= 0 && handle_slot < 32 ? st.tex[stage][handle_slot] : 0;
+            uint32_t texture_slot = (uint32_t)(handle & 0xFFFFFu);
+            uint32_t sampler_slot = (uint32_t)(handle >> 20) & 0xFFFu;
+            if (!handle || !st.tpool || texture_slot >= (uint32_t)st.tpool->count) continue;
+
+            NvnTexEntry *entry = &((NvnTexEntry *)st.tpool->entries)[texture_slot];
+            NvnTexture *texture = entry->tex;
+            if (!texture) continue;
+            NvnTexture *sampled = g_fsr_on ? vk_fsr_map(texture, false) : texture;
+            if (!sampled) sampled = texture;
+            TexBackend *tb = sampled->backend;
+            NvnSamplerDesc *sampler = st.spool && sampler_slot < (uint32_t)st.spool->count
+                ? &((NvnSamplerDesc *)st.spool->entries)[sampler_slot] : NULL;
+            NvnTexture *colour = st.rt.ncolor ? st.rt.color[0] : NULL;
+            NvnTexture *depth = st.rt.depth;
+            uint64_t texture_id = texture->debug_id ? texture->debug_id : (uint64_t)(uintptr_t)texture;
+            uint64_t colour_id = colour ? colour->debug_id : 0;
+            uint64_t depth_id = depth ? depth->debug_id : 0;
+            uint64_t view_sig = ((uint64_t)entry->view.setmask << 32) |
+                                ((uint64_t)entry->view.base_level << 16) | entry->view.num_levels;
+            uint64_t layer_sig = ((uint64_t)entry->view.min_layer << 16) | entry->view.num_layers;
+            uint64_t state_sig = ((uint64_t)k->depth_test << 56) | ((uint64_t)k->depth_write << 48) |
+                                 ((uint64_t)k->blend_on << 40) | ((uint64_t)pass_models << 32) |
+                                 ((uint64_t)pass_samples << 16) | (uint32_t)k->write_mask[0];
+            uint64_t words[] = {
+                texture_id, pr->code[stage], ((uint64_t)stage << 32) | (uint32_t)i,
+                ((uint64_t)texture_slot << 32) | sampler_slot, colour_id, depth_id,
+                view_sig, layer_sig, ((uint64_t)pass_w << 32) | pass_h, state_sig
+            };
+            uint64_t hash = 14695981039346656037ull;
+            for (size_t q = 0; q < sizeof words / sizeof words[0]; q++) {
+                uint64_t v = words[q];
+                for (int byte = 0; byte < 8; byte++)
+                    hash = (hash ^ (uint8_t)(v >> (byte * 8))) * 1099511628211ull;
+            }
+            if (!tex_bind_trace_first(hash)) continue;
+
+            char label[sizeof texture->label];
+            size_t nlabel = 0;
+            while (nlabel + 1 < sizeof label && texture->label[nlabel]) {
+                unsigned char c = (unsigned char)texture->label[nlabel];
+                label[nlabel] = (c >= 32 && c < 127) ? (char)c : '_';
+                nlabel++;
+            }
+            label[nlabel] = 0;
+            uint32_t view_level = entry->has_view && (entry->view.setmask & 1) ? entry->view.base_level : 0;
+            uint32_t view_levels = entry->has_view && (entry->view.setmask & 1) && entry->view.num_levels
+                ? entry->view.num_levels : texture->levels;
+            uint32_t view_layer = entry->has_view && (entry->view.setmask & 2) ? entry->view.min_layer : 0;
+            uint32_t view_layers = entry->has_view && (entry->view.setmask & 2) && entry->view.num_layers
+                ? entry->view.num_layers : 0;
+            diag_log_detail(
+                "[vk-texbind] %s tex#%llu label=\"%s\" addr=%llx pool+%llx nvn=%ux%u fmt=%#x target=%u levels=%u samples=%u writes=%u"
+                " | stage=%s shader=%016llx tex-index=%d handle-slot=%d pool-slot=%u sampler-slot=%u tex-type=%u view=%d mask=%#x level=%u+%u layer=%u+%u"
+                " | sampled=#%llu vk=%ux%u fmt=%d levels=%u layers=%u samples=%u stand-in=%d"
+                " | sampler=%s min/mag=%u/%u wrap=%u,%u compare=%u/%u aniso=%.1f lod=%.2f..%.2f"
+                " | pass=%ux%u samples=%u models=%u colour=#%llu(%ux%u fmt=%#x) depth=#%llu(%ux%u fmt=%#x)"
+                " | draw=%s mode=%u count=%u ztest=%u zwrite=%u blend=%u mask=%#x\n",
+                tex_bind_asset_hint(label), (unsigned long long)texture->debug_id, label,
+                (unsigned long long)texture->addr, (unsigned long long)texture->pool_offset,
+                texture->width, texture->height, texture->format, texture->target, texture->levels, texture->samples,
+                texture->texel_writes, stage == 0 ? "VS" : "FS", (unsigned long long)pr->code[stage], i,
+                handle_slot, texture_slot, sampler_slot, stx->type, entry->has_view, entry->view.setmask,
+                view_level, view_levels, view_layer, view_layers,
+                (unsigned long long)sampled->debug_id, tb ? tb->width : 0, tb ? tb->height : 0,
+                tb ? (int)tb->format : -1, tb ? tb->levels : 0, tb ? tb->layers : 0, tb ? tb->samples : 0,
+                tb ? tb->stand_in : 0, sampler ? "bound" : "default",
+                sampler ? sampler->min_filter : 0, sampler ? sampler->mag_filter : 0,
+                sampler ? sampler->wrap[0] : 0, sampler ? sampler->wrap[1] : 0,
+                sampler ? sampler->compare_mode : 0, sampler ? sampler->compare_func : 0,
+                sampler ? sampler->max_aniso : 0.0f, sampler ? sampler->lod_min : 0.0f, sampler ? sampler->lod_max : 0.0f,
+                pass_w, pass_h, pass_samples, pass_models,
+                (unsigned long long)colour_id, colour ? colour->width : 0, colour ? colour->height : 0,
+                colour ? colour->format : 0, (unsigned long long)depth_id, depth ? depth->width : 0,
+                depth ? depth->height : 0, depth ? depth->format : 0,
+                indexed ? "indexed" : "non-indexed", mode, count,
+                k->depth_test, k->depth_write, k->blend_on, k->write_mask[0]);
+        }
+    }
+}
+
 // ================================================================== compute
 typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3]; } CsProg;
 

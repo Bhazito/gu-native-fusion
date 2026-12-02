@@ -114,6 +114,10 @@ Depth availability is scene- and driver-dependent. Menus, loading screens, cutsc
 
 **HUD/UI limitation:** the ReShade executor currently processes the final game colour image, which can already contain HUD/UI draws. The rectangle-based HUD mask belongs to the custom GLSL presentation path; it is an approximate bounds mask, not pixel-accurate segmentation, and it is not an exact HUD-separation solution for ReShade. Do not assume MXAO or ADOF will preserve HUD pixels. Reliable separation requires capturing/replaying the actual UI render layer independently of the scene, which is not implemented yet.
 
+The uploaded **HD UI v4** package was also inspected at the ARC-entry level (it contains packed game resources, not loose PNG files). Its `eng/arc/quest_eng.arc` index includes `HD_hud00_BM_NOMIP`, `HD_hud_icon_BM_MQ_NOMIP`, `HD_hud01_BM_NOMIP`, `HD_hud02_BM_NOMIP`, `hud0` through `hud17_barrel`, `map_icon` and `HD_map_icon_GSM_NOMIP`. `eng/arc/resident_eng.arc` includes `HD_window_BM_MQ_NOMIP`, `HD_cmn_icon_GSM_NOMIP`, `HD_custom_pnl2_BM_NOMIP`, `HD_cmn_micon00/01_BM_MQ_NOMIP`, `HD_questCounter_BM_NOMIP` and the common `window_*` resources. These names establish which source assets are UI-related; they do **not** by themselves identify a live Vulkan texture object or prove that a draw is exclusively HUD.
+
+With Detailed Log enabled, `[vk-texbind]` records the first occurrence of each unique sampled-texture / shader / render-target / view combination (up to 768 records per process). Each record includes the NVN texture debug ID, guest storage address, optional debug label, descriptor-pool texture and sampler slots, view mip/layer selection, shader stage and code address, backend image properties, sampler state, current colour/depth attachments, depth test/write and blend state. `HUD-name-candidate` / `UI-name-candidate` are hints from an actual NVN debug label only. A blank label is explicitly reported as `no-debug-label`; the trace does not invent a filename from an ARC entry. The trace is observational only: it does not suppress draws or change render output.
+
 ### Render-target memory and retries
 
 ReShade render-target allocations are guarded by a **256 MiB aggregate safety budget**. The estimate includes actual mip dimensions and a reserve for implementation-specific allocation overhead; it is not a reading of total physical GPU memory.
@@ -149,6 +153,7 @@ Useful ReShade log records include:
 | `Vulkan preset ready` / `runtime ready` | Enabled, loaded and skipped techniques, pass count, texture count, target bytes, internal scale and depth requirement |
 | `depth capture status` | Whether scene depth was captured, source pairing and rejection reason |
 | `depth candidate rejected` | Presented image, candidate colour/depth extents, formats, mip/layer, pass sample count and FSR mapping when same-frame pairing fails |
+| `[vk-texbind]` | First-seen texture descriptor bindings: NVN debug ID/address/label, shader stage/code, pool slots, view, sampler, render-target attachments and depth/blend state (bounded, event-based) |
 | `technique skipped for missing depth` | Depth-dependent technique skipped while other techniques can continue |
 | `technique execution rollback` | Pass failure and the technique whose output was discarded |
 | `memory budget reached` | Technique that hit the budget, retained techniques and whether a lower-scale retry is scheduled |
