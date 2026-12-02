@@ -189,6 +189,7 @@ struct State {
     std::string reopen;
     int reopen_at = 0;
     std::string shader_remove_name;
+    bool shader_remove_is_preset = false;
     ImGuiID long_press_id = 0;
     double long_press_since = 0;
     bool long_press_fired = false;
@@ -3050,6 +3051,67 @@ static bool set_active_reshade_preset(const std::string &name) {
     return set_active_shader_system("reshade");
 }
 
+static bool remove_user_reshade_preset(const std::string &name) {
+    if (!user_reshade_preset_filename(name)) return false;
+
+    const auto preset_root = user_shader_directory() / "presets";
+    const auto preset_path = preset_root / std::filesystem::u8path(name);
+    std::error_code ec;
+    if (std::filesystem::is_symlink(preset_path, ec) || ec) {
+        LOG("[shader][reshade] refusing unsafe preset path %s\n", name.c_str());
+        return false;
+    }
+
+    const auto canonical_root = std::filesystem::canonical(preset_root, ec);
+    if (ec) {
+        LOG("[shader][reshade] cannot resolve preset directory: %s\n", ec.message().c_str());
+        return false;
+    }
+    ec.clear();
+    const auto canonical_path = std::filesystem::canonical(preset_path, ec);
+    if (ec) {
+        LOG("[shader][reshade] cannot resolve preset %s: %s\n", name.c_str(), ec.message().c_str());
+        return false;
+    }
+    const auto relative = canonical_path.lexically_relative(canonical_root);
+    if (relative.empty() || relative.is_absolute() ||
+        std::any_of(relative.begin(), relative.end(), [](const auto &part) { return part == ".."; })) {
+        LOG("[shader][reshade] refusing preset outside the preset directory: %s\n", name.c_str());
+        return false;
+    }
+    if (!std::filesystem::is_regular_file(canonical_path, ec) || ec) return false;
+
+    const bool selected = selected_reshade_preset_name() == name;
+    const bool selected_preset_kind = selected && active_reshade_kind() == "preset";
+    if (selected_preset_kind && active_shader_system() == "reshade") {
+        if (!set_active_shader_system("builtin")) {
+            LOG("[shader][reshade] could not switch to built-in before removing preset %s\n", name.c_str());
+            return false;
+        }
+    }
+    if (selected) {
+        if (!save_user_shader_marker("active_preset.txt", "")) return false;
+        if (selected_preset_kind && !save_user_shader_marker("active_reshade_kind.txt", "")) return false;
+    }
+
+    const bool removed = std::filesystem::remove(canonical_path, ec);
+    if (ec || !removed) {
+        LOG("[shader][reshade] could not remove preset %s: %s\n",
+            name.c_str(), ec ? ec.message().c_str() : "file not found");
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
+        ++g_reshade_preset_generation;
+        g_reshade_preset_cache_ready = false;
+        g_reshade_preset_info.reset();
+        g_reshade_preset_load_error.clear();
+        g_reshade_preset_loading_key.clear();
+    }
+    LOG("[shader][reshade] removed preset INI only: %s (effect sources and textures kept)\n", name.c_str());
+    return true;
+}
+
 static bool remove_user_shader_file(const std::string &name) {
     if (!user_shader_filename(name)) return false;
     const bool selected_glsl = user_glsl_filename(name) && active_user_shader_name() == name;
@@ -3215,6 +3277,7 @@ void user_shader_rows(std::vector<Row> &r) {
             item.help = en_es("Tap to activate. Press and hold this shader row to remove it.",
                               "Toca para activar. Mantén pulsada esta fila para eliminarlo.");
             item.long_press = [name]() {
+                s.shader_remove_is_preset = false;
                 s.shader_remove_name = name;
                 push(View::ShaderRemove, "dialog.cancel");
             };
@@ -3315,8 +3378,21 @@ void user_shader_rows(std::vector<Row> &r) {
                     else
                         LOG("[shader][reshade] could not select preset: %s\n", name.c_str());
                 };
-                preset_row.help = en_es("Select this preset. Its effect sources and dependencies are scanned separately.",
-                                        "Selecciona este preset. Sus efectos y dependencias se analizan por separado.");
+                preset_row.help = en_es(
+                    "Select this preset. Its effect sources and dependencies are scanned separately. On Android, press and hold this row to delete only the .ini; installed .fx/.fxh files and textures are kept.",
+                    "Selecciona este preset. Sus efectos y dependencias se analizan por separado. En Android, mantén pulsada esta fila para eliminar solo el .ini; los archivos .fx/.fxh y las texturas instalados se conservan.");
+#ifdef __ANDROID__
+                preset_row.long_press = [name]() {
+                    s.shader_remove_is_preset = true;
+                    s.shader_remove_name = name;
+                    push(View::ShaderRemove, "dialog.cancel");
+                };
+#else
+                preset_row.remove = [name]() {
+                    if (!remove_user_reshade_preset(name))
+                        LOG("[shader][reshade] removal failed from preset list: %s\n", name.c_str());
+                };
+#endif
                 r.push_back(std::move(preset_row));
             }
         }
@@ -3529,7 +3605,11 @@ void user_shader_rows(std::vector<Row> &r) {
                     item.help += std::string("\n") + en_es("Optional missing: ", "Opcionales ausentes: ") + std::to_string(effect.optional_missing_dependencies.size());
 #ifdef __ANDROID__
                 item.help += en_es("\nTap to activate; press and hold to remove this FX file.", "\nToca para activarlo; mantén pulsado para eliminar este archivo FX.");
-                item.long_press = [name = effect.path]() { s.shader_remove_name = name; push(View::ShaderRemove, "dialog.cancel"); };
+                item.long_press = [name = effect.path]() {
+                    s.shader_remove_is_preset = false;
+                    s.shader_remove_name = name;
+                    push(View::ShaderRemove, "dialog.cancel");
+                };
 #else
                 item.remove = [name = effect.path]() { if (!remove_user_shader_file(name)) LOG("[shader] removal failed from library: %s\n", name.c_str()); };
 #endif
@@ -5592,14 +5672,18 @@ std::vector<Row> rows_for_view(bool *open) {
         if (s.view == View::Reset)
             action(r, "dialog.reset", tr("Reset"), []() { reset_section(); });
         if (s.view == View::ShaderRemove)
-            action(r, "dialog.remove", tr("Remove shader"), []() {
+            action(r, "dialog.remove", tr(s.shader_remove_is_preset ? "Remove preset" : "Remove shader"), []() {
                 const std::string name = s.shader_remove_name;
-                if (remove_user_shader_file(name)) {
+                const bool preset = s.shader_remove_is_preset;
+                const bool removed = preset ? remove_user_reshade_preset(name) : remove_user_shader_file(name);
+                if (removed) {
                     pop();
-                    focus("shader.file." + name);
+                    focus(preset ? "shader.import.preset" : "shader.file." + name);
                     s.shader_remove_name.clear();
+                    s.shader_remove_is_preset = false;
                 } else {
-                    s.error = fmt("Could not remove shader %s.", name.c_str());
+                    s.error = preset ? fmt("Could not remove preset %s.", name.c_str())
+                                     : fmt("Could not remove shader %s.", name.c_str());
                 }
             });
         if (s.view == View::OpenSite)  // (back to where the button was, then the browser: a notice there without one)
@@ -6763,7 +6847,9 @@ std::string view_title() {
     if (s.view == View::ShaderParameters)
         return tr("Shader parameters");
     if (s.view == View::ShaderRemove)
-        return fmt("Remove shader %s?", s.shader_remove_name.c_str());
+        return s.shader_remove_is_preset
+            ? fmt("Remove preset %s?", s.shader_remove_name.c_str())
+            : fmt("Remove shader %s?", s.shader_remove_name.c_str());
 #ifndef __ANDROID__
     if (s.view == View::Remove)
         return removal_question();
@@ -6798,7 +6884,9 @@ std::string view_title() {
 // What a dialog's question means, under it (empty: the question says it all)
 std::string view_detail() {
     if (s.view == View::ShaderRemove)
-        return tr("This permanently deletes the GLSL file and its saved parameter values. Cancel to keep it.");
+        return s.shader_remove_is_preset
+            ? tr("This permanently deletes only the ReShade .ini preset. Its .fx/.fxh files and textures stay installed. If it is active, the built-in renderer is selected first. Cancel to keep it.")
+            : tr("This permanently deletes the GLSL file and its saved parameter values. Cancel to keep it.");
     return s.view == View::OpenSite
                ? tr("It opens in your browser. On phones with little memory, Android may close the game, so save in the game first.")
            : s.view == View::OpenDiscord
