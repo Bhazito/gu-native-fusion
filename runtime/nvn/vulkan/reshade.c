@@ -550,6 +550,39 @@ static uint32_t format_bytes(VkFormat format) {
     }
 }
 
+/* Estimate the complete mip chain instead of charging every mipmapped image
+   twice its base level. Keep a 12.5% reserve for implementation-specific tiling,
+   allocation alignment and image metadata before applying the aggregate budget. */
+static bool target_bytes_with_headroom(uint64_t raw_bytes, uint64_t *guarded_bytes) {
+    if (!guarded_bytes) return false;
+    const uint64_t reserve = raw_bytes / 8u + (raw_bytes % 8u != 0u);
+    if (raw_bytes > UINT64_MAX - reserve) return false;
+    *guarded_bytes = raw_bytes + reserve;
+    return true;
+}
+
+static bool estimate_target_bytes(uint32_t width, uint32_t height, uint32_t levels,
+                                  uint32_t bytes_per_pixel, uint64_t *guarded_bytes) {
+    if (!width || !height || !levels || !bytes_per_pixel || !guarded_bytes)
+        return false;
+
+    uint64_t total_texels = 0;
+    uint32_t mip_width = width;
+    uint32_t mip_height = height;
+    for (uint32_t level = 0; level < levels; ++level) {
+        const uint64_t level_texels = (uint64_t)mip_width * mip_height;
+        if (total_texels > UINT64_MAX - level_texels)
+            return false;
+        total_texels += level_texels;
+        if (mip_width > 1) mip_width /= 2;
+        if (mip_height > 1) mip_height /= 2;
+    }
+
+    if (total_texels > UINT64_MAX / bytes_per_pixel)
+        return false;
+    return target_bytes_with_headroom(total_texels * bytes_per_pixel, guarded_bytes);
+}
+
 static uint32_t reshade_dxgi_format(VkFormat format) {
     switch (format) {
     case VK_FORMAT_R32G32B32A32_SFLOAT: return 2;   /* DXGI_FORMAT_R32G32B32A32_FLOAT */
@@ -731,9 +764,15 @@ static bool create_target(TexBackend *backend, VmaAllocation *memory,
         snprintf(reason, reason_capacity, "unsupported ReShade render-target format %d", format);
         return false;
     }
-    uint64_t pixels = (uint64_t)width * image_height;
-    uint64_t mip_factor = levels > 1 ? 2ull : 1ull;
-    uint64_t bytes = pixels * bpp * mip_factor;
+    uint64_t raw_bytes = (uint64_t)width * image_height * bpp;
+    uint64_t bytes = 0;
+    if (!estimate_target_bytes(width, image_height, levels, bpp, &bytes)) {
+        snprintf(reason, reason_capacity, "ReShade target mip-chain memory estimate overflowed");
+        return false;
+    }
+    diag_log_detail("[shader][reshade][detail] target memory estimate extent=%ux%u levels=%u format=%d raw_base_level_bytes=%llu guarded_mip_chain_bytes=%llu reserve=12.5%%\\n",
+                    width, image_height, levels, format,
+                    (unsigned long long)raw_bytes, (unsigned long long)bytes);
     if (bytes > RESHADE_MAX_TARGET_BYTES ||
         *estimated_bytes > RESHADE_MAX_TARGET_BYTES - bytes) {
         snprintf(reason, reason_capacity, "ReShade render targets exceed the %llu MB safety budget",
@@ -841,7 +880,15 @@ static bool get_stencil_target(uint32_t width, uint32_t height, int32_t *index_o
         snprintf(reason, reason_capacity, "stencil attachment allocation size overflows");
         return false;
     }
-    const uint64_t bytes = pixels * bytes_per_pixel;
+    const uint64_t raw_bytes = pixels * bytes_per_pixel;
+    uint64_t bytes = 0;
+    if (!target_bytes_with_headroom(raw_bytes, &bytes)) {
+        snprintf(reason, reason_capacity, "ReShade stencil memory estimate overflowed");
+        return false;
+    }
+    diag_log_detail("[shader][reshade][detail] stencil memory estimate extent=%ux%u format=%d raw_bytes=%llu guarded_bytes=%llu reserve=12.5%%\\n",
+                    width, height, format,
+                    (unsigned long long)raw_bytes, (unsigned long long)bytes);
     if (bytes > RESHADE_MAX_TARGET_BYTES ||
         g_reshade.estimated_target_bytes > RESHADE_MAX_TARGET_BYTES - bytes) {
         snprintf(reason, reason_capacity,
