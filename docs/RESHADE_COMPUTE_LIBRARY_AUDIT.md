@@ -83,6 +83,48 @@ The executor still rejects:
 
 A compute pass writes its declared storage image. A final compute pass does not automatically become the presented color image; effects that expect a displayed result should provide their later graphics/pixel pass.
 
+## Compatibility notes for the supplied ReShadePreset.ini
+
+The earlier supplied `ReShadePreset.ini` has twelve entries in its root `Techniques=` list. `TechniqueSorting=` is a much larger selectable/order list and does not mean every listed effect is enabled:
+
+1. `PCGI_One@RadiantGI.fx`
+2. `ContrastAdaptiveSharpen@CAS.fx`
+3. `MXAO@qUINT_mxao.fx`
+4. `Lightroom@qUINT_lightroom.fx`
+5. `Unsharp@Unsharp.fx`
+6. `ReflectiveBumpmapping@ReflectiveBumpMapping.fx`
+7. `SMAA@SMAA.fx`
+8. `SSR@qUINT_ssr.fx`
+9. `AmbientLight@AmbientLight.fx`
+10. `BloomAndLensFlares@Bloom.fx`
+11. `Clarity@Clarity.fx`
+12. `MartysMods_MXAO@MartysMods_MXAO.fx`
+
+The effect files are present across the supplied GShade archive and nested AstrayFX, iMMERSE, and qUINT archives. The external-library wrapper itself contains six nested ZIP files; the library scanner sees extracted `.fx` files on disk, not an `.fx` file hidden inside an unextracted nested ZIP. Import/extract the relevant inner packages individually.
+
+The preset resolver now adds bounded, deterministic fallback include/texture search roots for conventional `Shaders`, `ComputeShaders`, `Textures`, `Include`, and `Shader Library` folders below `shaders/library`. It also prefers same-named effect candidates whose dependencies are complete and whose ReShadeFX source compilation succeeds. This specifically addresses effects split across packages (for example, an AstrayFX effect including a GShade compute helper). It does not guarantee Vulkan pipeline creation or Android execution.
+
+### Depth and compute requirements
+
+- `RadiantGI`, qUINT MXAO/SSR, and MartysMods MXAO use scene depth. The runtime captures the game's paired depth image and falls back to the unmodified game image while depth is unavailable. Depth orientation/reversal still needs verification against the actual game buffer.
+- `MartysMods_MXAO.fx` selects its compute path for the host's Vulkan renderer ID. Its storage-image formats and the device's `shaderStorageImageExtendedFormats` capability must be supported by the GPU.
+- HDR presentation and frame generation bypass the current ReShade executor.
+
+### Resolution and memory budget
+
+The Vulkan ReShade target budget is 192 MiB. At 2756×1268, a lower-bound estimate from just the two enabled AO effects and the two internal ping-pong backbuffers is:
+
+| Resource group | Estimated allocation |
+|---|---:|
+| MartysMods MXAO's six full-resolution working images | 126.64 MiB |
+| qUINT MXAO's five targets (including the current conservative mip estimate) | 93.32 MiB |
+| Two ReShade RGBA8 backbuffers | 26.66 MiB |
+| **Subtotal before the other ten effects and external textures** | **246.62 MiB** |
+
+This is an estimate using the declared formats and the executor's current target-budget accounting, not a measurement from the device. It already exceeds the 192 MiB limit, so the full preset at native output size is likely to be rejected before execution.
+
+For the first device test, use SDR, disable frame generation, turn FSR off so ReShade receives the scaled game image rather than an FSR-upscaled output, and start with the game RenderScale at 25%. The three groups above then scale to about 15.41 MiB by pixel area; other effect targets and external textures are additional, so the log's actual `target_bytes` remains authoritative. A 50% test would put those three groups at about 61.66 MiB and is a possible later step once the 25% run is stable.
+
 ## What this audit does not establish
 
 A source file declaring a compute pass is only a candidate. Successful use still depends on the selected compile-time mode, effect includes and macros, ReShadeFX compiler support, exact texture formats, available depth/input resources, device feature bits, and the effect's pass ordering. This inventory does not claim every listed effect compiles or runs on every Android GPU.
