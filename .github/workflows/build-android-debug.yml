@@ -2,14 +2,6 @@ name: Build Android debug APK
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/glsl-reshade-shader-manager
-      - perf/dispatch-jit-log-cleanup
-      - perf/bcn-gpu-decode-mali
-    paths-ignore:
-      - README.md
-      - .github/workflows/build-android-debug.yml
 
 permissions:
   contents: read

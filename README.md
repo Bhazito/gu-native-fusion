@@ -15,7 +15,7 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
 - [Current application menu](#current-application-menu)
 - [Touch controls and controllers](#touch-controls-and-controllers)
 - [Graphics, audio and performance](#graphics-audio-and-performance)
-- [Custom GLSL shaders](#custom-glsl-shaders)
+- [Custom GLSL and ReShade shaders](#custom-glsl-and-reshade-shaders)
 - [Mods, cheats and extra content](#mods-cheats-and-extra-content)
 - [Forge 2.0.0 plugin support](#forge-200-plugin-support)
 - [Multiplayer and lag compensation](#multiplayer-and-lag-compensation)
@@ -131,9 +131,13 @@ The runtime also includes texture upload workers, Vulkan resource tracking and N
 
 On Android, the audio output asks SDL for a 480-frame device buffer by default (10 ms at 48 kHz). The actual device period is queried at runtime; device behaviour can differ from the requested hint. Detailed Log records the requested hint and actual output period when available.
 
-## Custom GLSL shaders
+## Custom GLSL and ReShade shaders
 
-The **Shader** page manages custom **single-pass Vulkan GLSL fragment shaders**. It lists installed `.glsl` files, marks the active shader, allows shader selection, switches back to **Use built-in shader**, and exposes annotated live parameters. **Add shader file** opens the Android document picker and copies the selected shader into the app's `shaders/` directory. The Android source-file limit is 2 MiB. Shader changes are detected and hot-reloaded by the render thread without restarting the game.
+The **Shader** page contains two separate renderer tabs: **GLSL** and **ReShade**. A separate renderer selector at the top switches between the built-in presentation renderer, custom GLSL and ReShade. Selecting ReShade disables GLSL as the active renderer but retains the last GLSL file selection for later use; switching back to the built-in renderer also preserves both saved shader choices.
+
+### GLSL
+
+The GLSL tab manages custom **single-pass Vulkan GLSL fragment shaders**. It lists installed `.glsl` files, marks the active shader, allows shader selection and removal, switches back to the built-in renderer, and exposes annotated live parameters. **Import GLSL shader (.glsl)** opens the Android document picker and copies the selected shader into the app's `shaders/` directory. The Android source-file limit is 2 MiB. Shader changes are detected and hot-reloaded by the render thread without restarting the game.
 
 The renderer expects Vulkan GLSL 450. A custom shader receives the final game image, including the 2D HUD, through `t`. The optional scene-depth sampler is `depthTex` at set 0, binding 1. When compatible HUD-mask capture is available, `hudMask` is bound at set 0, binding 3; its red channel marks HUD pixels. The renderer uses the mask to preserve the original HUD after the custom shader. If required capture data is unavailable for a frame, the renderer uses the original presentation path rather than risking a corrupted HUD.
 
@@ -161,7 +165,7 @@ void main() {
 
 Do not assume a particular camera near/far plane, forward/reversed-Z convention or depth availability in every scene. Camera near/far uniforms and a separate depth prepass are not provided. Depth-based effects must linearize device depth appropriately and should use `hudMask` to avoid sampling or blurring HUD pixels.
 
-### Live shader parameters
+### Live GLSL parameters
 
 Add comments to a GLSL file to expose up to 16 controls:
 
@@ -182,7 +186,23 @@ Supported types are `float`, `int` and `bool`. The app injects a parameter unifo
 
 A compile or pipeline failure is logged and falls back to the built-in presentation shader. Custom GLSL replaces the built-in presentation filters in SDR. HDR output uses the native presentation path.
 
-**Not supported:** ReShade `.fx`/`.fxh` effects and `.ini` presets, RetroArch slang shaders, multipass chains, arbitrary uniform reflection and shader include files.
+### ReShade presets and shader library
+
+The ReShade tab supports importing a ReShade `.ini` preset, importing an individual `.fx` effect, and importing a shader-pack `.zip` on Android. Presets are stored separately from effect sources. The preset resolver reads technique selections and shader/texture search paths, then checks the referenced effect sources and their dependencies against the installed library.
+
+The **Presets** subtab lists saved presets and the techniques used by the selected preset. The technique list and the preset/effect parameter list can each be expanded or collapsed. Technique enable states are saved back to the selected `.ini`. INI parameter values are currently displayed for inspection; live editing of arbitrary ReShade uniforms and preset variables is not connected.
+
+The **Library** subtab indexes ReShade `.fx` effects, `.fxh`/include files and supported texture assets. Search matches filenames, folders, packages and declared technique names. The effects list and the support-files list have independent expand/collapse controls. On Android, Library search uses the phone's system keyboard rather than the app's on-screen key grid.
+
+A ZIP shader pack is extracted into the app's ReShade library while preserving relative folders. The importer accepts supported effect, include, image, preset and documentation assets; validates archive paths; rejects path traversal and duplicate paths; and enforces entry-count and expanded-size limits. A single root-level `.ini` preset is copied into the presets directory and selected automatically. If the archive has no root-level preset, or contains multiple root-level presets, the current preset selection is kept and the INI files remain part of the imported package. The importer also supports bounded nested ZIP expansion.
+
+The Vulkan ReShade renderer is a **partial runtime implementation**, not full desktop ReShade compatibility. The graphics path includes multi-pass execution, multiple render targets, per-target blend state, sRGB output and stencil support. The compute path supports a limited set of typed 1D/2D storage images, sampled images and uniform-buffer bindings, with bounded dispatch dimensions and selected workgroup/storage-image atomics. Storage buffers, 3D images, formatless storage images, unsupported atomics and same-pass read/write aliases remain unsupported and fall back to the original game image. HDR10 and frame-generation presentation bypass this ReShade executor.
+
+ReShade render-target memory is guarded by a fixed **192 MiB aggregate safety budget**. A preset that exceeds this budget, fails effect compilation or encounters a pass-execution error falls back to the original game presentation; effects compiled earlier in the same preset are not partially retained. Large multi-effect presets can therefore exceed the budget even when their individual effects are valid. Reduce the enabled techniques or render resolution when investigating this limit. The budget is a runtime safety check and should not be interpreted as a measurement of total physical GPU memory.
+
+Scene depth is requested only when a compiled ReShade pass actually binds a depth sampler. Detailed Log includes library inventory and dependency information, effect/texture/target allocation details, sampler bindings, pass failures and execution fallbacks. The runtime also emits a first-successful-frame record after a preset completes its passes; device validation is still required to confirm the visual result on a particular GPU and driver.
+
+**Important:** importing or resolving a preset successfully does not prove that every effect can execute on the Android Vulkan backend. Unsupported features, memory-budget failures or runtime errors may cause the whole preset to use the original game image.
 
 More information: [GLSL shader guide](docs/USER_GLSL_SHADERS.md), [sample saturation shader](examples/glsl/saturation.glsl), and [MHGU World-style DoF shader](examples/glsl/mhgu_world_style_v5_3_dof_controls.glsl).
 
@@ -310,7 +330,7 @@ Use the repository's [Releases](../../releases) page for published Android APKs.
 
 ### Android debug build
 
-The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package on a Windows GitHub Actions runner, verifies the required native libraries and Phone Builder bundle, then uploads a debug APK artifact. The workflow can be started manually from the Actions tab. It also runs on source/documentation pushes to `perf/dispatch-jit-log-cleanup` and `perf/bcn-gpu-decode-mali`; README-only and workflow-file-only changes do not trigger a build:
+The repository includes a GitHub Actions workflow named **Build Android debug APK**. It builds the `arm64-v8a` Android package on a Windows GitHub Actions runner, verifies the required native libraries and Phone Builder bundle, then uploads a debug APK artifact. The workflow is **manual-only**: open the Actions tab, choose **Build Android debug APK**, select the development branch to build, then choose **Run workflow**. Pushes to branches do not start a build automatically:
 
 ```text
 mhgu-android-arm64-debug
