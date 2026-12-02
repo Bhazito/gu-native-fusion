@@ -251,6 +251,34 @@ int mhgu_reshade_fx_get_texture(const MhguReshadeFx *effect,
     out->format = static_cast<int32_t>(texture.format);
     out->type = static_cast<int32_t>(texture.type);
     out->render_target = texture.render_target ? 1u : 0u;
+    if (!out->render_target) {
+        /*
+         * Some ReShade effects declare an internal texture without dimensions,
+         * then bind it as a pass RenderTarget. The upstream FX module exposes
+         * that relationship on the pass, but such textures are not always
+         * marked render_target on the texture declaration itself. Infer the
+         * usage from the compiled pass outputs so these effect-owned targets
+         * are allocated internally instead of being mistaken for external
+         * Source textures (for example iMMERSE PredicationBuffer).
+         */
+        const auto &techniques = effect->backend->module().techniques;
+        for (const auto &technique : techniques) {
+            for (const auto &pass : technique.passes) {
+                for (size_t target_index = 0;
+                     target_index < MHGU_RESHADEFX_RENDER_TARGETS;
+                     ++target_index) {
+                    const auto &target_name = pass.render_target_names[target_index];
+                    if (target_name.empty()) continue;
+                    if (target_name == texture.unique_name || target_name == texture.name) {
+                        out->render_target = 1u;
+                        break;
+                    }
+                }
+                if (out->render_target) break;
+            }
+            if (out->render_target) break;
+        }
+    }
     out->storage_access = texture.storage_access ? 1u : 0u;
     return 1;
 }
