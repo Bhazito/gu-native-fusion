@@ -253,10 +253,11 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
     uint32_t *sc = calloc(bound, sizeof *sc);
     uint32_t *image_sampled = calloc(bound, sizeof *image_sampled);
     uint32_t *image_format = calloc(bound, sizeof *image_format);
+    uint32_t *image_dim = calloc(bound, sizeof *image_dim);
     if (!binding || !set || !flags || !op || !ref || !sc ||
-        !image_sampled || !image_format) {
+        !image_sampled || !image_format || !image_dim) {
         free(binding); free(set); free(flags); free(op); free(ref); free(sc);
-        free(image_sampled); free(image_format);
+        free(image_sampled); free(image_format); free(image_dim);
         return -1;
     }
     for (uint32_t i = 0; i < bound; ++i) binding[i] = set[i] = -1;
@@ -279,8 +280,12 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
             /* OpTypeImage operands: Sampled is word 7 and Image Format is word 8. */
             if (opcode == OP_TYPE_IMAGE) {
                 if (wc < 9) { malformed = true; break; }
+                image_dim[w[1]] = w[3];
                 image_sampled[w[1]] = w[7];
                 image_format[w[1]] = w[8];
+            } else if (opcode == OP_TYPE_SAMPLED_IMAGE) {
+                if (wc < 3) { malformed = true; break; }
+                ref[w[1]] = w[2];
             }
         } else if ((opcode == OP_TYPE_ARRAY || opcode == OP_TYPE_RUNTIME_ARRAY) &&
                    wc >= 3 && w[1] < bound) {
@@ -310,7 +315,10 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
             }
             if (malformed) break;
             VkDescriptorType descriptor_type;
+            uint32_t image_type_id = type;
             if (op[type] == OP_TYPE_SAMPLED_IMAGE) {
+                if (ref[type] >= bound || op[ref[type]] != OP_TYPE_IMAGE) { malformed = true; break; }
+                image_type_id = ref[type];
                 descriptor_type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             } else if (op[type] == OP_TYPE_IMAGE && image_sampled[type] == 1) {
                 descriptor_type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -328,15 +336,22 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
             } else {
                 continue;
             }
+            const uint32_t dim = image_dim[image_type_id];
+            if ((descriptor_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+                 descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                 descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) && dim > 6u) {
+                malformed = true;
+                break;
+            }
             if (count < max)
                 out[count] = (VkBindingInfo){(uint32_t)(set[id] < 0 ? 0 : set[id]),
-                                             (uint32_t)binding[id], descriptor_type};
+                                             (uint32_t)binding[id], descriptor_type, dim};
             ++count;
         }
     }
 
     free(binding); free(set); free(flags); free(op); free(ref); free(sc);
-    free(image_sampled); free(image_format);
+    free(image_sampled); free(image_format); free(image_dim);
     if (malformed) return -1;
     return count > max ? max + 1 : count;
 }
