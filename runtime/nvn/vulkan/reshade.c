@@ -40,7 +40,7 @@ extern uint32_t vk_present_depth_layer(void);
 #define RESHADE_MAX_UNIFORM_BYTES (1u << 20)
 #define RESHADE_MAX_EFFECT_BYTES (8u << 20)
 #define RESHADE_MAX_PRESET_EFFECTS 256
-#define RESHADE_MAX_TARGET_BYTES (192ull << 20)
+#define RESHADE_MAX_TARGET_BYTES (256ull << 20)
 #define RESHADE_MAX_STENCIL_TARGETS 8
 
 typedef struct {
