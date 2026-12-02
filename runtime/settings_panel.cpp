@@ -3104,6 +3104,7 @@ static bool remove_user_reshade_preset(const std::string &name) {
         std::lock_guard<std::mutex> lock(g_reshade_preset_mutex);
         ++g_reshade_preset_generation;
         g_reshade_preset_cache_ready = false;
+        g_reshade_preset_cache_key.clear();
         g_reshade_preset_info.reset();
         g_reshade_preset_load_error.clear();
         g_reshade_preset_loading_key.clear();
