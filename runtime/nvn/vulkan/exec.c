@@ -4862,8 +4862,12 @@ static void reshade_order_trace_draw(Prog *pr, const PipeKey *k) {
     bool known_fs = false;
     for (uint32_t i = 0; i < p->unique_fs && i < 4; i++) known_fs |= p->fs[i] == fs;
     if (!known_fs) {
-        if (p->unique_fs < 4) p->fs[p->unique_fs] = fs;
-        p->unique_fs++;
+        if (p->unique_fs < 4) {
+            p->fs[p->unique_fs] = fs;
+            p->unique_fs++;
+        } else if (p->unique_fs == 4) {
+            p->unique_fs = 5;  // 5 means five or more; do not count every later draw
+        }
     }
 
     if (pr->fi) for (int i = 0; i < pr->fi->ntex; i++) {
@@ -4873,8 +4877,12 @@ static void reshade_order_trace_draw(Prog *pr, const PipeKey *k) {
         for (uint32_t j = 0; j < p->unique_textures && j < 6; j++)
             known_texture |= p->textures[j] == texture->debug_id;
         if (!known_texture) {
-            if (p->unique_textures < 6) p->textures[p->unique_textures] = texture->debug_id;
-            p->unique_textures++;
+            if (p->unique_textures < 6) {
+                p->textures[p->unique_textures] = texture->debug_id;
+                p->unique_textures++;
+            } else if (p->unique_textures == 6) {
+                p->unique_textures = 7;  // 7 means seven or more; bounded sample only
+            }
         }
     }
 }
