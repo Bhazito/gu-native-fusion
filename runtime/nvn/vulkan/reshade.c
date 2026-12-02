@@ -1823,6 +1823,148 @@ static bool build_pass_sampler_bindings(const MhguReshadeFx *effect,
 /* The compute path supports typed 2D storage images and workgroup-scope atomics.
    Atomics targeting storage images/buffers remain rejected until their device-feature
    and synchronization requirements have a dedicated implementation. */
+
+static bool spirv_round_up_u64(uint64_t value, uint64_t alignment, uint64_t *out) {
+    if (!alignment || !out) return false;
+    const uint64_t remainder = value % alignment;
+    if (!remainder) { *out = value; return true; }
+    const uint64_t add = alignment - remainder;
+    if (value > UINT64_MAX - add) return false;
+    *out = value + add;
+    return true;
+}
+
+/* Conservative std430-like layout for the scalar/vector/array types emitted by
+   ReShadeFX groupshared declarations. Structs/runtime arrays are rejected rather
+   than guessed; callers can safely fall back to a graphics variant. */
+static bool spirv_workgroup_type_layout(uint32_t type_id, uint32_t id_bound,
+                                        const uint32_t *type_opcode,
+                                        const uint32_t *type_element,
+                                        const uint32_t *type_count,
+                                        const uint32_t *type_stride,
+                                        const uint32_t *constant_value,
+                                        uint64_t *size, uint64_t *alignment,
+                                        unsigned depth) {
+    if (type_id >= id_bound || depth > 32u || !size || !alignment)
+        return false;
+    const uint32_t opcode = type_opcode[type_id];
+    uint64_t element_size = 0, element_alignment = 0, padded = 0;
+    switch (opcode) {
+    case 20u: /* OpTypeBool: ReShadeFX bool occupies a 32-bit shared slot. */
+        *size = 4;
+        *alignment = 4;
+        return true;
+    case 21u: /* OpTypeInt */
+    case 22u: { /* OpTypeFloat */
+        const uint32_t width = type_count[type_id];
+        if (!width || (width & 7u) || width > 64u) return false;
+        *size = width / 8u;
+        *alignment = *size;
+        return true;
+    }
+    case 23u: { /* OpTypeVector */
+        const uint32_t components = type_count[type_id];
+        if (components < 2u || components > 4u ||
+            !spirv_workgroup_type_layout(type_element[type_id], id_bound,
+                                         type_opcode, type_element, type_count,
+                                         type_stride, constant_value,
+                                         &element_size, &element_alignment, depth + 1u))
+            return false;
+        if (element_size > UINT64_MAX / components) return false;
+        *size = element_size * components;
+        const uint64_t align_components = components == 2u ? 2u : 4u;
+        if (element_alignment > UINT64_MAX / align_components) return false;
+        *alignment = element_alignment * align_components;
+        return true;
+    }
+    case 24u: { /* OpTypeMatrix: column vectors with aligned column stride. */
+        const uint32_t columns = type_count[type_id];
+        if (columns < 2u || columns > 4u ||
+            !spirv_workgroup_type_layout(type_element[type_id], id_bound,
+                                         type_opcode, type_element, type_count,
+                                         type_stride, constant_value,
+                                         &element_size, &element_alignment, depth + 1u) ||
+            !spirv_round_up_u64(element_size, element_alignment, &padded) ||
+            padded > UINT64_MAX / columns)
+            return false;
+        *size = padded * columns;
+        *alignment = element_alignment;
+        return true;
+    }
+    case 28u: { /* OpTypeArray */
+        const uint32_t length_id = type_count[type_id];
+        if (length_id >= id_bound || constant_value[length_id] == UINT32_MAX ||
+            !spirv_workgroup_type_layout(type_element[type_id], id_bound,
+                                         type_opcode, type_element, type_count,
+                                         type_stride, constant_value,
+                                         &element_size, &element_alignment, depth + 1u))
+            return false;
+        const uint64_t stride = type_stride[type_id] ?
+            type_stride[type_id] : (spirv_round_up_u64(element_size, element_alignment, &padded) ? padded : 0);
+        if (!stride || stride < element_size || stride % element_alignment ||
+            (uint64_t)constant_value[length_id] > UINT64_MAX / stride)
+            return false;
+        *size = stride * constant_value[length_id];
+        *alignment = element_alignment;
+        return true;
+    }
+    case 32u: /* OpTypePointer */
+        return spirv_workgroup_type_layout(type_element[type_id], id_bound,
+                                           type_opcode, type_element, type_count,
+                                           type_stride, constant_value,
+                                           size, alignment, depth + 1u);
+    default:
+        /* Structs, runtime arrays, opaque types and unknown layouts are not guessed. */
+        return false;
+    }
+}
+
+static bool spirv_workgroup_memory_size(const uint32_t *words, size_t word_count,
+                                        uint32_t id_bound,
+                                        const uint32_t *type_opcode,
+                                        const uint32_t *type_element,
+                                        const uint32_t *type_count,
+                                        const uint32_t *type_stride,
+                                        const uint32_t *constant_value,
+                                        uint64_t *out_bytes,
+                                        char *reason, size_t capacity) {
+    uint64_t total = 0;
+    for (size_t i = 5; i < word_count;) {
+        const uint32_t count = words[i] >> 16;
+        const uint32_t opcode = words[i] & 0xFFFFu;
+        if (!count || count > word_count - i) {
+            snprintf(reason, capacity, "compute SPIR-V became malformed during Workgroup memory reflection");
+            return false;
+        }
+        const uint32_t *w = words + i;
+        if (opcode == 59u && count >= 4u && w[3] == 4u) { /* OpVariable Workgroup */
+            if (w[1] >= id_bound || type_opcode[w[1]] != 32u) {
+                snprintf(reason, capacity, "compute Workgroup variable has an invalid pointer type");
+                return false;
+            }
+            uint64_t size = 0, alignment = 0, aligned_total = 0;
+            if (!spirv_workgroup_type_layout(type_element[w[1]], id_bound,
+                                             type_opcode, type_element, type_count,
+                                             type_stride, constant_value,
+                                             &size, &alignment, 0u) ||
+                !spirv_round_up_u64(total, alignment, &aligned_total) ||
+                size > UINT64_MAX - aligned_total) {
+                snprintf(reason, capacity,
+                         "compute Workgroup memory layout is unknown or exceeds safe size arithmetic");
+                return false;
+            }
+            total = aligned_total + size;
+        }
+        i += count;
+    }
+    if (total > UINT32_MAX) {
+        snprintf(reason, capacity, "compute Workgroup memory exceeds the runtime accounting range");
+        return false;
+    }
+    *out_bytes = total;
+    return true;
+}
+
 static uint32_t spirv_atomic_pointer_operand(uint32_t opcode, const uint32_t *w,
                                              uint32_t word_count) {
     if (opcode == 228u || opcode == 319u) /* OpAtomicStore / OpAtomicFlagClear */
@@ -1834,7 +1976,7 @@ static uint32_t spirv_atomic_pointer_operand(uint32_t opcode, const uint32_t *w,
 
 static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
                                   uint32_t local_size[3], uint32_t *workgroup_atomic_count,
-                                  uint32_t *storage_image_atomic_count,
+                                  uint32_t *storage_image_atomic_count, uint32_t *workgroup_shared_bytes,
                                   bool atomic_storage_bindings[RESHADE_MAX_BINDINGS],
                                   char *reason, size_t capacity) {
     if (workgroup_atomic_count) *workgroup_atomic_count = 0;
@@ -1851,17 +1993,23 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
         return false;
     }
 
-    /* Three bounded ID tables track pointer storage class, image-resource provenance,
-       and DescriptorSet/Binding decorations. The cap keeps worst-case Android use at 3 MiB. */
-    uint32_t *id_tables = malloc((size_t)id_bound * 3u * sizeof(*id_tables));
+    /* Eight bounded ID tables track resource provenance, SPIR-V types and constants.
+       At the maximum ID bound this temporary reflection storage is capped at 8 MiB. */
+    uint32_t *id_tables = malloc((size_t)id_bound * 8u * sizeof(*id_tables));
     if (!id_tables) {
-        snprintf(reason, capacity, "could not allocate bounded compute resource reflection tables");
+        snprintf(reason, capacity, "could not allocate bounded compute resource/type reflection tables");
         return false;
     }
     uint32_t *pointer_storage_class = id_tables;
     uint32_t *image_resource_id = id_tables + id_bound;
     uint32_t *descriptor_meta = id_tables + (size_t)id_bound * 2u;
-    memset(id_tables, 0xff, (size_t)id_bound * 3u * sizeof(*id_tables));
+    uint32_t *type_opcode = id_tables + (size_t)id_bound * 3u;
+    uint32_t *type_element = id_tables + (size_t)id_bound * 4u;
+    uint32_t *type_count = id_tables + (size_t)id_bound * 5u;
+    uint32_t *type_stride = id_tables + (size_t)id_bound * 6u;
+    uint32_t *constant_value = id_tables + (size_t)id_bound * 7u;
+    memset(id_tables, 0xff, (size_t)id_bound * 8u * sizeof(*id_tables));
+    memset(type_stride, 0, (size_t)id_bound * sizeof(*type_stride));
 
     uint32_t compute_entry = 0;
     bool have_entry = false, have_local_size = false;
@@ -1879,7 +2027,9 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
 
         if (opcode == 71u && count >= 4u && w[1] < id_bound) { /* OpDecorate */
             const uint32_t target = w[1], decoration = w[2], value = w[3];
-            if (value > 0xffffu && (decoration == 33u || decoration == 34u)) {
+            if (decoration == 6u) { /* ArrayStride */
+                type_stride[target] = value;
+            } else if (value > 0xffffu && (decoration == 33u || decoration == 34u)) {
                 descriptor_meta[target] = UINT32_MAX;
             } else if (decoration == 33u) { /* Binding */
                 descriptor_meta[target] =
@@ -1888,6 +2038,26 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
                 descriptor_meta[target] =
                     ((value & 0xffffu) << 16) | (descriptor_meta[target] & 0xffffu);
             }
+        }
+
+        /* Record the scalar/vector/array/pointer type information needed to
+           account statically declared groupshared variables. */
+        if ((opcode == 20u || opcode == 21u || opcode == 22u) && count >= 2u && w[1] < id_bound) {
+            type_opcode[w[1]] = opcode;
+            if (opcode != 20u && count >= 3u) type_count[w[1]] = w[2]; /* scalar bit width */
+        } else if ((opcode == 23u || opcode == 24u || opcode == 28u || opcode == 32u) &&
+                   count >= 4u && w[1] < id_bound) {
+            type_opcode[w[1]] = opcode;
+            type_element[w[1]] = opcode == 32u ? w[3] : w[2];
+            type_count[w[1]] = w[3]; /* vector/matrix count or array length ID */
+        } else if (opcode == 43u && count >= 4u && w[2] < id_bound) { /* OpConstant */
+            if (w[1] < id_bound && type_opcode[w[1]] == 21u &&
+                type_count[w[1]] == 64u && count >= 5u && w[4] != 0u)
+                constant_value[w[2]] = UINT32_MAX; /* unsupported 64-bit array extent */
+            else
+                constant_value[w[2]] = w[3];
+        } else if (opcode == 46u && count >= 3u && w[2] < id_bound) { /* OpConstantNull */
+            constant_value[w[2]] = 0u;
         }
 
         /* ReShadeFX groupshared pointers resolve to StorageClass Workgroup (4).
@@ -2001,6 +2171,22 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
         }
         i += count;
     }
+    uint64_t shared_bytes = 0;
+    if (!spirv_workgroup_memory_size(words, word_count, id_bound,
+                                     type_opcode, type_element, type_count,
+                                     type_stride, constant_value, &shared_bytes,
+                                     reason, capacity)) {
+        free(id_tables);
+        return false;
+    }
+    if (shared_bytes > g_vk.props.limits.maxComputeSharedMemorySize) {
+        snprintf(reason, capacity,
+                 "compute Workgroup memory %llu bytes exceeds maxComputeSharedMemorySize %u",
+                 (unsigned long long)shared_bytes,
+                 g_vk.props.limits.maxComputeSharedMemorySize);
+        free(id_tables);
+        return false;
+    }
     free(id_tables);
 
     if (!have_entry || !have_local_size ||
@@ -2010,6 +2196,7 @@ static bool inspect_compute_spirv(const uint32_t *words, size_t word_count,
     }
     if (workgroup_atomic_count) *workgroup_atomic_count = allowed_workgroup_atomics;
     if (storage_image_atomic_count) *storage_image_atomic_count = allowed_storage_image_atomics;
+    if (workgroup_shared_bytes) *workgroup_shared_bytes = (uint32_t)shared_bytes;
     const VkPhysicalDeviceLimits *limits = &g_vk.props.limits;
     for (unsigned axis = 0; axis < 3; ++axis) {
         if (local_size[axis] > limits->maxComputeWorkGroupSize[axis]) {
@@ -2192,15 +2379,18 @@ static bool build_compute_pass(const MhguReshadeFx *effect,
     }
     uint32_t local_size[3] = {0};
     uint32_t workgroup_atomic_count = 0, storage_image_atomic_count = 0;
+    uint32_t workgroup_shared_bytes = 0;
     bool atomic_storage_bindings[RESHADE_MAX_BINDINGS] = {0};
     if (!inspect_compute_spirv(words, word_count, local_size, &workgroup_atomic_count,
-                               &storage_image_atomic_count, atomic_storage_bindings,
-                               reason, reason_capacity)) {
+                               &storage_image_atomic_count, &workgroup_shared_bytes,
+                               atomic_storage_bindings, reason, reason_capacity)) {
         free(words);
         return false;
     }
-    diag_log_detail("[shader][reshade][detail] compute atomic policy technique=%s pass=%s workgroup_atomic_ops=%u storage_image_atomic_ops=%u policy=workgroup-or-format-checked-storage-image storage_buffer_atomics=unsupported\n",
+    diag_log_detail("[shader][reshade][detail] compute resources technique=%s pass=%s local_size=%ux%ux%u workgroup_shared_bytes=%u max_shared_bytes=%u workgroup_atomic_ops=%u storage_image_atomic_ops=%u atomic_policy=workgroup-or-format-checked-storage-image storage_buffer_atomics=unsupported\n",
                     pass->technique_name, pass->pass_name,
+                    local_size[0], local_size[1], local_size[2],
+                    workgroup_shared_bytes, g_vk.props.limits.maxComputeSharedMemorySize,
                     workgroup_atomic_count, storage_image_atomic_count);
     size_t matched_storage_atomic_bindings = 0;
     for (size_t i = 0; i < pass->storage_binding_count; ++i) {
