@@ -166,6 +166,38 @@ static uint64_t g_reshade_memory_retry_frame;
 static uint64_t g_reshade_memory_retry_submission;
 static uint32_t g_reshade_memory_retry_scale;
 
+typedef struct {
+    uint32_t technique_order;
+    uint32_t pass_order;
+    uint32_t event_kind;
+} ReshadeLoggedEvent;
+
+static ReshadeLoggedEvent g_reshade_logged_events[RESHADE_MAX_PASSES * 2];
+static size_t g_reshade_logged_event_count;
+static uint64_t g_reshade_logged_event_key;
+
+static bool reshade_log_event_once(uint32_t technique_order,
+                                   uint32_t pass_order,
+                                   uint32_t event_kind) {
+    if (g_reshade_logged_event_key != g_reshade.key) {
+        g_reshade_logged_event_key = g_reshade.key;
+        g_reshade_logged_event_count = 0;
+    }
+    for (size_t i = 0; i < g_reshade_logged_event_count; ++i) {
+        const ReshadeLoggedEvent *event = &g_reshade_logged_events[i];
+        if (event->technique_order == technique_order &&
+            event->pass_order == pass_order &&
+            event->event_kind == event_kind)
+            return false;
+    }
+    if (g_reshade_logged_event_count >=
+        sizeof g_reshade_logged_events / sizeof g_reshade_logged_events[0])
+        return false;
+    g_reshade_logged_events[g_reshade_logged_event_count++] =
+        (ReshadeLoggedEvent){technique_order, pass_order, event_kind};
+    return true;
+}
+
 static bool reshade_pass_uses_scene_depth(const ReshadePass *pass) {
     if (!pass) return false;
     for (size_t i = 0; i < pass->sampler_count; ++i)
@@ -4879,11 +4911,13 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
             const ReshadePass *technique = &g_reshade.passes[first];
             ++skipped_depth_techniques;
             skipped_depth_passes += end - first;
-            LOG("[shader][reshade] skipping depth-dependent technique '%s' until scene DEPTH is available\n",
-                technique->technique_name);
-            diag_log_detail("[shader][reshade][detail] technique skipped for missing depth name=%s order=%u passes=%zu status=%s\n",
-                            technique->technique_name, technique_order, end - first,
-                            vk_present_depth_status());
+            if (reshade_log_event_once(technique_order, 0, 1u)) {
+                LOG("[shader][reshade] skipping depth-dependent technique '%s' until scene DEPTH is available\n",
+                    technique->technique_name);
+                diag_log_detail("[shader][reshade][detail] technique skipped for missing depth name=%s order=%u passes=%zu status=%s\n",
+                                technique->technique_name, technique_order, end - first,
+                                vk_present_depth_status());
+            }
             first = end;
             continue;
         }
@@ -4899,14 +4933,17 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
                               uniform_binding, &next_color, &next_backbuffer,
                               pass_error, sizeof pass_error)) {
                 const ReshadePass *failed = &g_reshade.passes[i];
-                LOG("[shader][reshade] %s pass '%s' in technique '%s' (order=%u/%u) failed: %s; reverting only this technique\n",
-                    failed->is_compute ? "compute" : "graphics", failed->pass_name,
-                    failed->technique_name, failed->technique_order, failed->pass_order,
-                    pass_error[0] ? pass_error : "unknown execution error");
-                diag_log_detail("[shader][reshade][detail] technique execution rollback name=%s failed_pass=%s pass_order=%u reason=%s passes_in_technique=%zu\n",
-                                failed->technique_name, failed->pass_name, failed->pass_order,
-                                pass_error[0] ? pass_error : "unknown execution error",
-                                end - first);
+                if (reshade_log_event_once(failed->technique_order,
+                                           failed->pass_order, 2u)) {
+                    LOG("[shader][reshade] %s pass '%s' in technique '%s' (order=%u/%u) failed: %s; reverting only this technique\n",
+                        failed->is_compute ? "compute" : "graphics", failed->pass_name,
+                        failed->technique_name, failed->technique_order, failed->pass_order,
+                        pass_error[0] ? pass_error : "unknown execution error");
+                    diag_log_detail("[shader][reshade][detail] technique execution rollback name=%s failed_pass=%s pass_order=%u reason=%s passes_in_technique=%zu\n",
+                                    failed->technique_name, failed->pass_name, failed->pass_order,
+                                    pass_error[0] ? pass_error : "unknown execution error",
+                                    end - first);
+                }
                 current_color = technique_input;
                 current_backbuffer = technique_backbuffer;
                 technique_ok = false;
