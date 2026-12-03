@@ -3005,7 +3005,8 @@ static inline NvnTexture *draw_texture(int stage, ShaderInfo *si, int i) {
 }
 
 static uint32_t perf_noload(uint32_t w, uint32_t h, TexBackend *const *att, const int *att_index, uint32_t n, VkClearValue cv[9]);
-static void reshade_depth_clear_trace_record(NvnTexture *target, float value, VkRect2D area);
+static void reshade_depth_clear_trace_record(NvnTexture *target, uint32_t level, uint32_t layer,
+                                             float value, VkRect2D area);
 static TexBackend *depth_clear_pending;
 static void depth_clear_now(void);
 static void at_written(void);
@@ -3703,14 +3704,19 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     VkCommandBuffer cb = vk_cmd();
     VkRect2D rect = scissor_rect();
     if (!rect.extent.width || !rect.extent.height) return;
-    if (depth && st.rt.depth)
-        reshade_depth_clear_trace_record(st.rt.depth, dval, rect);
     if (index >= 0 && (index >= (int)pass_ncolor || pass_color[index] == VK_FORMAT_UNDEFINED)) return;
     bool has_stencil = pass_depth == VK_FORMAT_D24_UNORM_S8_UINT || pass_depth == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                        pass_depth == VK_FORMAT_S8_UINT;
     bool has_depth = pass_depth != VK_FORMAT_UNDEFINED && pass_depth != VK_FORMAT_S8_UINT;
     depth = depth && has_depth;
     stencil = stencil && has_stencil;
+    if (depth && st.rt.depth) {
+        const uint32_t level = st.rt.has_dview && (st.rt.dview.setmask & 1)
+            ? st.rt.dview.base_level : 0;
+        const uint32_t layer = st.rt.has_dview && (st.rt.dview.setmask & 2)
+            ? st.rt.dview.min_layer : 0;
+        reshade_depth_clear_trace_record(st.rt.depth, level, layer, dval, rect);
+    }
     if (index < 0 && !depth && !stencil) return;
     // (the pass began by clearing this attachment, begin_pass: a clear of the whole of it before anything else wrote
     // there is done already, to the value the pass began with, its last such clear. Done again it was a second write of
@@ -5679,6 +5685,7 @@ static int reshade_depth_candidate_nvn_depth_mode;
 #define RESHADE_DEPTH_CLEAR_TRACE_MAX 32
 typedef struct {
     NvnTexture *target;
+    uint32_t level, layer;
     float value;
     VkRect2D area;
     bool valid;
@@ -5686,27 +5693,41 @@ typedef struct {
 static ReshadeDepthClearTrace reshade_depth_clear_trace[RESHADE_DEPTH_CLEAR_TRACE_MAX];
 static uint32_t reshade_depth_clear_trace_next;
 
-static void reshade_depth_clear_trace_record(NvnTexture *target, float value, VkRect2D area) {
+static void reshade_depth_clear_trace_record(NvnTexture *target, uint32_t level, uint32_t layer,
+                                             float value, VkRect2D area) {
     if (!target || !diag_detailed_log_enabled() || !vk_reshade_needs_depth()) return;
+    const uint32_t width = level_extent(target->width, level);
+    const uint32_t height = level_extent(target->height, level);
+    /* Only retain a whole-view clear: partial shadow/scissor clears cannot establish the
+       scene depth convention and must not overwrite the last usable scene clear. */
+    if (area.offset.x != 0 || area.offset.y != 0 ||
+        area.extent.width < width || area.extent.height < height)
+        return;
+
     uint32_t slot = RESHADE_DEPTH_CLEAR_TRACE_MAX;
     for (uint32_t i = 0; i < RESHADE_DEPTH_CLEAR_TRACE_MAX; i++) {
-        if (reshade_depth_clear_trace[i].valid && reshade_depth_clear_trace[i].target == target) {
+        const ReshadeDepthClearTrace *sample = &reshade_depth_clear_trace[i];
+        if (sample->valid && sample->target == target &&
+            sample->level == level && sample->layer == layer) {
             slot = i;
             break;
         }
     }
-    if (slot == RESHADE_DEPTH_CLEAR_TRACE_MAX) {
+    if (slot == RESHADE_DEPTH_CLEAR_TRACE_MAX)
         slot = reshade_depth_clear_trace_next++ % RESHADE_DEPTH_CLEAR_TRACE_MAX;
-    }
     reshade_depth_clear_trace[slot] = (ReshadeDepthClearTrace){
-        .target = target, .value = value, .area = area, .valid = true};
+        .target = target, .level = level, .layer = layer,
+        .value = value, .area = area, .valid = true};
 }
 
-static bool reshade_depth_clear_trace_find(NvnTexture *target, float *value, VkRect2D *area) {
+static bool reshade_depth_clear_trace_find(NvnTexture *target, uint32_t level, uint32_t layer,
+                                           float *value, VkRect2D *area) {
     if (!target) return false;
     for (uint32_t i = 0; i < RESHADE_DEPTH_CLEAR_TRACE_MAX; i++) {
         const ReshadeDepthClearTrace *sample = &reshade_depth_clear_trace[i];
-        if (!sample->valid || sample->target != target) continue;
+        if (!sample->valid || sample->target != target ||
+            sample->level != level || sample->layer != layer)
+            continue;
         if (value) *value = sample->value;
         if (area) *area = sample->area;
         return true;
@@ -7948,7 +7969,8 @@ static void draw(CmdRec *r, bool indexed) {
         reshade_depth_candidate_compare = k.depth_op;
         reshade_depth_candidate_depth_write = k.depth_write;
         reshade_depth_candidate_clear_valid = reshade_depth_clear_trace_find(
-            st.rt.depth, &reshade_depth_candidate_clear_value, &reshade_depth_candidate_clear_area);
+            st.rt.depth, reshade_depth_candidate_level, reshade_depth_candidate_layer,
+            &reshade_depth_candidate_clear_value, &reshade_depth_candidate_clear_area);
         reshade_depth_candidate_depth_range[0] = st.depth_range[0][0];
         reshade_depth_candidate_depth_range[1] = st.depth_range[0][1];
         reshade_depth_candidate_nvn_depth_mode = nvn_depth_mode();
