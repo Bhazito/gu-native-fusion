@@ -17,6 +17,7 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
 - [Graphics, audio and performance](#graphics-audio-and-performance)
 - [Custom GLSL and ReShade shaders](#custom-glsl-and-reshade-shaders)
   - [ReShade user guide](docs/USER_RESHADE_GUIDE.md)
+  - [MXAO development: depth, FRAMECOUNT and FOV](#mxao-development-depth-framecount-and-fov)
 - [Mods, cheats and extra content](#mods-cheats-and-extra-content)
 - [Forge 2.0.0 plugin support](#forge-200-plugin-support)
 - [Multiplayer and lag compensation](#multiplayer-and-lag-compensation)
@@ -210,6 +211,19 @@ ReShade render-target memory is guarded by a **256 MiB aggregate safety budget**
 **Detailed Log** records library inventory and duplicate groups, selected source paths, missing dependencies, FX compilation results, per-technique skips, DEPTH capture status, target allocations, memory-budget decisions, pass failures and execution results. Enabling Detailed Log after a scan reports the cached manifest summary; importing or changing shader assets invalidates the scan and triggers a fresh inventory. A successful import or an `AVAILABLE` technique status does not prove that the effect rendered: confirm the loaded/skipped counts and successful frame-execution records on the target device.
 
 See the [ReShade user guide](docs/USER_RESHADE_GUIDE.md) for import steps, path-qualified presets, runtime limits, performance guidance and Detailed Log troubleshooting. The [GLSL shader guide](docs/USER_GLSL_SHADERS.md) covers the separate single-pass GLSL workflow.
+
+### MXAO development: depth, FRAMECOUNT and FOV
+
+The `reshade-development` branch tracks the current investigation into the iMMERSE `MartysMods_MXAO.fx` integration. The following items are **under development**, not completed features of the current Android runtime.
+
+- **Frame-count uniforms:** the current ReShade FX reflection exposes basic uniform metadata but does not yet provide a runtime update path for the `source="framecount"` annotation. The preset uniform block is prepared when an effect is compiled and is copied for execution without a dedicated per-frame frame-count update. This is important to MXAO when `SHADING_RATE=1` (Half Rate), because the shader uses frame parity to alternate its sampling pattern.
+- **Depth and reconstruction:** a `captured` depth status confirms that a depth image was bound; it does not, by itself, prove that its values, frame pairing, orientation, mip/layer, projection parameters or reconstructed surface normals are correct. ADOF working normally does not establish that MXAO's position/normal reconstruction is correct.
+- **FOV macro:** iMMERSE defines `_MARTYSMODS_GLOBAL_FOV` in `mmx_camera.fxh` with a default of `60.0` degrees. This is a compile-time macro, not an ordinary runtime uniform. The current preset path does not yet translate `PreprocessorDefinitions` into effect-specific compiler definitions, so adding that key to an INI does **not** currently change the MXAO macro.
+- **Automatic and manual FOV:** the intended implementation is to derive the effective projection FOV from MHGU's camera projection path for Automatic mode, with a per-effect INI macro override for Manual mode. The app's camera-distance control must not be treated as an FOV change unless it actually modifies the projection matrix.
+
+For diagnosis before the runtime work is complete, test MXAO by itself with `SHADING_RATE=0` (Full Rate). This avoids relying on the Half Rate frame alternation and helps isolate that part of the pipeline; it is a diagnostic setting, not a confirmed fix. Do not assume that changing MXAO radius or AO amount can correct a mismatched depth/projection input.
+
+The development scope is to add generic `source="framecount"` handling, correct depth/reconstruction diagnostics, automatic effective-FOV injection, and a documented per-effect `PreprocessorDefinitions` override with explicit precedence and compile-cache invalidation. Until those changes are implemented and tested on-device, treat Half Rate and manual MXAO FOV overrides as unvalidated.
 
 ## Mods, cheats and extra content
 
