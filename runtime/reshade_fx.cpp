@@ -93,6 +93,12 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
         preprocessor.add_macro_definition("__RENDERER__", std::to_string(environment ? environment->renderer_id : 0x20000));
         preprocessor.add_macro_definition("__APPLICATION__", std::to_string(environment ? environment->application_id : 0));
         preprocessor.add_macro_definition("__RESHADE_PERFORMANCE_MODE__", "0");
+
+        /* MHGU's captured scene depth is forward-Z: the tracked full-view clear is 1.0
+           and the scene depth comparison is LESS_EQUAL. qUINT defaults this flag to 1
+           (reversed-Z) when the host does not provide a preprocessor definition. */
+        preprocessor.add_macro_definition("RESHADE_DEPTH_INPUT_IS_REVERSED", "0");
+        diag_log_detail("[shader][reshade][detail] depth preprocessor settings reversed=0 (forward-Z) upside_down=0 logarithmic=0 far_plane=1000\n");
         preprocessor.add_macro_definition("BUFFER_WIDTH", format_number(width));
         preprocessor.add_macro_definition("BUFFER_HEIGHT", format_number(height));
         preprocessor.add_macro_definition("BUFFER_COLOR_FORMAT",
