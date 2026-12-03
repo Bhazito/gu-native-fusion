@@ -8984,6 +8984,12 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
         kind = 3;
         p = present_pipeline(kind);
     }
+    // ReShade and the built-in renderer do not provide a user GLSL pipeline.
+    // Always bind the stock presentation pipeline when no GLSL pipeline was created.
+    if (!p) {
+        kind = stock_kind;
+        p = present_pipeline(kind);
+    }
     // Detailed presentation-path trace: only emit when the effective path or target format changes.
     static int detail_last_kind = -1, detail_last_format = -1;
     static uint32_t detail_last_width, detail_last_height;
