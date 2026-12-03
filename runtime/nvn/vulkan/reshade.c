@@ -19,6 +19,7 @@
 #endif
 
 #include "../../diag.h"
+#include "../../config.h"
 #include "../../reshade_fx.h"
 #include "../../reshade_preset_runtime.h"
 #include "shaders.h"
@@ -42,6 +43,7 @@ extern uint32_t vk_present_depth_layer(void);
 #define RESHADE_MAX_PRESET_EFFECTS 256
 #define RESHADE_MAX_TARGET_BYTES (256ull << 20)
 #define RESHADE_MAX_STENCIL_TARGETS 8
+#define RESHADE_MAX_FRAMECOUNT_UNIFORMS 512
 
 typedef struct {
     MhguReshadeFxTextureInfo info;
@@ -138,6 +140,13 @@ typedef struct {
 } ReshadeStencilTarget;
 
 typedef struct {
+    uint32_t offset;
+    uint32_t size;
+    int32_t kind;
+    char name[MHGU_RESHADEFX_NAME_MAX];
+} ReshadeFrameCountUniform;
+
+typedef struct {
     uint64_t key;
     bool key_valid;
     bool ready;
@@ -153,6 +162,9 @@ typedef struct {
     VkFormat backbuffer_format;
     uint8_t *uniform_data;
     size_t uniform_size;
+    ReshadeFrameCountUniform framecount_uniforms[RESHADE_MAX_FRAMECOUNT_UNIFORMS];
+    size_t framecount_uniform_count;
+    uint64_t frame_count;
     uint64_t estimated_target_bytes;
     uint32_t input_width, input_height;
     uint32_t target_scale_percent;
@@ -3666,6 +3678,93 @@ static bool build_graphics_pass(const MhguReshadeFx *effect,
     return true;
 }
 
+
+static const char *reshade_effect_filename(const char *path) {
+    if (!path) return "";
+    const char *slash = strrchr(path, '/');
+    const char *backslash = strrchr(path, '\\');
+    if (!slash || (backslash && backslash > slash)) slash = backslash;
+    return slash ? slash + 1 : path;
+}
+
+static bool reshade_is_mxao_effect(const char *path) {
+    return same_text_ci(reshade_effect_filename(path), "MartysMods_MXAO.fx");
+}
+
+static bool reshade_mxao_has_manual_fov(
+    const MhguReshadePresetPreprocessorDefinition *definitions,
+    size_t definition_count) {
+    for (size_t i = 0; definitions && i < definition_count; ++i) {
+        const MhguReshadePresetPreprocessorDefinition *definition = &definitions[i];
+        if (!strcmp(definition->name, "_MARTYSMODS_GLOBAL_FOV") &&
+            (!definition->section[0] ||
+             same_text_ci(definition->section, "MartysMods_MXAO.fx")))
+            return true;
+    }
+    return false;
+}
+
+static bool reshade_effect_uses_automatic_mxao_fov(
+    const char *effect_path,
+    const MhguReshadePresetPreprocessorDefinition *definitions,
+    size_t definition_count) {
+    return reshade_is_mxao_effect(effect_path) &&
+        !reshade_mxao_has_manual_fov(definitions, definition_count);
+}
+
+/* Exact vertical FOV emitted by camera_fovy; it already includes app FOV and Vert+. */
+static float reshade_live_projection_fov(bool *used_fallback) {
+    float degrees = config_last_projection_fovy_degrees();
+    bool fallback = !isfinite(degrees) || degrees <= 1.0f || degrees >= 179.0f;
+    if (fallback) degrees = 60.0f;
+    degrees = floorf(degrees * 1000.0f + 0.5f) / 1000.0f;
+    if (used_fallback) *used_fallback = fallback;
+    return degrees;
+}
+
+/* Called once per backend_present before the single transient Vulkan uniform upload. */
+static void reshade_update_framecount_uniforms(void) {
+    if (!g_reshade.framecount_uniform_count) return;
+
+    const uint64_t frame = g_reshade.frame_count;
+    const uint32_t numeric_value = (uint32_t)(frame % UINT32_MAX);
+    for (size_t i = 0; i < g_reshade.framecount_uniform_count; ++i) {
+        const ReshadeFrameCountUniform *uniform = &g_reshade.framecount_uniforms[i];
+        if (!g_reshade.uniform_data ||
+            uniform->offset > g_reshade.uniform_size ||
+            sizeof(uint32_t) > g_reshade.uniform_size - uniform->offset ||
+            uniform->size != sizeof(uint32_t)) {
+            diag_log_detail("[shader][reshade][detail] framecount update rejected name=%s offset=%u size=%u uniform_bytes=%zu reason=out-of-range-or-invalid-size\n",
+                            uniform->name, uniform->offset, uniform->size, g_reshade.uniform_size);
+            continue;
+        }
+
+        uint32_t value = numeric_value;
+        switch (uniform->kind) {
+        case MHGU_RESHADEFX_FRAMECOUNT_BOOL:
+            value = (frame % 2u) == 0u ? 1u : 0u;
+            break;
+        case MHGU_RESHADEFX_FRAMECOUNT_INT:
+        case MHGU_RESHADEFX_FRAMECOUNT_UINT:
+            break;
+        case MHGU_RESHADEFX_FRAMECOUNT_FLOAT: {
+            const float float_value = (float)numeric_value;
+            memcpy(g_reshade.uniform_data + uniform->offset, &float_value, sizeof(float_value));
+            continue;
+        }
+        default:
+            continue;
+        }
+        memcpy(g_reshade.uniform_data + uniform->offset, &value, sizeof(value));
+    }
+
+    if (frame == 0 || frame % 300u == 0u) {
+        diag_log_detail("[shader][reshade][detail] framecount update frame=%llu uniforms=%zu bool_parity=even-is-true staging=cpu-shadow-before-transient-copy\n",
+                        (unsigned long long)frame, g_reshade.framecount_uniform_count);
+    }
+    ++g_reshade.frame_count;
+}
+
 static bool compile_effect_runtime(const char *source_path, const char *root,
                                    TexBackend *input,
                                    const char *const *extra_include_paths,
@@ -3674,11 +3773,16 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                                    size_t extra_texture_count,
                                    const MhguReshadePresetParameter *preset_parameters,
                                    size_t preset_parameter_count,
+                                   const MhguReshadePresetPreprocessorDefinition *preset_preprocessor_definitions,
+                                   size_t preset_preprocessor_definition_count,
+                                   float automatic_mxao_fov_degrees,
+                                   bool automatic_mxao_fov_fallback,
                                    const char *const *selected_techniques,
                                    const uint32_t *selected_orders,
                                    size_t selected_count,
                                    char *reason, size_t reason_capacity) {
     const size_t passes_before = g_reshade.pass_count;
+    const size_t framecount_uniforms_before = g_reshade.framecount_uniform_count;
     diag_log_detail("[shader][reshade][detail] FX compile begin source=%s input=%ux%u format=%d include_paths=%zu texture_paths=%zu preset_parameters=%zu selected_techniques=%zu compiler=vendored-ReShadeFX/Vulkan-SPIR-V preprocessor=__RESHADE__:60800 renderer/gpu/color environment supplied from Vulkan device\n",
                     source_path ? source_path : "", input ? input->width : 0,
                     input ? input->height : 0, input ? input->format : 0,
@@ -3700,6 +3804,11 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     if (preset_parameter_count > MHGU_RESHADE_PRESET_MAX_PARAMETERS ||
         (preset_parameter_count && !preset_parameters)) {
         snprintf(reason, reason_capacity, "preset has too many runtime parameters");
+        return false;
+    }
+    if (preset_preprocessor_definition_count > MHGU_RESHADE_PRESET_MAX_PREPROCESSOR_DEFINITIONS ||
+        (preset_preprocessor_definition_count && !preset_preprocessor_definitions)) {
+        snprintf(reason, reason_capacity, "preset has too many PreprocessorDefinitions entries");
         return false;
     }
     snprintf(effect_directory, sizeof effect_directory, "%s", source_path ? source_path : "");
@@ -3751,10 +3860,76 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
                     environment.application_id, environment.buffer_width, environment.buffer_height,
                     input->format, environment.buffer_color_format,
                     environment.buffer_color_bit_depth, environment.buffer_color_space);
+    MhguReshadeFxMacroDefinition *effective_macros = (MhguReshadeFxMacroDefinition *)calloc(
+        preset_preprocessor_definition_count + 1, sizeof(MhguReshadeFxMacroDefinition));
+    if (!effective_macros) {
+        snprintf(reason, reason_capacity, "could not allocate effect preprocessor definitions");
+        return false;
+    }
+    size_t effective_macro_count = 0;
+    const char *effect_filename = reshade_effect_filename(source_path);
+    bool macro_fov_defined = false;
+    /* Per-effect definitions are inserted before root definitions, matching ReShade. */
+    for (int scope = 0; scope < 2; ++scope) {
+        for (size_t i = 0; i < preset_preprocessor_definition_count; ++i) {
+            const MhguReshadePresetPreprocessorDefinition *definition =
+                &preset_preprocessor_definitions[i];
+            const bool applies = scope == 0
+                ? definition->section[0] && same_text_ci(definition->section, effect_filename)
+                : !definition->section[0];
+            if (!applies) continue;
+            bool duplicate = false;
+            for (size_t j = 0; j < effective_macro_count; ++j)
+                if (!strcmp(effective_macros[j].name, definition->name)) {
+                    duplicate = true;
+                    break;
+                }
+            if (duplicate) {
+                diag_log_detail("[shader][reshade][detail] FX macro precedence source=%s name=%s scope=%s result=shadowed\n",
+                                source_path, definition->name, scope == 0 ? "effect" : "root");
+                continue;
+            }
+            effective_macros[effective_macro_count++] = (MhguReshadeFxMacroDefinition){
+                definition->name, definition->value
+            };
+            if (!strcmp(definition->name, "_MARTYSMODS_GLOBAL_FOV"))
+                macro_fov_defined = true;
+            diag_log_detail("[shader][reshade][detail] FX macro resolved source=%s scope=%s name=%s value=%s origin=%s\n",
+                            source_path, scope == 0 ? "effect" : "root",
+                            definition->name, definition->value,
+                            scope == 0 ? "Manual Override (effect)" : "Manual Override (root)");
+        }
+    }
+
+    char automatic_fov_text[32] = {0};
+    if (reshade_is_mxao_effect(source_path) && !macro_fov_defined) {
+        if (!isfinite(automatic_mxao_fov_degrees) ||
+            automatic_mxao_fov_degrees <= 1.0f || automatic_mxao_fov_degrees >= 179.0f)
+            automatic_mxao_fov_degrees = 60.0f;
+        snprintf(automatic_fov_text, sizeof automatic_fov_text, "%.3f",
+                 automatic_mxao_fov_degrees);
+        effective_macros[effective_macro_count++] = (MhguReshadeFxMacroDefinition){
+            "_MARTYSMODS_GLOBAL_FOV", automatic_fov_text
+        };
+        diag_log_detail("[shader][reshade][detail] MXAO FOV macro source=%s degrees=%s compile=automatic\n",
+                        automatic_mxao_fov_fallback ? "Fallback 60 degrees" : "Automatic projection FOV",
+                        automatic_fov_text);
+    } else if (reshade_is_mxao_effect(source_path) && macro_fov_defined) {
+        for (size_t i = 0; i < effective_macro_count; ++i) {
+            if (!strcmp(effective_macros[i].name, "_MARTYSMODS_GLOBAL_FOV")) {
+                diag_log_detail("[shader][reshade][detail] MXAO FOV macro source=Manual Override value=%s\n",
+                                effective_macros[i].value);
+                break;
+            }
+        }
+    }
+
     char diagnostic[4096] = {0};
     MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(source_path, &environment,
                                                          include_paths, include_count,
+                                                         effective_macros, effective_macro_count,
                                                          diagnostic, sizeof diagnostic);
+    free(effective_macros);
     if (!effect) {
         snprintf(reason, reason_capacity, "FX compiler: %.3800s",
                  diagnostic[0] ? diagnostic : "unknown compiler error");
@@ -3863,6 +4038,48 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
             goto done;
         }
 
+        for (size_t uniform_index = 0;
+             uniform_index < mhgu_reshade_fx_uniform_count(effect);
+             ++uniform_index) {
+            MhguReshadeFxUniformInfo uniform_info = {0};
+            if (!mhgu_reshade_fx_get_uniform(effect, uniform_index, &uniform_info)) {
+                g_reshade.uniform_data = storage;
+                snprintf(reason, reason_capacity, "could not inspect FX uniform %zu", uniform_index);
+                goto done;
+            }
+            diag_log_detail("[shader][reshade][detail] uniform name=%s source=%s type=%d rows=%u columns=%u offset=%u size=%u annotation_count=%u\n",
+                            uniform_info.name,
+                            uniform_info.source[0] ? uniform_info.source : "<none>",
+                            uniform_info.scalar_type, uniform_info.rows, uniform_info.columns,
+                            uniform_info.offset, uniform_info.size, uniform_info.annotation_count);
+            if (strcmp(uniform_info.source, "framecount") != 0) continue;
+            if (uniform_info.frame_count_kind == MHGU_RESHADEFX_FRAMECOUNT_UNSUPPORTED) {
+                diag_log_detail("[shader][reshade][detail] framecount uniform unsupported name=%s type=%d shape=%ux%u size=%u\n",
+                                uniform_info.name, uniform_info.scalar_type,
+                                uniform_info.rows, uniform_info.columns, uniform_info.size);
+                continue;
+            }
+            if (uniform_info.offset > local_uniform_size ||
+                uniform_info.size > local_uniform_size - uniform_info.offset ||
+                uniform_info.offset > UINT32_MAX - aligned ||
+                g_reshade.framecount_uniform_count >= RESHADE_MAX_FRAMECOUNT_UNIFORMS) {
+                g_reshade.uniform_data = storage;
+                snprintf(reason, reason_capacity,
+                         "FRAMECOUNT uniform '%s' exceeds runtime metadata or storage limits",
+                         uniform_info.name);
+                goto done;
+            }
+            ReshadeFrameCountUniform *frame_uniform =
+                &g_reshade.framecount_uniforms[g_reshade.framecount_uniform_count++];
+            frame_uniform->offset = (uint32_t)(aligned + uniform_info.offset);
+            frame_uniform->size = uniform_info.size;
+            frame_uniform->kind = uniform_info.frame_count_kind;
+            snprintf(frame_uniform->name, sizeof frame_uniform->name, "%s", uniform_info.name);
+            diag_log_detail("[shader][reshade][detail] framecount uniform registered name=%s source=%s kind=%d local_offset=%u combined_offset=%u size=%u\n",
+                            uniform_info.name, uniform_info.source, uniform_info.frame_count_kind,
+                            uniform_info.offset, frame_uniform->offset, frame_uniform->size);
+        }
+
         const char *effect_filename = strrchr(source_path, '/');
         const char *backslash = strrchr(source_path, '\\');
         if (!effect_filename || (backslash && backslash > effect_filename))
@@ -3964,6 +4181,7 @@ static bool compile_effect_runtime(const char *source_path, const char *root,
     ok = true;
 
 done:
+    if (!ok) g_reshade.framecount_uniform_count = framecount_uniforms_before;
     if (ok) {
         size_t compute_passes_added = 0;
         for (size_t i = passes_before; i < g_reshade.pass_count; ++i)
@@ -4061,6 +4279,8 @@ void vk_reshade_poll(TexBackend *input) {
     static char preset_search_path_storage[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS][MHGU_RESHADE_PRESET_PATH_MAX];
     static char preset_texture_path_storage[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS][MHGU_RESHADE_PRESET_PATH_MAX];
     static MhguReshadePresetParameter preset_parameter_storage[MHGU_RESHADE_PRESET_MAX_PARAMETERS];
+    static MhguReshadePresetPreprocessorDefinition preset_preprocessor_definition_storage[
+        MHGU_RESHADE_PRESET_MAX_PREPROCESSOR_DEFINITIONS];
     static uint64_t preset_cache_generation = 0;
     MhguReshadePresetTechnique *preset_items = preset_item_storage;
     char (*preset_search_paths)[MHGU_RESHADE_PRESET_PATH_MAX] = preset_search_path_storage;
@@ -4068,7 +4288,7 @@ void vk_reshade_poll(TexBackend *input) {
     const char *preset_search_path_ptrs[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS];
     const char *preset_texture_path_ptrs[MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS];
     size_t preset_count = 0, preset_search_path_count = 0, preset_texture_path_count = 0;
-    size_t preset_parameter_count = 0;
+    size_t preset_parameter_count = 0, preset_preprocessor_definition_count = 0;
     char preset_error[2048] = {0};
     int preset_result = 0;
     if (valid_preset && preset_ok) {
@@ -4079,7 +4299,10 @@ void vk_reshade_poll(TexBackend *input) {
             preset_texture_paths, MHGU_RESHADE_PRESET_MAX_SEARCH_PATHS,
             &preset_texture_path_count,
             preset_parameter_storage, MHGU_RESHADE_PRESET_MAX_PARAMETERS,
-            &preset_parameter_count, &preset_cache_generation,
+            &preset_parameter_count,
+            preset_preprocessor_definition_storage,
+            MHGU_RESHADE_PRESET_MAX_PREPROCESSOR_DEFINITIONS,
+            &preset_preprocessor_definition_count, &preset_cache_generation,
             preset_error, sizeof preset_error);
         for (size_t i = 0; i < preset_search_path_count; ++i)
             preset_search_path_ptrs[i] = preset_search_paths[i];
@@ -4089,6 +4312,29 @@ void vk_reshade_poll(TexBackend *input) {
         key = reshade_hash_bytes(key, &preset_cache_generation, sizeof preset_cache_generation);
         if (preset_result <= 0)
             key = reshade_hash_string(key, preset_error);
+    }
+
+    bool automatic_mxao_fov_fallback = false;
+    bool use_automatic_mxao_fov = false;
+    if (valid_effect && source_ok) {
+        use_automatic_mxao_fov = reshade_effect_uses_automatic_mxao_fov(source_path, NULL, 0);
+    } else if (valid_preset && preset_result > 0) {
+        for (size_t i = 0; i < preset_count; ++i) {
+            if (reshade_effect_uses_automatic_mxao_fov(
+                    preset_items[i].effect_path,
+                    preset_preprocessor_definition_storage,
+                    preset_preprocessor_definition_count)) {
+                use_automatic_mxao_fov = true;
+                break;
+            }
+        }
+    }
+    float automatic_mxao_fov_degrees = 0.0f;
+    if (use_automatic_mxao_fov) {
+        automatic_mxao_fov_degrees = reshade_live_projection_fov(&automatic_mxao_fov_fallback);
+        char fov_key[32] = {0};
+        snprintf(fov_key, sizeof fov_key, "%.3f", automatic_mxao_fov_degrees);
+        key = reshade_hash_string(key, fov_key);
     }
 
     /* Keep the base preset/effect key separate from external-image metadata. When a
@@ -4200,6 +4446,18 @@ void vk_reshade_poll(TexBackend *input) {
             diag_log_detail("[shader][reshade][detail] preset value section=%s name=%s value=%s\n",
                             parameter->section, parameter->name, parameter->value);
         }
+        for (size_t i = 0; i < preset_preprocessor_definition_count; ++i) {
+            const MhguReshadePresetPreprocessorDefinition *definition =
+                &preset_preprocessor_definition_storage[i];
+            diag_log_detail("[shader][reshade][detail] preset preprocessor section=%s name=%s value=%s\n",
+                            definition->section[0] ? definition->section : "<root>",
+                            definition->name, definition->value);
+        }
+        if (use_automatic_mxao_fov) {
+            diag_log_detail("[shader][reshade][detail] MXAO FOV compile key degrees=%.3f source=%s\n",
+                            automatic_mxao_fov_degrees,
+                            automatic_mxao_fov_fallback ? "Fallback 60 degrees" : "Automatic projection FOV");
+        }
     }
 
     if (g_reshade.key_valid && g_reshade.key == key) {
@@ -4289,6 +4547,9 @@ void vk_reshade_poll(TexBackend *input) {
                     preset_search_path_ptrs, preset_search_path_count,
                     preset_texture_path_ptrs, preset_texture_path_count,
                     preset_parameter_storage, preset_parameter_count,
+                    preset_preprocessor_definition_storage,
+                    preset_preprocessor_definition_count,
+                    automatic_mxao_fov_degrees, automatic_mxao_fov_fallback,
                     selected_names, selected_orders, selected_count,
                     group_reason, sizeof group_reason);
             }
@@ -4347,6 +4608,9 @@ void vk_reshade_poll(TexBackend *input) {
                         preset_search_path_ptrs, preset_search_path_count,
                         preset_texture_path_ptrs, preset_texture_path_count,
                         preset_parameter_storage, preset_parameter_count,
+                        preset_preprocessor_definition_storage,
+                        preset_preprocessor_definition_count,
+                        automatic_mxao_fov_degrees, automatic_mxao_fov_fallback,
                         &selected_names[selected], &selected_orders[selected], 1,
                         technique_reason, sizeof technique_reason);
                 }
@@ -4465,8 +4729,12 @@ void vk_reshade_poll(TexBackend *input) {
     }
 
     g_reshade.target_scale_percent = 100u;
+    bool direct_mxao_fov_fallback = false;
+    const float direct_mxao_fov = reshade_is_mxao_effect(source_path)
+        ? reshade_live_projection_fov(&direct_mxao_fov_fallback) : 0.0f;
     if (!compile_effect_runtime(source_path, root, input, NULL, 0, NULL, 0,
-                                 NULL, 0, NULL, NULL, 0, reason, sizeof reason)) {
+                                 NULL, 0, NULL, 0, direct_mxao_fov, direct_mxao_fov_fallback,
+                                 NULL, NULL, 0, reason, sizeof reason)) {
         LOG("[shader][reshade] %s: %s; using stock presentation instead\n",
             relative, reason[0] ? reason : "unsupported effect");
         diag_log_detail("[shader][reshade][detail] effect compile failed name=%s reason=%s\n",
@@ -4950,6 +5218,8 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
         input->aspect != VK_IMAGE_ASPECT_COLOR_BIT || vk_framegen_enabled())
         return input;
 
+    /* One update per backend_present, before the transient Vulkan uniform copy. */
+    reshade_update_framecount_uniforms();
     TexBackend *scene_depth = g_reshade.needs_depth ? vk_present_depth_texture() : NULL;
     const bool scene_depth_available = scene_depth && scene_depth->image &&
         (scene_depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -4965,8 +5235,9 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
             if (scene_depth_available) {
                 LOG("[shader][reshade] scene DEPTH is available (%ux%u); depth-dependent techniques enabled\n",
                     scene_depth->width, scene_depth->height);
-                diag_log_detail("[shader][reshade][detail] depth input ready status=%s extent=%ux%u vk_format=%d samples=%u aspect=%#x levels=%u layers=%u view_mip=%u view_layer=%u msaa_dirty=%u\n",
-                                status ? status : "unknown", scene_depth->width, scene_depth->height,
+                diag_log_detail("[shader][reshade][detail] depth input ready status=%s color_extent=%ux%u depth_extent=%ux%u vk_format=%d samples=%u aspect=%#x levels=%u layers=%u view_mip=%u view_layer=%u msaa_dirty=%u\n",
+                                status ? status : "unknown", input->width, input->height,
+                                scene_depth->width, scene_depth->height,
                                 scene_depth->format, (unsigned)scene_depth->samples,
                                 (unsigned)scene_depth->aspect, scene_depth->levels, scene_depth->layers,
                                 vk_present_depth_level(), vk_present_depth_layer(),

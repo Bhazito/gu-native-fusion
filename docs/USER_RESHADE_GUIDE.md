@@ -122,7 +122,7 @@ The first frame after a depth-reading ReShade runtime becomes active also arms a
 
 ## MXAO diagnosis: FRAMECOUNT and camera FOV
 
-This section documents the current investigation on the `reshade-development` branch. It separates verified runtime limitations from planned work. The items described as planned below are **not available in the current runtime yet**.
+This section documents the ReShade runtime implementation on the `reshade-development` branch. The code changes are committed, but the required device build and visual validation have intentionally not been run yet.
 
 ### Why ADOF can work while MXAO is incorrect
 
@@ -134,12 +134,7 @@ A log line such as `depth=captured` or `depth input ready` confirms that the run
 
 The iMMERSE MXAO source declares a uniform using `source="framecount"` and uses frame parity when `SHADING_RATE=1` to alternate its half-resolution sampling pattern.
 
-The current runtime audit found:
-- The FX uniform metadata exposed to the Vulkan runtime does not yet include the annotation's `source` value.
-- Uniform storage is initialized when the effect is compiled.
-- The execution path copies that stored uniform block for rendering, but there is no dedicated generic update of `source="framecount"` immediately before each frame's ReShade passes.
-
-This means the Half Rate path cannot currently be assumed to receive a changing frame count. The planned runtime change is generic: expose uniform source metadata, update supported frame-count uniforms at the guest-frame boundary, and provide a consistent value to all passes within the same frame. The update must use frame-safe uniform storage so that the CPU does not overwrite data still in use by the GPU.
+The runtime now exposes the uniform's `source` annotation and registers scalar `bool`, `int`, `uint`, and `float` uniforms tagged `source="framecount"`. The CPU shadow storage is updated once at the ReShade presentation boundary, before one transient Vulkan copy is made for all passes. The counter starts at zero and advances once for each executed game presentation. Boolean parity follows ReShade: even values are true and odd values are false; integer/unsigned values use the upstream unsigned frame value modulo `UINT_MAX`, and float receives that value converted to float. A bounded summary is logged periodically, not per frame.
 
 **Diagnostic test before that fix:** run MXAO alone with:
 
@@ -171,14 +166,15 @@ The intended Manual Override is a per-effect preprocessor definition in the pres
 PreprocessorDefinitions=_MARTYSMODS_GLOBAL_FOV=75.0
 ```
 
-The value `75.0` is only an illustration in degrees, not a recommended value for MHGU. **This example does not currently override the macro in the app.** The current preset path retains INI settings and routes effect-section values through numeric-uniform application; it does not yet forward `PreprocessorDefinitions` to the ReShade FX preprocessor.
+The value `75.0` is only an illustration in degrees, not a recommended value for MHGU. The runtime now parses root and per-effect `PreprocessorDefinitions` separately and passes the resolved macro list to the FX preprocessor before source parsing. These values are not sent to the numeric-uniform setter.
 
-The planned implementation must:
-1. Parse global and per-effect preprocessor definitions separately from numeric uniform values.
-2. Define deterministic precedence: an explicit per-effect manual override takes priority; otherwise Automatic supplies the effective projection FOV; a validated 60-degree fallback is used only when the automatic value cannot be obtained.
-3. Apply definitions before FX preprocessing and use the same definitions for preset validation and runtime compilation.
-4. Include the effective macro set in the compile/runtime cache key so changes trigger recompilation only when required.
-5. Log the chosen FOV value and source (Automatic, Manual Override or fallback) on compile/configuration changes, not every frame.
+The implemented selection order is:
+1. Effect-specific preset definitions, such as `[MartysMods_MXAO.fx]`.
+2. Root preset definitions, applied to effects when no more-specific value exists.
+3. Automatic effective projection FOV for MXAO when no manual `_MARTYSMODS_GLOBAL_FOV` is defined.
+4. The shader's own default for non-MXAO effects or when no automatic macro is applicable.
+
+The same effect/root definitions and Automatic macro logic are used for preset validation and runtime compilation. The preset resolver's generation participates in the runtime key, and the rounded Automatic FOV value is also hashed so an actual projection-FOV change recompiles MXAO only when needed. Detailed Log reports the effective macro and its source on compile/selection changes.
 
 ### MXAO isolation checklist
 
@@ -187,11 +183,11 @@ The planned implementation must:
 3. Begin with `SHADING_RATE=0` to isolate temporal Half Rate behaviour.
 4. Check the depth status and pairing diagnostics, including colour/depth extents, format, mip/layer, sample count and any FSR mapping.
 5. Inspect the scene with static geometry and a clear contact-shadow case. AO should remain local to nearby geometry rather than darkening the whole image.
-6. After generic frame-count support is implemented, compare `SHADING_RATE=0` and `SHADING_RATE=1` while checking that the frame-count source advances once per guest frame.
+6. Compare `SHADING_RATE=0` and `SHADING_RATE=1` and confirm the frame-count source advances once per game presentation with an alternating parity pattern.
 7. Test Automatic FOV at more than one app FOV setting and confirm the logged macro reflects the effective projection. Then test the manual INI override and confirm it takes precedence.
 8. Re-enable ADOF and other techniques only after MXAO is independently correct.
 
-Do not use lower AO strength/radius as a substitute for fixing incorrect depth, projection or frame-count inputs. Do not treat a successful FX compile or executed pass count as visual validation.
+Do not use lower AO strength/radius as a substitute for fixing incorrect depth, projection or frame-count inputs. Do not treat a successful FX compile or executed pass count as visual validation. The current code change does not alter the depth-capture selection algorithm, forward-Z policy, UV orientation, DOF, FXAA, FSR or ReWild. Detailed Log now pairs the ReShade input colour extent with depth extent and retains format, aspect, samples, mip and layer metadata. The correct MXAO positions/normals and local AO appearance remain visual-validation requirements, not claims inferred from a `captured` status.
 
 ### Render-target memory and retries
 
