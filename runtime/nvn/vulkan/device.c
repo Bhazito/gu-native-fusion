@@ -1906,7 +1906,6 @@ void backend_present(NvnTexture *t) {
     } else {
         vk_present_depth_reset();
     }
-    vk_user_shader_hud_mask_upload(b);  // custom GLSL only; not an exact ReShade HUD separation
     b = vk_reshade_execute(vk_cmd(), b);  // execute multipass effects before the swapchain render pass
     overlay_user_textures_prepare(user_tex_view);
 #ifdef __ANDROID__

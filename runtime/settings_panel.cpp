@@ -2871,45 +2871,6 @@ static void request_reshade_library_scan() {
     }).detach();
 }
 
-// Save the preference next to active.txt so the runtime can restore it before the first HUD draw.
-static bool save_user_shader_hud_mask_protection(bool enabled) {
-    const auto dir = user_shader_directory();
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) {
-        LOG("[shader] could not create shader settings directory: %s\n", ec.message().c_str());
-        return false;
-    }
-    const auto marker = dir / "hud_mask_protection.txt";
-    const auto tmp = dir / "hud_mask_protection.txt.tmp";
-    std::FILE *f = std::fopen(tmp.string().c_str(), "wb");
-    if (!f) {
-        LOG("[shader] could not save HUD mask preference: %s\n", std::strerror(errno));
-        return false;
-    }
-    const char value[2] = {enabled ? '1' : '0', '\n'};
-    bool ok = std::fwrite(value, 1, sizeof value, f) == sizeof value;
-    if (std::fclose(f) != 0) ok = false;
-    if (!ok) {
-        std::remove(tmp.string().c_str());
-        LOG("[shader] could not write HUD mask preference\n");
-        return false;
-    }
-    if (std::remove(marker.string().c_str()) != 0 && errno != ENOENT) {
-        std::remove(tmp.string().c_str());
-        LOG("[shader] could not replace HUD mask preference: %s\n", std::strerror(errno));
-        return false;
-    }
-    if (std::rename(tmp.string().c_str(), marker.string().c_str()) != 0) {
-        std::remove(tmp.string().c_str());
-        LOG("[shader] could not commit HUD mask preference: %s\n", std::strerror(errno));
-        return false;
-    }
-    vk_user_shader_hud_mask_protection_set(enabled);
-    LOG("[shader] HUD mask protection %s\n", enabled ? "enabled" : "disabled");
-    return true;
-}
-
 static std::vector<std::string> enumerate_reshade_presets() {
     std::vector<std::string> names;
     std::error_code ec;
@@ -3033,7 +2994,6 @@ static bool save_user_shader_marker(const char *filename, const std::string &val
 static bool set_active_shader_system(const std::string &system) {
     if (system != "builtin" && system != "glsl" && system != "reshade") return false;
     if (!save_user_shader_marker("active_system.txt", system)) return false;
-    vk_user_shader_hud_capture_enable(system == "glsl" && !active_user_shader_name().empty());
     LOG("[shader] active renderer set to %s\n", system.c_str());
     return true;
 }
@@ -3303,21 +3263,6 @@ void user_shader_rows(std::vector<Row> &r) {
         }
         if (!shown) note(r, "shader.none", en_es("No GLSL .glsl shaders found in the shaders folder.",
                                                  "No se encontraron shaders GLSL .glsl en la carpeta shaders."));
-
-        Row hud_mask;
-        hud_mask.id = "shader.hud_mask_protection";
-        hud_mask.title = en_es("HUD Mask Protection", "Protección de HUD");
-        const bool hud_mask_enabled = vk_user_shader_hud_mask_protection_enabled();
-        hud_mask.value = hud_mask_enabled ? tr("On") : tr("Off");
-        hud_mask.toggle = hud_mask_enabled ? 1 : 0;
-        hud_mask.adjust = [](int d) { save_user_shader_hud_mask_protection(d > 0); };
-        hud_mask.activate = []() { save_user_shader_hud_mask_protection(!vk_user_shader_hud_mask_protection_enabled()); };
-        hud_mask.help = en_es(
-            "On: keeps HUD elements such as health and stamina bars, the minimap and touch controls clear of custom GLSL effects. "
-            "Off: custom GLSL also affects the HUD. Applied immediately and remembered.",
-            "Activado: mantiene elementos del HUD como las barras de vida y resistencia, el minimapa y los controles táctiles "
-            "fuera de los efectos GLSL personalizados. Desactivado: el GLSL también afecta al HUD. Se aplica al instante y se guarda.");
-        r.push_back(std::move(hud_mask));
 
         if (renderer == "glsl" && !selected_glsl.empty()) {
             action(r, "shader.parameters.open", en_es("Edit shader parameters", "Editar parámetros del shader"), []() {
