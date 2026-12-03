@@ -17,6 +17,7 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
 - [Graphics, audio and performance](#graphics-audio-and-performance)
 - [Custom GLSL and ReShade shaders](#custom-glsl-and-reshade-shaders)
   - [ReShade user guide](docs/USER_RESHADE_GUIDE.md)
+  - [MHGU ReWild SDR v2 preset](#mhgu-rewild-sdr-v2-preset)
   - [MXAO development: depth, FRAMECOUNT and FOV](#mxao-development-depth-framecount-and-fov)
 - [Mods, cheats and extra content](#mods-cheats-and-extra-content)
 - [Forge 2.0.0 plugin support](#forge-200-plugin-support)
@@ -212,18 +213,29 @@ ReShade render-target memory is guarded by a **256 MiB aggregate safety budget**
 
 See the [ReShade user guide](docs/USER_RESHADE_GUIDE.md) for import steps, path-qualified presets, runtime limits, performance guidance and Detailed Log troubleshooting. The [GLSL shader guide](docs/USER_GLSL_SHADERS.md) covers the separate single-pass GLSL workflow.
 
+### MHGU ReWild SDR v2 preset
+
+[**MHGU ReWild SDR v2 preset**](examples/MHGU_ReWild_SDR_v2.ini) adapts the eight techniques enabled by the user-provided `MH_Wilds ReWild SDR v2.ini`: AmbientLight, CAS, qUINT Lightroom, ContrastStretch, FakeHDR, PD80 Bloom, FGFX Large Scale Perceptual Obscurance/Irradiance and PD80 Color Gradients. The source INI's much larger `TechniqueSorting=` list is not copied as active effects; only its eight `Techniques=` entries are enabled.
+
+The preset uses package-qualified paths from the user's installed `fx shader.zip` collection. GShade effects use the `gshade-shaders/Shaders/` subfolder, while Lightroom resolves specifically to `qUINT-master/Shaders/qUINT_lightroom.fx`; this avoids duplicate-basename ambiguity.
+
+The source parameters are retained. The only runtime-specific substitutions are static values for source annotations that the Android runtime does not animate yet: AmbientLight's `AL_t` ping-pong value is fixed at zero, and the `frametime` values are fixed at **16.666667 ms** for a 60 FPS target. Those timing values do not follow a changed FPS cap automatically. The original Bloom quality macro (`BLOOM_QUALITY_0_TO_2=1`) and LSPO auto-gain disable macro are preserved.
+
+This is a visual-style port, not a lightweight preset. AmbientLight, FGFX LSPO and PD80 Bloom use multi-pass processing; it avoids the extreme MXAO IDGAF sample preset but has not yet been benchmarked against it on-device. The preset intentionally does not enable MXAO, ADOF, WatchDogs Tonemapping or Clarity.
+
 ### MXAO development: depth, FRAMECOUNT and FOV
 
-The `reshade-development` branch tracks the current investigation into the iMMERSE `MartysMods_MXAO.fx` integration. The following items are **under development**, not completed features of the current Android runtime.
+The `reshade-development` branch now includes the runtime integration work for the iMMERSE `MartysMods_MXAO.fx` path:
 
-- **Frame-count uniforms:** the current ReShade FX reflection exposes basic uniform metadata but does not yet provide a runtime update path for the `source="framecount"` annotation. The preset uniform block is prepared when an effect is compiled and is copied for execution without a dedicated per-frame frame-count update. This is important to MXAO when `SHADING_RATE=1` (Half Rate), because the shader uses frame parity to alternate its sampling pattern.
-- **Depth and reconstruction:** a `captured` depth status confirms that a depth image was bound; it does not, by itself, prove that its values, frame pairing, orientation, mip/layer, projection parameters or reconstructed surface normals are correct. ADOF working normally does not establish that MXAO's position/normal reconstruction is correct.
-- **FOV macro:** iMMERSE defines `_MARTYSMODS_GLOBAL_FOV` in `mmx_camera.fxh` with a default of `60.0` degrees. This is a compile-time macro, not an ordinary runtime uniform. The current preset path does not yet translate `PreprocessorDefinitions` into effect-specific compiler definitions, so adding that key to an INI does **not** currently change the MXAO macro.
-- **Automatic and manual FOV:** the intended implementation is to derive the effective projection FOV from MHGU's camera projection path for Automatic mode, with a per-effect INI macro override for Manual mode. The app's camera-distance control must not be treated as an FOV change unless it actually modifies the projection matrix.
+- **FRAMECOUNT:** scalar 32-bit `bool`, `int`, `uint` and `float` uniforms annotated with `source="framecount"` are registered by reflected metadata. The counter is staged once per ReShade presentation before the single transient Vulkan uniform upload. This supports the frame-parity branch used by MXAO Half Rate.
+- **Projection FOV:** Automatic `_MARTYSMODS_GLOBAL_FOV` is derived from the effective vertical FOV recorded by `camera_fovy()`, after the app's projection changes. It is expressed in degrees; it is not calculated as a guessed `60 × Display.FOV` multiplier. A per-effect or root `PreprocessorDefinitions` value can override it.
+- **Depth diagnostics:** Detailed Log records the paired scene colour/depth extents, Vulkan format, aspect, samples, mip/layer and capture source. A `captured` status proves that a depth image was bound, not that every sampled depth value or reconstructed world-space normal is correct.
 
-For diagnosis before the runtime work is complete, test MXAO by itself with `SHADING_RATE=0` (Full Rate). This avoids relying on the Half Rate frame alternation and helps isolate that part of the pipeline; it is a diagnostic setting, not a confirmed fix. Do not assume that changing MXAO radius or AO amount can correct a mismatched depth/projection input.
+The uploaded MHGU ReShade test log for app build **1.0.1.4 (19)** recorded a 4/4-pass MXAO Full Rate execution (including two compute passes), one registered FRAMECOUNT uniform, a captured 1816×836 depth input and `output_active=1`. With `Display.FOV=1.45`, the automatic MXAO macro was logged as **58.000 degrees**. These records confirm that the runtime path executed in that test scene; they do not establish correct depth reconstruction in every scene or HUD separation.
 
-The development scope is to add generic `source="framecount"` handling, correct depth/reconstruction diagnostics, automatic effective-FOV injection, and a documented per-effect `PreprocessorDefinitions` override with explicit precedence and compile-cache invalidation. Until those changes are implemented and tested on-device, treat Half Rate and manual MXAO FOV overrides as unvalidated.
+The user subsequently confirmed that the MXAO MAX/IDGAF test produces a clearly visible effect, but with a substantial performance cost. The ReWild example above is an alternative colour/obscurance stack; its performance must also be measured because it contains several multi-pass effects.
+
+Keep the depth limitation explicit: the current work does not replace the depth-capture pairing heuristic or add a separate depth prepass, and it does not split the ReShade colour image into world and HUD layers. Do not interpret pass execution, a `captured` status or a plausible ADOF result as proof that MXAO depth linearization and normal reconstruction are universally correct.
 
 ## Mods, cheats and extra content
 
