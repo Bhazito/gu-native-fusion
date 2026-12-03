@@ -120,9 +120,55 @@ With Detailed Log enabled, `[vk-texbind]` records the first occurrence of each u
 
 The first frame after a depth-reading ReShade runtime becomes active also arms a bounded `[vk-pass-order]` capture; it is flushed at the following presentation boundary. It records at most 192 passes from that one guest frame, including their order, attachment IDs and dimensions, draw-state counts, up to four fragment-shader code addresses and up to six fragment-stage sampled texture IDs per pass. Counts above the stored samples are represented as 5+ shaders and 7+ textures. This is a one-shot diagnostic per app process, not an automatic HUD classifier. `models_hint` is a renderer/MSAA hint only and must not be treated as a world/UI label. Match pass texture IDs against `[vk-texbind]` and `[vk-texlabel]` before drawing conclusions.
 
+## MHGU ReWild SDR v2 adaptation
+
+The repository example `examples/MHGU_ReWild_SDR_v2.ini` adapts the eight techniques enabled by the user-provided `MH_Wilds ReWild SDR v2.ini`. It does not activate the source preset's long optional `TechniqueSorting=` catalogue.
+
+### Enabled effect stack
+
+| Effect | Package-qualified source | Purpose in the source preset |
+| --- | --- | --- |
+| AmbientLight | `gshade-shaders/Shaders/AmbientLight.fx` | Multi-pass ambient light, adaptive response and dirt contribution |
+| ContrastAdaptiveSharpen | `gshade-shaders/Shaders/CAS.fx` | Contrast-adaptive sharpening |
+| Lightroom | `qUINT-master/Shaders/qUINT_lightroom.fx` | Global and per-colour grading, shadow/highlight curves and vignette controls |
+| ContrastStretch | `gshade-shaders/Shaders/ContrastStretch.fx` | Multi-range contrast shaping |
+| FakeHDR | `gshade-shaders/Shaders/FakeHDR.fx` | Local HDR-style contrast |
+| prod80_02_Bloom | `gshade-shaders/Shaders/PD80_02_Bloom.fx` | Bloom and luminance adaptation |
+| FGFXLSPOIrr | `gshade-shaders/Shaders/FGFXLargeScalePerceptualObscuranceIrradiance.fx` | Large-scale perceptual obscurance/irradiance shading |
+| prod80_04_ColorGradient | `gshade-shaders/Shaders/PD80_04_Color_Gradients.fx` | Separate shadow and highlight colour gradients |
+
+The paths are suffixes beneath the uploaded `fx shader.zip` package's internal `fx shader/` directory. Lightroom is explicitly resolved from `qUINT-master`; GShade paths are explicit because some of the same effect basenames also exist in other installed collections. Preserve the ZIP's nested folders when importing it. The exact eight FX files and their direct include dependencies were present in the user's uploaded shader archive when this example was prepared.
+
+### Android-specific source-annotation substitutions
+
+The current runtime updates scalar `source="framecount"` uniforms, but it does not yet animate ReShade `source="frametime"` or `source="pingpong"` annotations. The example therefore applies the following static compatibility values:
+
+| Effect uniform | Preset value | Meaning |
+| --- | ---: | --- |
+| `AmbientLight.fx: AL_t` | `0,0` | Holds the ping-pong input at zero; AmbientLight's time-varying component is not animated |
+| `PD80_02_Bloom.fx: frametime` | `16.666667` | Fixed 60 FPS frame duration in milliseconds for bloom's luminance adaptation |
+| `FGFXLargeScalePerceptualObscuranceIrradiance.fx: FrameTime` | `16.666667` | Fixed time input for the effect's time-derived noise seed |
+| `PD80_04_Color_Gradients.fx: Frametime` | `16.666667` | Fixed 60 FPS frame duration in milliseconds for its luminance adaptation |
+
+These are explicit static overrides, not dynamic timing support. The example matches the 60 FPS setting in the supplied MHGU test configuration. When using a different frame cap, update each `frametime`/`FrameTime` value to approximately `1000 / target_FPS` milliseconds. The original preset's `BLOOM_QUALITY_0_TO_2=1` and `LSPOIRR_AUTO_GAIN_ENABLED=0` definitions are retained; disabling LSPO auto gain also avoids activating its optional frame-time-dependent history path.
+
+### Performance and validation
+
+This preset is not a lite profile. AmbientLight has repeated blur/illumination work, FGFX LSPO contains a large multi-pass chain, and PD80 Bloom also has multiple passes. It avoids the 320-sample MXAO IDGAF path, but there is no on-device benchmark yet showing that the complete ReWild stack is faster on a given GPU.
+
+For a controlled first test:
+
+1. Import the user's `fx shader.zip` package while preserving its folder structure.
+2. Import `examples/MHGU_ReWild_SDR_v2.ini` as a preset.
+3. Confirm that all eight techniques resolve to the package-qualified files rather than another duplicate basename.
+4. Check Detailed Log for the loaded/skipped technique counts, actual pass count, target bytes, internal scale and first-frame execution result.
+5. Compare frame pacing after the initial compile hitch, in the same gameplay area and at the same render scale/FPS cap used for the MXAO test.
+
+The example intentionally does not enable MXAO, ADOF, WatchDogs Tonemapping or Clarity; its obscurance component is FGFX LSPO. The new INI has been generated from the supplied source values and checked against the ZIP's source files/includes, but it has not yet been compiled or visually validated on-device. Treat the first game test as validation, not as a guaranteed drop-in reproduction of Monster Hunter Wilds rendering.
+
 ## MXAO diagnosis: FRAMECOUNT and camera FOV
 
-This section documents the ReShade runtime implementation on the `reshade-development` branch. The code changes are committed, but the required device build and visual validation have intentionally not been run yet.
+This section documents the ReShade runtime implementation on the `reshade-development` branch. The user-provided MHGU build log for app version `1.0.1.4 (19)` confirms that the MXAO Full Rate preset loaded and executed all four passes, registered its FRAMECOUNT uniform, and ran with a captured 1816×836 depth input. The log also records automatic MXAO FOV at 58.000 degrees for `Display.FOV=1.45`. This verifies that the runtime path executed in that test scene, not that depth reconstruction is correct in every scene.
 
 ### Why ADOF can work while MXAO is incorrect
 
@@ -136,14 +182,14 @@ The iMMERSE MXAO source declares a uniform using `source="framecount"` and uses 
 
 The runtime now exposes the uniform's `source` annotation and registers scalar `bool`, `int`, `uint`, and `float` uniforms tagged `source="framecount"`. The CPU shadow storage is updated once at the ReShade presentation boundary, before one transient Vulkan copy is made for all passes. The counter starts at zero and advances once for each executed game presentation. Boolean parity follows ReShade: even values are true and odd values are false; integer/unsigned values use the upstream unsigned frame value modulo `UINT_MAX`, and float receives that value converted to float. A bounded summary is logged periodically, not per frame.
 
-**Diagnostic test before that fix:** run MXAO alone with:
+For a low-confounder diagnostic, run MXAO alone with:
 
 ```ini
 [MartysMods_MXAO.fx]
 SHADING_RATE=0
 ```
 
-Full Rate removes the Half Rate frame-alternation dependency and helps isolate the temporal sampling path. Compare it with Half Rate only after frame-count support is implemented. Full Rate is a diagnostic configuration and may cost more GPU time; it is not, by itself, proof that depth reconstruction is correct.
+Full Rate removes the alternating checkerboard dependency and is useful for isolating depth/reconstruction issues. The runtime now registers generic scalar `source="framecount"` uniforms and stages their values once per ReShade presentation before the transient Vulkan uniform upload. In the supplied build log, `FRAMECOUNT` was registered and the first update at frame zero was recorded; the log also showed 4/4 MXAO passes executing. To validate Half Rate's temporal parity on a later test, check the sampled frame-count summaries across multiple intervals and compare a stationary camera view for flicker. Full Rate may cost more GPU time and is not, by itself, proof that depth reconstruction is correct.
 
 ### MXAO FOV: automatic projection value and manual INI override
 
@@ -206,7 +252,8 @@ For initial testing:
 - Enable only a small number of techniques.
 - Add depth effects such as MXAO or DOF after confirming scene-depth capture.
 - Avoid stacking multiple DOF, sharpen or tonemap effects until the basic preset is stable.
-- Watch the loaded/skipped technique counts, target bytes, internal scale and depth status in Detailed Log.
+- Treat the ReWild SDR v2 example as a multi-pass stack, not a lightweight preset; AmbientLight, FGFX LSPO and PD80 Bloom account for substantial work even though MXAO is not enabled.
+- Watch the loaded/skipped technique counts, actual pass count, target bytes, internal scale and depth status in Detailed Log.
 - If a preset hits the memory budget, remove or disable heavy effects before raising limits. Do not raise the fixed safety budget just to force a preset to load.
 
 ## Detailed Log and troubleshooting
