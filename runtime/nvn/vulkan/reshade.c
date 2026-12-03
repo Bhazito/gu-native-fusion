@@ -176,6 +176,107 @@ static ReshadeLoggedEvent g_reshade_logged_events[RESHADE_MAX_PASSES * 2];
 static size_t g_reshade_logged_event_count;
 static uint64_t g_reshade_logged_event_key;
 
+typedef struct {
+    bool valid;
+    VkImage image;
+    uint32_t width, height;
+    VkFormat format;
+    uint64_t interval_clears;
+    uint64_t total_clears;
+} ReshadeStencilClearTargetStats;
+
+typedef struct {
+    bool enabled;
+    bool runtime_key_valid;
+    uint64_t runtime_key;
+    uint64_t interval_start_ns;
+    uint64_t interval_clears;
+    uint64_t total_clears;
+    ReshadeStencilClearTargetStats targets[RESHADE_MAX_STENCIL_TARGETS];
+} ReshadeStencilClearStats;
+
+static ReshadeStencilClearStats g_reshade_stencil_clear_stats;
+
+/* Diagnostics only: the Vulkan clear command is always recorded by execute_pass.
+   Detailed logging reports resource changes and five-second command-count summaries. */
+static void reshade_stencil_clear_summary(uint64_t now_ns, const char *reason) {
+    ReshadeStencilClearStats *stats = &g_reshade_stencil_clear_stats;
+    if (!stats->interval_clears) return;
+
+    const uint64_t elapsed_ns = now_ns >= stats->interval_start_ns
+        ? now_ns - stats->interval_start_ns : 0;
+    diag_log_detail("[shader][reshade][detail] stencil clear interval reason=%s duration_ms=%.1f recorded_commands=%llu runtime_total=%llu\n",
+                    reason ? reason : "periodic", elapsed_ns / 1e6,
+                    (unsigned long long)stats->interval_clears,
+                    (unsigned long long)stats->total_clears);
+    for (size_t i = 0; i < RESHADE_MAX_STENCIL_TARGETS; ++i) {
+        ReshadeStencilClearTargetStats *target = &stats->targets[i];
+        if (!target->interval_clears) continue;
+        diag_log_detail("[shader][reshade][detail] stencil clear target interval index=%zu recorded_commands=%llu runtime_total=%llu image=%#llx extent=%ux%u format=%d\n",
+                        i, (unsigned long long)target->interval_clears,
+                        (unsigned long long)target->total_clears,
+                        (unsigned long long)(uintptr_t)target->image,
+                        target->width, target->height, (int)target->format);
+        target->interval_clears = 0;
+    }
+    stats->interval_clears = 0;
+    stats->interval_start_ns = now_ns;
+}
+
+static void reshade_stencil_clear_record(const ReshadePass *pass,
+                                         const TexBackend *target) {
+    ReshadeStencilClearStats *stats = &g_reshade_stencil_clear_stats;
+    if (!diag_detailed_log_enabled()) {
+        stats->enabled = false;
+        return;
+    }
+    if (!pass || !target || !target->image) return;
+
+    const uint64_t now_ns = plat_now_ns();
+    if (!stats->enabled) {
+        memset(stats, 0, sizeof *stats);
+        stats->enabled = true;
+    }
+    if (!stats->runtime_key_valid || stats->runtime_key != g_reshade.key) {
+        reshade_stencil_clear_summary(now_ns, "runtime-change");
+        memset(stats->targets, 0, sizeof stats->targets);
+        stats->runtime_key = g_reshade.key;
+        stats->runtime_key_valid = true;
+        stats->interval_start_ns = 0;
+        stats->interval_clears = 0;
+        stats->total_clears = 0;
+    }
+
+    const int32_t index = pass->stencil_target_index;
+    if (index < 0 || (size_t)index >= RESHADE_MAX_STENCIL_TARGETS) return;
+    ReshadeStencilClearTargetStats *state = &stats->targets[index];
+    const bool changed = !state->valid || state->image != target->image ||
+        state->width != target->width || state->height != target->height ||
+        state->format != target->format;
+    if (changed) {
+        reshade_stencil_clear_summary(now_ns, "target-state-change");
+        diag_log_detail("[shader][reshade][detail] stencil target state changed event=%s index=%d image=%#llx extent=%ux%u format=%d first_technique=%s first_pass=%s\n",
+                        state->valid ? "resource-or-extent-format" : "first-use", index,
+                        (unsigned long long)(uintptr_t)target->image,
+                        target->width, target->height, (int)target->format,
+                        pass->technique_name, pass->pass_name);
+        state->valid = true;
+        state->image = target->image;
+        state->width = target->width;
+        state->height = target->height;
+        state->format = target->format;
+    }
+
+    if (!stats->interval_clears) stats->interval_start_ns = now_ns;
+    ++stats->interval_clears;
+    ++stats->total_clears;
+    ++state->interval_clears;
+    ++state->total_clears;
+    if (now_ns >= stats->interval_start_ns &&
+        now_ns - stats->interval_start_ns >= 5000000000ull)
+        reshade_stencil_clear_summary(now_ns, "periodic");
+}
+
 static bool reshade_log_event_once(uint32_t technique_order,
                                    uint32_t pass_order,
                                    uint32_t event_kind) {
@@ -4786,8 +4887,7 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
             vkCmdClearDepthStencilImage(cb, stencil_target->image, VK_IMAGE_LAYOUT_GENERAL,
                                         &clear_stencil, 1, &range);
             vk_full_barrier(cb);
-            diag_log_detail("[shader][reshade][detail] cleared technique stencil target=%d extent=%ux%u before first stencil pass\n",
-                            pass->stencil_target_index, stencil_target->width, stencil_target->height);
+            reshade_stencil_clear_record(pass, stencil_target);  // detailed-log aggregation; never suppress the Vulkan clear
         }
         VkImageView stencil_view = vk_image_view(stencil_target, VK_IMAGE_VIEW_TYPE_2D,
                                                  stencil_target->format, 0, 1, 0, 1,
