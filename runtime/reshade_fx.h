@@ -35,6 +35,19 @@ typedef struct {
 } MhguReshadeFxEnvironment;
 
 typedef struct {
+    const char *name;
+    const char *value;
+} MhguReshadeFxMacroDefinition;
+
+enum {
+    MHGU_RESHADEFX_FRAMECOUNT_UNSUPPORTED = 0,
+    MHGU_RESHADEFX_FRAMECOUNT_BOOL = 1,
+    MHGU_RESHADEFX_FRAMECOUNT_INT = 2,
+    MHGU_RESHADEFX_FRAMECOUNT_UINT = 3,
+    MHGU_RESHADEFX_FRAMECOUNT_FLOAT = 4
+};
+
+typedef struct {
     char name[MHGU_RESHADEFX_NAME_MAX];
     uint32_t pass_count;
 } MhguReshadeFxTechniqueInfo;
@@ -91,6 +104,8 @@ typedef struct {
     uint32_t rows;
     uint32_t columns;
     uint32_t annotation_count;
+    char source[MHGU_RESHADEFX_NAME_MAX];
+    int32_t frame_count_kind;
 } MhguReshadeFxUniformInfo;
 
 typedef struct {
@@ -105,6 +120,8 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                                             const MhguReshadeFxEnvironment *environment,
                                             const char *const *include_paths,
                                             size_t include_path_count,
+                                            const MhguReshadeFxMacroDefinition *macro_definitions,
+                                            size_t macro_definition_count,
                                             char *error_buffer,
                                             size_t error_capacity);
 void mhgu_reshade_fx_destroy(MhguReshadeFx *effect);

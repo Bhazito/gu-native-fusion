@@ -13,6 +13,12 @@ struct PresetParameter {
     std::string value;
 };
 
+struct PresetPreprocessorDefinition {
+    std::string section; // empty = preset root; otherwise effect filename
+    std::string name;
+    std::string value;
+};
+
 struct PresetTechnique {
     std::string name;          // INI identifier, optionally TechniqueName@Effect.fx or a package-relative .fx path
     std::string runtime_name;  // bare technique name used by the FX compiler
@@ -31,6 +37,7 @@ struct PresetInfo {
     std::vector<std::string> technique_sorting;
     std::vector<PresetTechnique> techniques;
     std::vector<PresetParameter> parameters;
+    std::vector<PresetPreprocessorDefinition> preprocessor_definitions;
     size_t source_effect_count = 0;
     size_t missing_technique_count = 0;
     size_t unsupported_technique_count = 0;

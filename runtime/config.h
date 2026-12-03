@@ -299,6 +299,7 @@ extern float g_fsr_lod_bias;       // FSR on: texture LOD bias for the lower ren
 extern const char *g_fsr4_fallback;  // Upscaler = FSR4 but FSR 3.1 runs: why, for the settings panel (nvn/vulkan/fsr4.c); else NULL
 extern const char *g_xess_fallback;  // Upscaler = XeSS but FSR 3.1 runs: why, for the settings panel (nvn/vulkan/xess.c); else NULL
 float camera_fovy(float fovy, float aspect);  // a 3D camera's vertical field of view for its aspect (gen.py PATCHES)
+float config_last_projection_fovy_degrees(void); // last effective vertical projection FOV, zero until captured
 // (a desktop) the window's new size in pixels: with AspectRatio = Auto the picture takes its shape at once (config.c)
 void config_window_shape(int w, int h);
 #ifndef __ANDROID__

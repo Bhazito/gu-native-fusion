@@ -75,6 +75,9 @@ Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag
 uint32_t g_render_size[2] = {1920, 1080};
 float g_render_aspect = 16.0f / 9.0f;
 float g_fov_scale = 1.0f;
+/* Exact vertical FOV returned by camera_fovy, read atomically by Vulkan presentation. */
+static uint32_t g_projection_fovy_bits;
+static uint32_t g_projection_fovy_valid;
 uint32_t g_ui_size[2] = {1280, 720};
 float g_ui_anchor_aspect = 16.0f / 9.0f;
 uint32_t g_fsr_output[2];
@@ -868,7 +871,23 @@ float camera_fovy(float fovy, float aspect) {
     if (!(fabsf(aspect / g_render_aspect - 1.0f) < 0.006f)) return fovy;
     fovy *= config_live_fov();
     if (aspect < 16.0f / 9.0f) fovy = 2.0f * atanf(tanf(fovy * 0.5f) * (16.0f / 9.0f) / aspect);
+    if (isfinite(fovy) && fovy > 0.0f && fovy < 3.14159265f) {
+        uint32_t bits = 0;
+        memcpy(&bits, &fovy, sizeof(bits));
+        __atomic_store_n(&g_projection_fovy_bits, bits, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_projection_fovy_valid, 1u, __ATOMIC_RELEASE);
+    }
     return fovy;
+}
+
+float config_last_projection_fovy_degrees(void) {
+    if (!__atomic_load_n(&g_projection_fovy_valid, __ATOMIC_ACQUIRE)) return 0.0f;
+    const uint32_t bits = __atomic_load_n(&g_projection_fovy_bits, __ATOMIC_RELAXED);
+    float radians = 0.0f;
+    memcpy(&radians, &bits, sizeof(radians));
+    if (!isfinite(radians) || radians <= 0.0f || radians >= 3.14159265f) return 0.0f;
+    const float degrees = radians * (180.0f / 3.14159265358979323846f);
+    return isfinite(degrees) && degrees > 1.0f && degrees < 179.0f ? degrees : 0.0f;
 }
 
 // (a desktop) The window resized, or went full screen or back (host_input.c, SDL's pixel size): with AspectRatio = Auto

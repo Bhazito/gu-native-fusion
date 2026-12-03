@@ -51,6 +51,8 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                                             const MhguReshadeFxEnvironment *environment,
                                             const char *const *include_paths,
                                             size_t include_path_count,
+                                            const MhguReshadeFxMacroDefinition *macro_definitions,
+                                            size_t macro_definition_count,
                                             char *error_buffer,
                                             size_t error_capacity) {
     const auto compile_started = std::chrono::steady_clock::now();
@@ -63,6 +65,10 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                     environment ? environment->device_id : 0);
     if (!path || !*path) {
         copy_text(error_buffer, error_capacity, "ReShade FX source path is empty");
+        return nullptr;
+    }
+    if (macro_definition_count && !macro_definitions) {
+        copy_text(error_buffer, error_capacity, "ReShade FX macro definitions are missing");
         return nullptr;
     }
 
@@ -110,6 +116,27 @@ MhguReshadeFx *mhgu_reshade_fx_compile_file(const char *path,
                                           std::to_string(environment ? environment->buffer_color_space : 0));
         preprocessor.add_macro_definition("BUFFER_RCP_WIDTH", "(1.0 / BUFFER_WIDTH)");
         preprocessor.add_macro_definition("BUFFER_RCP_HEIGHT", "(1.0 / BUFFER_HEIGHT)");
+
+        /* Preset definitions are inserted before source preprocessing. The caller
+           resolves the ReShade effect scope before root/global definitions. */
+        for (size_t i = 0; i < macro_definition_count; ++i) {
+            const char *name = macro_definitions[i].name;
+            const char *value = macro_definitions[i].value;
+            if (!name || !*name || !value) {
+                copy_text(error_buffer, error_capacity, "ReShade FX macro has an empty name or value pointer");
+                return nullptr;
+            }
+            if (!preprocessor.add_macro_definition(name, value)) {
+                std::string message = "ReShade FX macro conflicts with a host or earlier definition: ";
+                message += name;
+                copy_text(error_buffer, error_capacity, message);
+                diag_log_detail("[shader][reshade][detail] FX macro rejected source=%s name=%s reason=duplicate-or-reserved\n",
+                                path, name);
+                return nullptr;
+            }
+            diag_log_detail("[shader][reshade][detail] FX macro applied source=%s name=%s value=%s\n",
+                            path, name, value);
+        }
 
         /* Preserve the compatibility aliases used by older ReShade/GShade FX packs.
            These are the same legacy sampling aliases injected by ReShade's runtime. */
@@ -372,6 +399,29 @@ int mhgu_reshade_fx_get_uniform(const MhguReshadeFx *effect,
     out->rows = uniform.type.rows;
     out->columns = uniform.type.cols;
     out->annotation_count = static_cast<uint32_t>(uniform.annotations.size());
+    for (const auto &annotation : uniform.annotations) {
+        if (annotation.name.size() == 6 &&
+            std::equal(annotation.name.begin(), annotation.name.end(), "source",
+                [](char a, char b) {
+                    return static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(a))) ==
+                           static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(b)));
+                })) {
+            if (annotation.value.string_data.size() >= sizeof(out->source)) return 0;
+            copy_text(out->source, sizeof(out->source), annotation.value.string_data);
+            break;
+        }
+    }
+    if (!std::strcmp(out->source, "framecount") &&
+        uniform.type.rows == 1 && uniform.type.cols == 1 &&
+        uniform.size == sizeof(uint32_t)) {
+        switch (uniform.type.base) {
+        case reshadefx::type::t_bool: out->frame_count_kind = MHGU_RESHADEFX_FRAMECOUNT_BOOL; break;
+        case reshadefx::type::t_int: out->frame_count_kind = MHGU_RESHADEFX_FRAMECOUNT_INT; break;
+        case reshadefx::type::t_uint: out->frame_count_kind = MHGU_RESHADEFX_FRAMECOUNT_UINT; break;
+        case reshadefx::type::t_float: out->frame_count_kind = MHGU_RESHADEFX_FRAMECOUNT_FLOAT; break;
+        default: out->frame_count_kind = MHGU_RESHADEFX_FRAMECOUNT_UNSUPPORTED; break;
+        }
+    }
     return 1;
 }
 

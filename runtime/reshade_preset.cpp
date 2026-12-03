@@ -2,12 +2,15 @@
 #include "reshade_preset_runtime.h"
 
 #include "reshade_fx.h"
+#include "config.h"
 #include "diag.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <utility>
 #include <cstddef>
 #include <exception>
 #include <fstream>
@@ -125,6 +128,91 @@ bool parse_ini(const std::string &text, std::vector<IniItem> &items, std::string
         return false;
     }
     return true;
+}
+
+
+bool parse_preprocessor_definition_list(const std::string &value,
+                                        const std::string &section,
+                                        std::vector<PresetPreprocessorDefinition> &definitions,
+                                        std::string &error) {
+    std::vector<std::string> entries;
+    std::string current;
+    for (size_t i = 0; i < value.size();) {
+        if (value[i] == ',' && i + 1 < value.size() && value[i + 1] == ',') {
+            current.push_back(',');
+            i += 2;
+        } else if (value[i] == ',') {
+            const std::string entry = trim(current);
+            if (!entry.empty()) entries.push_back(entry);
+            current.clear();
+            ++i;
+        } else {
+            current.push_back(value[i++]);
+        }
+    }
+    const std::string last = trim(current);
+    if (!last.empty()) entries.push_back(last);
+
+    for (const std::string &entry : entries) {
+        const size_t equals = entry.find('=');
+        const std::string name = trim(entry.substr(0, equals));
+        const std::string macro_value = equals == std::string::npos
+            ? std::string() : trim(entry.substr(equals + 1));
+        const bool valid_name = !name.empty() &&
+            ((name[0] >= 'A' && name[0] <= 'Z') ||
+             (name[0] >= 'a' && name[0] <= 'z') || name[0] == '_') &&
+            std::all_of(name.begin() + 1, name.end(), [](unsigned char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                       (c >= '0' && c <= '9') || c == '_';
+            });
+        if (!valid_name) {
+            error = "invalid ReShade PreprocessorDefinitions macro name '" + name + "'";
+            return false;
+        }
+        if (section.size() >= MHGU_RESHADE_PRESET_SECTION_MAX ||
+            name.size() >= MHGU_RESHADE_PRESET_PARAMETER_NAME_MAX ||
+            macro_value.size() >= MHGU_RESHADE_PRESET_PARAMETER_VALUE_MAX) {
+            error = "ReShade PreprocessorDefinitions entry '" + name +
+                    "' exceeds the runtime metadata capacity";
+            return false;
+        }
+        definitions.push_back({section, name, macro_value});
+        if (definitions.size() > MHGU_RESHADE_PRESET_MAX_PREPROCESSOR_DEFINITIONS) {
+            error = "preset contains too many PreprocessorDefinitions entries";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<std::pair<std::string, std::string>> effect_macro_definitions(
+    const std::filesystem::path &effect_path,
+    const std::vector<PresetPreprocessorDefinition> &definitions) {
+    const std::string filename = lower(effect_path.filename().string());
+    std::vector<std::pair<std::string, std::string>> result;
+    std::set<std::string> used;
+    for (int scope = 0; scope < 2; ++scope) {
+        for (const auto &definition : definitions) {
+            const bool applies = scope == 0
+                ? !definition.section.empty() && lower(definition.section) == filename
+                : definition.section.empty();
+            if (!applies || !used.insert(definition.name).second) continue;
+            result.emplace_back(definition.name, definition.value);
+        }
+    }
+    if (filename == "martysmods_mxao.fx" &&
+        used.insert("_MARTYSMODS_GLOBAL_FOV").second) {
+        float degrees = config_last_projection_fovy_degrees();
+        const bool fallback = !std::isfinite(degrees) || degrees <= 1.0f || degrees >= 179.0f;
+        if (fallback) degrees = 60.0f;
+        degrees = std::floor(degrees * 1000.0f + 0.5f) / 1000.0f;
+        char value[32] = {};
+        std::snprintf(value, sizeof value, "%.3f", degrees);
+        result.emplace_back("_MARTYSMODS_GLOBAL_FOV", value);
+        diag_log_detail("[shader][reshade][detail] preset validation MXAO FOV degrees=%s source=%s\n",
+                        value, fallback ? "Fallback 60 degrees" : "Automatic camera projection");
+    }
+    return result;
 }
 
 bool ini_bool(const std::string &value) {
@@ -619,6 +707,7 @@ std::vector<std::filesystem::path> effect_include_roots(
 
 std::string compile_effect(const std::filesystem::path &path,
                            const std::vector<std::filesystem::path> &include_roots,
+                           const std::vector<PresetPreprocessorDefinition> &preset_definitions,
                            std::vector<std::string> &techniques) {
     const auto compile_started = std::chrono::steady_clock::now();
     techniques.clear();
@@ -633,6 +722,11 @@ std::string compile_effect(const std::filesystem::path &path,
         include_path_strings.push_back(root.string());
     for (const auto &root : include_path_strings)
         include_path_ptrs.push_back(root.c_str());
+    const auto effective_pairs = effect_macro_definitions(path, preset_definitions);
+    std::vector<MhguReshadeFxMacroDefinition> macro_definitions;
+    macro_definitions.reserve(effective_pairs.size());
+    for (const auto &definition : effective_pairs)
+        macro_definitions.push_back({definition.first.c_str(), definition.second.c_str()});
     // Static library inspection has no live VkDevice from which to query GPU identifiers.
     // Use the same neutral Vulkan renderer base as the ReShadeFX host's no-device fallback.
     const MhguReshadeFxEnvironment environment = {
@@ -640,6 +734,7 @@ std::string compile_effect(const std::filesystem::path &path,
     };
     MhguReshadeFx *effect = mhgu_reshade_fx_compile_file(path.string().c_str(), &environment,
                                                          include_path_ptrs.data(), include_path_ptrs.size(),
+                                                         macro_definitions.data(), macro_definitions.size(),
                                                          diagnostic, sizeof diagnostic);
     if (!effect) {
         const std::string failure = diagnostic[0] ? diagnostic : "ReShade FX compiler rejected this effect";
@@ -751,7 +846,14 @@ bool load_preset(const std::filesystem::path &preset_path,
     for (const auto &item : items) {
         const std::string section = lower(item.section);
         const std::string key = lower(item.key);
-        if (key == "effectsearchpaths") {
+        if (key == "preprocessordefinitions") {
+            if (!parse_preprocessor_definition_list(item.value, item.section,
+                                                    out.preprocessor_definitions, error)) {
+                diag_log_detail("[shader][reshade][detail] preset macro parse failed section=%s value=%s reason=%s\n",
+                                item.section.c_str(), item.value.c_str(), error.c_str());
+                return false;
+            }
+        } else if (key == "effectsearchpaths") {
             auto paths = split_paths(item.value);
             out.effect_search_paths.insert(out.effect_search_paths.end(), paths.begin(), paths.end());
         } else if (key == "texturesearchpaths") {
@@ -857,7 +959,9 @@ bool load_preset(const std::filesystem::path &preset_path,
                             path.string().c_str(),
                             record.missing_dependency.empty() ? "resolved" : record.missing_dependency.c_str(),
                             include_roots.size());
-            record.compile_error = compile_effect(path, include_roots, record.techniques);
+            record.compile_error = compile_effect(path, include_roots,
+                                                       out.preprocessor_definitions,
+                                                       record.techniques);
             record.compiled = record.compile_error.empty();
         } else {
             record.compile_error = "not compiled during preset scan (not referenced by this preset)";
@@ -1094,6 +1198,9 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     MhguReshadePresetParameter *parameters,
     size_t parameter_capacity,
     size_t *parameter_count,
+    MhguReshadePresetPreprocessorDefinition *preprocessor_definitions,
+    size_t preprocessor_definition_capacity,
+    size_t *preprocessor_definition_count,
     uint64_t *cache_generation,
     char *error_buffer,
     size_t error_capacity) {
@@ -1101,12 +1208,14 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     if (include_count) *include_count = 0;
     if (texture_count) *texture_count = 0;
     if (parameter_count) *parameter_count = 0;
+    if (preprocessor_definition_count) *preprocessor_definition_count = 0;
     if (error_buffer && error_capacity) error_buffer[0] = '\0';
     if (!preset_path || !*preset_path || !shader_root || !items || !item_count ||
         !item_capacity || !include_paths || !include_capacity || !include_count ||
         !texture_paths || !texture_capacity || !texture_count ||
         !parameters || !parameter_capacity || !parameter_count ||
-        !cache_generation || !error_buffer || error_capacity < 2) {
+        !preprocessor_definitions || !preprocessor_definition_capacity ||
+        !preprocessor_definition_count || !cache_generation || !error_buffer || error_capacity < 2) {
         if (error_buffer && error_capacity)
             std::snprintf(error_buffer, error_capacity, "invalid preset resolver arguments");
         return -1;
@@ -1119,6 +1228,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     static std::vector<std::string> cached_include_paths;
     static std::vector<std::string> cached_texture_paths;
     static std::vector<MhguReshadePresetParameter> cached_parameters;
+    static std::vector<MhguReshadePresetPreprocessorDefinition> cached_preprocessor_definitions;
     static std::string cached_error;
     static int cached_result = 0;
     static uint64_t cached_generation = 0;
@@ -1161,7 +1271,8 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         if (cached_items.size() > item_capacity ||
             cached_include_paths.size() > include_capacity ||
             cached_texture_paths.size() > texture_capacity ||
-            cached_parameters.size() > parameter_capacity) {
+            cached_parameters.size() > parameter_capacity ||
+            cached_preprocessor_definitions.size() > preprocessor_definition_capacity) {
             std::snprintf(error_buffer, error_capacity,
                           "preset exceeds the runtime technique/include-path capacity");
             return -1;
@@ -1179,11 +1290,15 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
                               cached_texture_paths[i].c_str());
             if (!cached_parameters.empty())
                 std::copy(cached_parameters.begin(), cached_parameters.end(), parameters);
+            if (!cached_preprocessor_definitions.empty())
+                std::copy(cached_preprocessor_definitions.begin(),
+                          cached_preprocessor_definitions.end(), preprocessor_definitions);
         }
         *item_count = cached_items.size();
         *include_count = cached_include_paths.size();
         *texture_count = cached_texture_paths.size();
         *parameter_count = cached_parameters.size();
+        *preprocessor_definition_count = cached_preprocessor_definitions.size();
         *cache_generation = cached_generation;
         return cached_result;
     }
@@ -1194,6 +1309,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     std::vector<std::string> search_paths;
     std::vector<std::string> texture_roots;
     std::vector<MhguReshadePresetParameter> preset_parameters;
+    std::vector<MhguReshadePresetPreprocessorDefinition> preset_preprocessor_definitions;
     int result = 1;
     if (!mhgu::reshade::load_preset(std::filesystem::u8path(preset_path),
                                     std::filesystem::u8path(shader_root),
@@ -1266,6 +1382,30 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
         }
 
         if (result > 0) {
+            preset_preprocessor_definitions.reserve(preset.preprocessor_definitions.size());
+            for (const auto &definition : preset.preprocessor_definitions) {
+                MhguReshadePresetPreprocessorDefinition entry = {};
+                if (definition.section.size() >= sizeof(entry.section) ||
+                    definition.name.empty() || definition.name.size() >= sizeof(entry.name) ||
+                    definition.value.size() >= sizeof(entry.value)) {
+                    error = "preset macro '" + definition.name +
+                            "' exceeds the runtime metadata capacity";
+                    result = -1;
+                    break;
+                }
+                std::snprintf(entry.section, sizeof(entry.section), "%s", definition.section.c_str());
+                std::snprintf(entry.name, sizeof(entry.name), "%s", definition.name.c_str());
+                std::snprintf(entry.value, sizeof(entry.value), "%s", definition.value.c_str());
+                preset_preprocessor_definitions.push_back(entry);
+                if (preset_preprocessor_definitions.size() > preprocessor_definition_capacity) {
+                    error = "preset contains more PreprocessorDefinitions than the runtime capacity";
+                    result = -1;
+                    break;
+                }
+            }
+        }
+
+        if (result > 0) {
             resolved.reserve(preset.techniques.size());
             size_t skipped_unavailable = 0;
             for (const auto &technique : preset.techniques) {
@@ -1317,6 +1457,7 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
     cached_include_paths = search_paths;
     cached_texture_paths = texture_roots;
     cached_parameters = preset_parameters;
+    cached_preprocessor_definitions = preset_preprocessor_definitions;
     cached_error = error;
     cached_result = result;
     ++cached_generation;
@@ -1335,10 +1476,14 @@ extern "C" int mhgu_reshade_preset_resolve_runtime(
                       cached_texture_paths[i].c_str());
     if (!cached_parameters.empty())
         std::copy(cached_parameters.begin(), cached_parameters.end(), parameters);
+    if (!cached_preprocessor_definitions.empty())
+        std::copy(cached_preprocessor_definitions.begin(),
+                  cached_preprocessor_definitions.end(), preprocessor_definitions);
     *item_count = cached_items.size();
     *include_count = cached_include_paths.size();
     *texture_count = cached_texture_paths.size();
     *parameter_count = cached_parameters.size();
+    *preprocessor_definition_count = cached_preprocessor_definitions.size();
     *cache_generation = cached_generation;
     return cached_result;
     } catch (const std::exception &exception) {
