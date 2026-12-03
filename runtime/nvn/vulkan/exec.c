@@ -5614,6 +5614,30 @@ static void reshade_depth_convention_report(NvnTexture *target, uint32_t level, 
     last_range_near = depth_range[0]; last_range_far = depth_range[1];
 }
 
+/* Preserve exact colour/depth provenance when the game's FXAA Off path copies the
+   full scene colour into its final presentation texture. This avoids relying on extent-only
+   matching for this known source -> destination copy. */
+static void reshade_depth_candidate_colour_copy(NvnTexture *source, NvnTexture *destination) {
+    if (!source || !destination || !source->backend || !destination->backend ||
+        source->backend != reshade_depth_candidate_colour_backend ||
+        source->width != destination->width || source->height != destination->height ||
+        source->format != destination->format)
+        return;
+
+    reshade_depth_candidate_colour = destination;
+    reshade_depth_candidate_colour_backend = destination->backend;
+
+    static NvnTexture *last_source, *last_destination;
+    if (last_source != source || last_destination != destination) {
+        diag_log_detail("[shader][reshade][detail] scene color provenance copy method=full-fxaa-copy source=%p destination=%p depth=%p extent=%ux%u format=%#x\\n",
+                        (void *)source, (void *)destination,
+                        (void *)reshade_depth_candidate_attachment,
+                        destination->width, destination->height, destination->format);
+        last_source = source;
+        last_destination = destination;
+    }
+}
+
 static void reshade_depth_candidate_clear(void) {
     reshade_depth_candidate_colour = NULL;
     reshade_depth_candidate_colour_backend = NULL;
@@ -6210,6 +6234,7 @@ static bool fxaa_skipped(Prog *pr) {
         copy_texture(&s, &d, 0);
         if (whole) vk_color_fill_check(db, sb, 1);
     }
+    if (whole) reshade_depth_candidate_colour_copy(src, st.rt.color[0]);
     stat_draws++;
     return true;
 }
