@@ -120,6 +120,79 @@ With Detailed Log enabled, `[vk-texbind]` records the first occurrence of each u
 
 The first frame after a depth-reading ReShade runtime becomes active also arms a bounded `[vk-pass-order]` capture; it is flushed at the following presentation boundary. It records at most 192 passes from that one guest frame, including their order, attachment IDs and dimensions, draw-state counts, up to four fragment-shader code addresses and up to six fragment-stage sampled texture IDs per pass. Counts above the stored samples are represented as 5+ shaders and 7+ textures. This is a one-shot diagnostic per app process, not an automatic HUD classifier. `models_hint` is a renderer/MSAA hint only and must not be treated as a world/UI label. Match pass texture IDs against `[vk-texbind]` and `[vk-texlabel]` before drawing conclusions.
 
+## MXAO diagnosis: FRAMECOUNT and camera FOV
+
+This section documents the current investigation on the `reshade-development` branch. It separates verified runtime limitations from planned work. The items described as planned below are **not available in the current runtime yet**.
+
+### Why ADOF can work while MXAO is incorrect
+
+ADOF and MXAO both consume scene depth, but they do not use it in the same way. ADOF can produce plausible focus/blur using its depth sampling and focus logic while MXAO can still produce incorrect full-screen darkening if its reconstructed view positions or surface normals do not match the actual camera projection and depth image.
+
+A log line such as `depth=captured` or `depth input ready` confirms that the runtime bound a depth image with a depth aspect. It does not prove that the selected image contains the correct same-frame world depth for the presented colour, or that depth linearization, UV orientation, projection FOV, mip/layer and normal reconstruction all match the game. Intermittent `no_depth_attachment` remains a separate capture-availability problem; it should not be confused with a bad depth value when an image is bound.
+
+### Half Rate and FRAMECOUNT
+
+The iMMERSE MXAO source declares a uniform using `source="framecount"` and uses frame parity when `SHADING_RATE=1` to alternate its half-resolution sampling pattern.
+
+The current runtime audit found:
+- The FX uniform metadata exposed to the Vulkan runtime does not yet include the annotation's `source` value.
+- Uniform storage is initialized when the effect is compiled.
+- The execution path copies that stored uniform block for rendering, but there is no dedicated generic update of `source="framecount"` immediately before each frame's ReShade passes.
+
+This means the Half Rate path cannot currently be assumed to receive a changing frame count. The planned runtime change is generic: expose uniform source metadata, update supported frame-count uniforms at the guest-frame boundary, and provide a consistent value to all passes within the same frame. The update must use frame-safe uniform storage so that the CPU does not overwrite data still in use by the GPU.
+
+**Diagnostic test before that fix:** run MXAO alone with:
+
+```ini
+[MartysMods_MXAO.fx]
+SHADING_RATE=0
+```
+
+Full Rate removes the Half Rate frame-alternation dependency and helps isolate the temporal sampling path. Compare it with Half Rate only after frame-count support is implemented. Full Rate is a diagnostic configuration and may cost more GPU time; it is not, by itself, proof that depth reconstruction is correct.
+
+### MXAO FOV: automatic projection value and manual INI override
+
+The iMMERSE camera include `mmx_camera.fxh` defines:
+
+```hlsl
+#ifndef _MARTYSMODS_GLOBAL_FOV
+ #define _MARTYSMODS_GLOBAL_FOV 60.0
+#endif
+```
+
+This is a compile-time macro used by MXAO's camera reconstruction. It is not an ordinary uniform, so changing an effect parameter with the same-looking name is not equivalent to changing the macro.
+
+The app's `Display.FOV` setting affects the game's projection path through `camera_fovy()`, including aspect-ratio handling. The intended Automatic mode must derive the effective FOV from the projection actually used by the game; do not simply multiply 60 degrees by the app's FOV factor. Camera distance and FOV are distinct: a camera-distance adjustment that only translates the camera must not be interpreted as a projection-FOV change.
+
+The intended Manual Override is a per-effect preprocessor definition in the preset, for example:
+
+```ini
+[MartysMods_MXAO.fx]
+PreprocessorDefinitions=_MARTYSMODS_GLOBAL_FOV=75.0
+```
+
+The value `75.0` is only an illustration in degrees, not a recommended value for MHGU. **This example does not currently override the macro in the app.** The current preset path retains INI settings and routes effect-section values through numeric-uniform application; it does not yet forward `PreprocessorDefinitions` to the ReShade FX preprocessor.
+
+The planned implementation must:
+1. Parse global and per-effect preprocessor definitions separately from numeric uniform values.
+2. Define deterministic precedence: an explicit per-effect manual override takes priority; otherwise Automatic supplies the effective projection FOV; a validated 60-degree fallback is used only when the automatic value cannot be obtained.
+3. Apply definitions before FX preprocessing and use the same definitions for preset validation and runtime compilation.
+4. Include the effective macro set in the compile/runtime cache key so changes trigger recompilation only when required.
+5. Log the chosen FOV value and source (Automatic, Manual Override or fallback) on compile/configuration changes, not every frame.
+
+### MXAO isolation checklist
+
+1. Select the ReShade renderer and load a test preset with MXAO as the only enabled technique.
+2. Verify the exact package-relative effect source resolves to `iMMERSE-main/Shaders/MartysMods_MXAO.fx`.
+3. Begin with `SHADING_RATE=0` to isolate temporal Half Rate behaviour.
+4. Check the depth status and pairing diagnostics, including colour/depth extents, format, mip/layer, sample count and any FSR mapping.
+5. Inspect the scene with static geometry and a clear contact-shadow case. AO should remain local to nearby geometry rather than darkening the whole image.
+6. After generic frame-count support is implemented, compare `SHADING_RATE=0` and `SHADING_RATE=1` while checking that the frame-count source advances once per guest frame.
+7. Test Automatic FOV at more than one app FOV setting and confirm the logged macro reflects the effective projection. Then test the manual INI override and confirm it takes precedence.
+8. Re-enable ADOF and other techniques only after MXAO is independently correct.
+
+Do not use lower AO strength/radius as a substitute for fixing incorrect depth, projection or frame-count inputs. Do not treat a successful FX compile or executed pass count as visual validation.
+
 ### Render-target memory and retries
 
 ReShade render-target allocations are guarded by a **256 MiB aggregate safety budget**. The estimate includes actual mip dimensions and a reserve for implementation-specific allocation overhead; it is not a reading of total physical GPU memory.
