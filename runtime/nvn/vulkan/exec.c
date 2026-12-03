@@ -3005,6 +3005,7 @@ static inline NvnTexture *draw_texture(int stage, ShaderInfo *si, int i) {
 }
 
 static uint32_t perf_noload(uint32_t w, uint32_t h, TexBackend *const *att, const int *att_index, uint32_t n, VkClearValue cv[9]);
+static void reshade_depth_clear_trace_record(NvnTexture *target, float value, VkRect2D area);
 static TexBackend *depth_clear_pending;
 static void depth_clear_now(void);
 static void at_written(void);
@@ -3702,6 +3703,8 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     VkCommandBuffer cb = vk_cmd();
     VkRect2D rect = scissor_rect();
     if (!rect.extent.width || !rect.extent.height) return;
+    if (depth && st.rt.depth)
+        reshade_depth_clear_trace_record(st.rt.depth, dval, rect);
     if (index >= 0 && (index >= (int)pass_ncolor || pass_color[index] == VK_FORMAT_UNDEFINED)) return;
     bool has_stencil = pass_depth == VK_FORMAT_D24_UNORM_S8_UINT || pass_depth == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                        pass_depth == VK_FORMAT_S8_UINT;
@@ -5665,6 +5668,126 @@ static uint32_t reshade_depth_candidate_colour_level, reshade_depth_candidate_co
 static uint32_t reshade_depth_candidate_level, reshade_depth_candidate_layer;
 static uint32_t reshade_depth_candidate_samples;
 static bool reshade_depth_candidate_fsr_scaled;
+static VkCompareOp reshade_depth_candidate_compare = VK_COMPARE_OP_ALWAYS;
+static bool reshade_depth_candidate_depth_write;
+static bool reshade_depth_candidate_clear_valid;
+static float reshade_depth_candidate_clear_value;
+static VkRect2D reshade_depth_candidate_clear_area;
+static float reshade_depth_candidate_depth_range[2] = {0.0f, 1.0f};
+static int reshade_depth_candidate_nvn_depth_mode;
+
+#define RESHADE_DEPTH_CLEAR_TRACE_MAX 32
+typedef struct {
+    NvnTexture *target;
+    float value;
+    VkRect2D area;
+    bool valid;
+} ReshadeDepthClearTrace;
+static ReshadeDepthClearTrace reshade_depth_clear_trace[RESHADE_DEPTH_CLEAR_TRACE_MAX];
+static uint32_t reshade_depth_clear_trace_next;
+
+static void reshade_depth_clear_trace_record(NvnTexture *target, float value, VkRect2D area) {
+    if (!target || !diag_detailed_log_enabled() || !vk_reshade_needs_depth()) return;
+    uint32_t slot = RESHADE_DEPTH_CLEAR_TRACE_MAX;
+    for (uint32_t i = 0; i < RESHADE_DEPTH_CLEAR_TRACE_MAX; i++) {
+        if (reshade_depth_clear_trace[i].valid && reshade_depth_clear_trace[i].target == target) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == RESHADE_DEPTH_CLEAR_TRACE_MAX) {
+        slot = reshade_depth_clear_trace_next++ % RESHADE_DEPTH_CLEAR_TRACE_MAX;
+    }
+    reshade_depth_clear_trace[slot] = (ReshadeDepthClearTrace){
+        .target = target, .value = value, .area = area, .valid = true};
+}
+
+static bool reshade_depth_clear_trace_find(NvnTexture *target, float *value, VkRect2D *area) {
+    if (!target) return false;
+    for (uint32_t i = 0; i < RESHADE_DEPTH_CLEAR_TRACE_MAX; i++) {
+        const ReshadeDepthClearTrace *sample = &reshade_depth_clear_trace[i];
+        if (!sample->valid || sample->target != target) continue;
+        if (value) *value = sample->value;
+        if (area) *area = sample->area;
+        return true;
+    }
+    return false;
+}
+
+static const char *reshade_depth_compare_name(VkCompareOp compare) {
+    switch (compare) {
+    case VK_COMPARE_OP_NEVER: return "never";
+    case VK_COMPARE_OP_LESS: return "less";
+    case VK_COMPARE_OP_EQUAL: return "equal";
+    case VK_COMPARE_OP_LESS_OR_EQUAL: return "less_equal";
+    case VK_COMPARE_OP_GREATER: return "greater";
+    case VK_COMPARE_OP_NOT_EQUAL: return "not_equal";
+    case VK_COMPARE_OP_GREATER_OR_EQUAL: return "greater_equal";
+    default: return "always";
+    }
+}
+
+static void reshade_depth_convention_report(NvnTexture *target, uint32_t level, uint32_t layer,
+                                            VkCompareOp compare, bool depth_write,
+                                            int nvn_depth_mode, const float depth_range[2],
+                                            bool clear_valid, float clear_value, VkRect2D clear_area) {
+    if (!target || !diag_detailed_log_enabled() || !vk_reshade_needs_depth()) return;
+
+    const uint32_t width = level_extent(target->width, level);
+    const uint32_t height = level_extent(target->height, level);
+    const bool full_clear = clear_valid && clear_area.offset.x == 0 && clear_area.offset.y == 0 &&
+        clear_area.extent.width >= width && clear_area.extent.height >= height;
+    const char *inference = "unknown";
+    if (full_clear && clear_value >= 0.999f &&
+        (compare == VK_COMPARE_OP_LESS || compare == VK_COMPARE_OP_LESS_OR_EQUAL))
+        inference = "forward_z_candidate";
+    else if (full_clear && clear_value <= 0.001f &&
+             (compare == VK_COMPARE_OP_GREATER || compare == VK_COMPARE_OP_GREATER_OR_EQUAL))
+        inference = "reversed_z_candidate";
+    else if (full_clear)
+        inference = "ambiguous_clear_compare_pair";
+
+    static bool have_last;
+    static uint32_t last_width, last_height, last_level, last_layer;
+    static int last_format, last_compare, last_nvn_depth_mode;
+    static bool last_depth_write, last_clear_valid, last_full_clear;
+    static float last_clear_value, last_range_near, last_range_far;
+    static int32_t last_x, last_y;
+    static uint32_t last_clear_width, last_clear_height;
+    if (have_last && last_width == width && last_height == height &&
+        last_level == level && last_layer == layer && last_format == (int)target->format &&
+        last_compare == (int)compare && last_nvn_depth_mode == nvn_depth_mode &&
+        last_depth_write == depth_write && last_clear_valid == clear_valid &&
+        (!clear_valid || (last_clear_value == clear_value && last_x == clear_area.offset.x &&
+         last_y == clear_area.offset.y && last_clear_width == clear_area.extent.width &&
+         last_clear_height == clear_area.extent.height)) &&
+        last_full_clear == full_clear && last_range_near == depth_range[0] &&
+        last_range_far == depth_range[1])
+        return;
+
+    diag_log_detail("[shader][reshade][detail] depth convention sample extent=%ux%u vk_format=%d mip=%u layer=%u "
+                    "clear_valid=%u clear=%.7f clear_rect=%d,%d %ux%u full_clear=%u compare=%s depth_write=%u "
+                    "viewport_depth_range=%.6f..%.6f nvn_depth_mode=%d inference=%s\n",
+                    width, height, (int)target->format, level, layer, (unsigned)clear_valid,
+                    clear_value, clear_area.offset.x, clear_area.offset.y,
+                    clear_area.extent.width, clear_area.extent.height, (unsigned)full_clear,
+                    reshade_depth_compare_name(compare), (unsigned)depth_write,
+                    depth_range[0], depth_range[1], nvn_depth_mode, inference);
+
+    have_last = true;
+    last_width = width; last_height = height;
+    last_level = level; last_layer = layer;
+    last_format = (int)target->format;
+    last_compare = (int)compare;
+    last_nvn_depth_mode = nvn_depth_mode;
+    last_depth_write = depth_write;
+    last_clear_valid = clear_valid;
+    last_clear_value = clear_value;
+    last_x = clear_area.offset.x; last_y = clear_area.offset.y;
+    last_clear_width = clear_area.extent.width; last_clear_height = clear_area.extent.height;
+    last_full_clear = full_clear;
+    last_range_near = depth_range[0]; last_range_far = depth_range[1];
+}
 
 static void reshade_depth_candidate_clear(void) {
     reshade_depth_candidate_colour = NULL;
@@ -5674,6 +5797,16 @@ static void reshade_depth_candidate_clear(void) {
     reshade_depth_candidate_level = reshade_depth_candidate_layer = 0;
     reshade_depth_candidate_samples = 0;
     reshade_depth_candidate_fsr_scaled = false;
+    reshade_depth_candidate_compare = VK_COMPARE_OP_ALWAYS;
+    reshade_depth_candidate_depth_write = false;
+    reshade_depth_candidate_clear_valid = false;
+    reshade_depth_candidate_clear_value = 0.0f;
+    reshade_depth_candidate_clear_area = (VkRect2D){{0, 0}, {0, 0}};
+    reshade_depth_candidate_depth_range[0] = 0.0f;
+    reshade_depth_candidate_depth_range[1] = 1.0f;
+    reshade_depth_candidate_nvn_depth_mode = 0;
+    memset(reshade_depth_clear_trace, 0, sizeof reshade_depth_clear_trace);
+    reshade_depth_clear_trace_next = 0;
 }
 
 // A draw of the 3D world's: tested against a depth target, and not a shadow map's (a depth-only pass whose depth target is
@@ -7812,6 +7945,13 @@ static void draw(CmdRec *r, bool indexed) {
             ? st.rt.dview.min_layer : 0;
         reshade_depth_candidate_samples = pass_samples;
         reshade_depth_candidate_fsr_scaled = pass_sx != 1.0f || pass_sy != 1.0f;
+        reshade_depth_candidate_compare = k.depth_op;
+        reshade_depth_candidate_depth_write = k.depth_write;
+        reshade_depth_candidate_clear_valid = reshade_depth_clear_trace_find(
+            st.rt.depth, &reshade_depth_candidate_clear_value, &reshade_depth_candidate_clear_area);
+        reshade_depth_candidate_depth_range[0] = st.depth_range[0][0];
+        reshade_depth_candidate_depth_range[1] = st.depth_range[0][1];
+        reshade_depth_candidate_nvn_depth_mode = nvn_depth_mode();
     }
     stat_draws++;
     lost_draw();
@@ -8731,6 +8871,14 @@ void vk_present_depth_capture(NvnTexture *colour) {
     const uint32_t candidate_layer = reshade_depth_candidate_layer;
     const uint32_t candidate_samples = reshade_depth_candidate_samples;
     const bool candidate_fsr_scaled = reshade_depth_candidate_fsr_scaled;
+    const VkCompareOp candidate_compare = reshade_depth_candidate_compare;
+    const bool candidate_depth_write = reshade_depth_candidate_depth_write;
+    const bool candidate_clear_valid = reshade_depth_candidate_clear_valid;
+    const float candidate_clear_value = reshade_depth_candidate_clear_value;
+    const VkRect2D candidate_clear_area = reshade_depth_candidate_clear_area;
+    const float candidate_depth_range[2] = {
+        reshade_depth_candidate_depth_range[0], reshade_depth_candidate_depth_range[1]};
+    const int candidate_nvn_depth_mode = reshade_depth_candidate_nvn_depth_mode;
     reshade_depth_candidate_clear();
     vk_present_depth_reset();
     if (!vk_present_shader_needs_depth()) return;
@@ -8768,6 +8916,10 @@ void vk_present_depth_capture(NvnTexture *colour) {
         candidate_depth_extent &&
         level_extent(candidate_depth_extent->width, candidate_level) == colour->width &&
         level_extent(candidate_depth_extent->height, candidate_level) == colour->height;
+    reshade_depth_convention_report(candidate_attachment, candidate_level, candidate_layer,
+                                    candidate_compare, candidate_depth_write, candidate_nvn_depth_mode,
+                                    candidate_depth_range, candidate_clear_valid, candidate_clear_value,
+                                    candidate_clear_area);
     if (candidate_attachment && !candidate_matches_colour && !candidate_matches_extent)
         reshade_depth_candidate_reject_report(colour, candidate_colour, candidate_attachment,
             candidate_depth_extent, candidate_colour_level, candidate_colour_layer,
