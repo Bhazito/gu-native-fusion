@@ -1,0 +1,168 @@
+name: Build Windows PC
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "CMake build configuration"
+        required: true
+        type: choice
+        default: Release
+        options:
+          - Release
+          - RelWithDebInfo
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build MHGU for Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Python for builder-tool packaging
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+
+      - name: Install CMake and Ninja at the paths expected by the native scripts
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+          New-Item -ItemType Directory -Force -Path $sdk | Out-Null
+
+          $toolsRoot = $env:ANDROID_SDK_ROOT
+          if (-not $toolsRoot) { $toolsRoot = $env:ANDROID_HOME }
+          if (-not $toolsRoot) { $toolsRoot = $sdk }
+
+          $manager = Get-ChildItem -Path (Join-Path $toolsRoot 'cmdline-tools') -Filter sdkmanager.bat -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $manager) {
+            throw "sdkmanager.bat was not found under $toolsRoot"
+          }
+
+          $licenseAnswers = (1..30 | ForEach-Object { 'y' }) -join "`n"
+          $licenseAnswers | & $manager.FullName "--sdk_root=$sdk" "--licenses"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $manager.FullName "--sdk_root=$sdk" "cmake;3.22.1"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          "ANDROID_HOME=$sdk" >> $env:GITHUB_ENV
+          "ANDROID_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
+
+          foreach ($required in @(
+            (Join-Path $sdk 'cmake\3.22.1\bin\cmake.exe'),
+            (Join-Path $sdk 'cmake\3.22.1\bin\ninja.exe')
+          )) {
+            if (-not (Test-Path $required)) {
+              throw "Windows build tool is missing: $required"
+            }
+          }
+
+      - name: Download pinned LLVM-MinGW toolchain
+        shell: pwsh
+        run: |
+          $version = '20241217'
+          $archive = Join-Path $env:RUNNER_TEMP "llvm-mingw-$version-ucrt-x86_64.zip"
+          $extract = Join-Path $env:RUNNER_TEMP "llvm-mingw-$version"
+
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/llvm-mingw-$version-ucrt-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+
+          if (-not (Test-Path $archive) -or (Get-Item $archive).Length -lt 100MB) {
+            throw "LLVM-MinGW archive download is missing or unexpectedly small."
+          }
+
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
+
+          $compiler = Get-ChildItem -Path $extract -Filter 'x86_64-w64-mingw32-clang.exe' -Recurse -File | Select-Object -First 1
+          if (-not $compiler) {
+            throw "The pinned LLVM-MinGW archive does not contain x86_64-w64-mingw32-clang.exe."
+          }
+
+          $toolchain = Split-Path -Parent (Split-Path -Parent $compiler.FullName)
+          "LLVM_MINGW=$toolchain" >> $env:GITHUB_ENV
+          "LLVM_MINGW_ROOT=$toolchain" >> $env:GITHUB_OUTPUT
+          Write-Host "Using LLVM-MinGW at $toolchain"
+          & $compiler.FullName --version
+
+      - name: Set up MSYS2 build tools
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          path-type: inherit
+          update: true
+          install: git make unzip
+
+      - name: Fetch pinned native dependency sources
+        shell: msys2 {0}
+        run: bash deps/fetch_sources.sh
+
+      - name: Build SDL3, shaderc, Vulkan headers and XeSS runtime
+        shell: msys2 {0}
+        env:
+          JOBS: "4"
+        run: bash deps/build_deps.sh win64 all
+
+      - name: Build FFmpeg for Windows x64
+        shell: msys2 {0}
+        env:
+          JOBS: "4"
+        run: bash deps/build_ffmpeg.sh win64
+
+      - name: Build and package Windows PC runtime
+        shell: msys2 {0}
+        env:
+          JOBS: "4"
+          PACK: "1"
+          BUILD_TYPE: ${{ inputs.build_type }}
+        run: bash native/build_windows.sh "$BUILD_TYPE"
+
+      - name: Verify Windows package
+        id: package
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $out = Join-Path $env:GITHUB_WORKSPACE 'native\build\win64'
+          $zip = Join-Path $out "MHGU-PC-$version.zip"
+          $checksum = "$zip.sha256.txt"
+          $exe = Join-Path $out 'MHGU\MHGU.exe'
+
+          foreach ($required in @($zip, $checksum, $exe)) {
+            if (-not (Test-Path $required)) {
+              throw "Expected Windows build output is missing: $required"
+            }
+          }
+
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          $recorded = ((Get-Content $checksum -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          if ($hash -ne $recorded) {
+            throw "SHA-256 sidecar does not match the packaged Windows ZIP."
+          }
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Verified MHGU-PC-$version.zip (SHA-256 $hash)"
+
+      - name: Upload Windows PC build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mhgu-pc-windows-x64-${{ steps.package.outputs.version }}
+          path: |
+            native/build/win64/MHGU-PC-*.zip
+            native/build/win64/MHGU-PC-*.zip.sha256.txt
+          if-no-files-found: error
+          retention-days: 7
