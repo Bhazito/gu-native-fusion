@@ -17,6 +17,7 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
 - [Graphics, audio and performance](#graphics-audio-and-performance)
 - [Custom GLSL and ReShade shaders](#custom-glsl-and-reshade-shaders)
   - [ReShade user guide and preset-authoring tutorial](docs/USER_RESHADE_GUIDE.md)
+    - [Create a ReShade preset from scratch](docs/USER_RESHADE_GUIDE.md#create-a-reshade-preset-from-scratch)
   - [Build 2 Full Purple HUD-protection test preset](examples/MHGU_Build2_HUD_Protection_Full_Purple.ini)
   - [Build 2 qUINT ADOF depth/HUD test preset](examples/MHGU_Build2_ADOF_HUD_Protection.ini)
   - [MHGU ReWild SDR v2 preset](#mhgu-rewild-sdr-v2-preset)
@@ -206,7 +207,7 @@ When a preset references a shader by filename only, multiple collections may pro
 
 #### Build 2: ReShade HUD protection for colour and depth effects
 
-The **Graphics & Audio → ReShade does not affect the HUD** option (**Graphics.ReShadeHUDProtect**) enables pre-HUD ReShade processing. It is **off by default**. When the runtime logs `[reshade] pre-HUD applied`, ReShade has finished processing the scene image before the game draws the HUD. This applies to colour-only effects and depth-dependent effects such as compatible qUINT ADOF/DOF techniques.
+The **Graphics & Audio → ReShade does not affect the HUD** option (**Graphics.ReShadeHUDProtect**) enables pre-HUD ReShade processing. It is **off by default**. When the runtime logs `[reshade] pre-HUD applied`, the ReShade output has been copied into the scene image before the game draws the HUD. This protects later HUD draws from the processed scene output. For a depth preset, also confirm that a depth pair was captured and at least one depth technique executed; otherwise the frame may have applied only its colour techniques.
 
 **Required test settings:** select the **ReShade** renderer, enable **ReShade does not affect the HUD**, disable **FSR** and the **PS1 colour filter**, and keep frame generation/HDR10 presentation disabled while validating the native ReShade path. A depth effect also needs a valid scene-depth attachment in the current scene.
 
