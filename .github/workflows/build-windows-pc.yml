@@ -96,7 +96,6 @@ jobs:
 
           $toolchain = Split-Path -Parent (Split-Path -Parent $compiler.FullName)
           "LLVM_MINGW=$toolchain" >> $env:GITHUB_ENV
-          "LLVM_MINGW_ROOT=$toolchain" >> $env:GITHUB_OUTPUT
           Write-Host "Using LLVM-MinGW at $toolchain"
           & $compiler.FullName --version
 
