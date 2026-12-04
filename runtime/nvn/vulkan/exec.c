@@ -8345,6 +8345,7 @@ static NvnTexture *user_depth_colour, *user_depth_attachment, *user_depth_source
 static uint32_t user_depth_level, user_depth_layer;
 static const char *user_depth_reason = "not_captured";
 static bool user_depth_msaa_pending;
+static bool user_depth_pre_hud_capture;
 static bool user_shader_uses_depth;
 
 // Report only changes, so an active shader does not flood the log every frame. The active attachment set
@@ -8895,6 +8896,7 @@ static void vk_present_depth_state_reset(void) {
     user_depth_level = user_depth_layer = 0;
     user_depth_reason = "not_required";
     user_depth_msaa_pending = false;
+    user_depth_pre_hud_capture = false;
 }
 
 void vk_present_depth_reset(void) {
@@ -8911,6 +8913,10 @@ TexBackend *vk_present_depth_texture(void) {
     return user_depth_target && user_depth_reason &&
            strcmp(user_depth_reason, "captured") == 0
         ? user_depth_target : NULL;
+}
+
+bool vk_present_depth_pre_hud_available(void) {
+    return user_depth_pre_hud_capture && vk_present_depth_texture() != NULL;
 }
 
 const char *vk_present_depth_status(void) {
@@ -9158,6 +9164,7 @@ static bool vk_present_depth_capture_internal(NvnTexture *colour, bool consume_c
     }
 
     user_depth_reason = "captured";
+    user_depth_pre_hud_capture = !consume_candidate;
     reshade_depth_capture_report(capture_source);
     if (!consume_candidate && diag_detailed_log_enabled()) {
         const uint32_t depth_width = level_extent(depth_texture->width, depth_level);
