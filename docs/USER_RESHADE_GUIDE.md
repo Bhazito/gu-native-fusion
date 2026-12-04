@@ -1,6 +1,8 @@
-# ReShade user guide
+# ReShade user guide — Android / Vulkan
 
-This guide covers the Android ReShade workflow in MHGU Recomp. The Android implementation uses the project's native ReShade FX compiler and Vulkan renderer; it does **not** inject the Windows ReShade DLL or load desktop add-on DLLs.
+This guide covers importing shader packs, building and tuning ReShade INI presets, enabling depth effects, and keeping the MHGU HUD outside the ReShade pass. The Android implementation uses the project's native ReShade FX compiler and Vulkan renderer; it does **not** inject the Windows ReShade DLL or load desktop add-on DLLs.
+
+**HUD protection status:** Build 2 moves ReShade execution to the scene's pre-HUD point. On a frame logged as `[reshade] pre-HUD applied`, colour and depth-dependent effects have finished before the game draws the HUD. This includes qUINT ADOF/DOF when the effect successfully receives scene depth. Read the [Build 2 section](#build-2-pre-hud-protection-for-colour-and-depth-dependent-effects) for prerequisites and fallback behaviour.
 
 ## What the ReShade tab does
 
@@ -112,54 +114,161 @@ The Vulkan capture path first checks the current colour/depth attachment pair an
 
 Depth availability is scene- and driver-dependent. Menus, loading screens, cutscenes and gameplay may not expose the same usable depth attachment. When scene depth is unavailable, the runtime skips only techniques whose passes require depth and continues with colour-only techniques. It does not fabricate depth data. MXAO, screen-space ambient occlusion, depth of field, depth haze and similar effects may therefore be skipped in scenes where a valid depth pair is unavailable.
 
-**HUD/UI handling:** the normal ReShade presentation path still processes the final game colour image, which can already contain HUD/UI draws. Build 1 adds an optional pre-HUD path for colour-only effects; it is described below. It is a constrained render-order workaround, not independent UI-layer capture or pixel-accurate HUD segmentation. The rectangle-based HUD mask remains part of the separate custom GLSL presentation path and is only an approximate bounds mask. Do not assume depth-based effects such as MXAO or ADOF preserve HUD pixels when they run on the normal presentation path.
+**HUD/UI handling:** Build 2 adds an optional pre-HUD ReShade execution path for both colour-only and depth-dependent effects. When the frame completes this route and logs `[reshade] pre-HUD applied`, the game draws the HUD after the processed scene image, so ReShade has not processed those later HUD draws. If the pre-HUD route cannot safely pair the scene colour/depth inputs or cannot reach execution, that frame can use the original present-time path; in that fallback, the final image may already contain HUD/UI. Use the log—not the preset's `AVAILABLE` status alone—to confirm protected frames. The rectangle-based HUD mask remains a separate, approximate feature for the custom GLSL renderer.
 
-### Build 1: pre-HUD protection for colour-only effects
+### Build 2: pre-HUD protection for colour and depth-dependent effects
 
-The optional **Graphics & Audio → ReShade does not affect the HUD** setting (**Graphics.ReShadeHUDProtect**) enables the first pre-HUD implementation. It is **off by default**. To use it, the active renderer must be **ReShade**; choosing **Built-in** is useful for an unshaded comparison but cannot run a ReShade preset.
+The **Graphics & Audio → ReShade does not affect the HUD** setting (**Graphics.ReShadeHUDProtect**) enables the Build 2 pre-HUD path. It is **off by default**. Select **ReShade** as the active renderer; the Built-in renderer is only an unshaded comparison and does not run ReShade techniques.
 
-Build 1 is gated off while FSR or the PS1 colour filter is active. With both disabled, the runtime learns H from the previous presentation frame. H must be the render-size, GPU-owned colour image sampled by the draw that targets the presented colour image. It is intentionally learned at presentation and reused only on a later frame, so the first frame after enabling the option or after an H change can fall back while a new candidate is learned.
+For the protected route, keep **FSR off** and the **PS1 colour filter off**. Also keep frame generation and HDR10 presentation disabled while validating ReShade because those presentation paths bypass the native ReShade executor. The selected preset must have at least one successfully compiled, enabled technique. Depth effects additionally need a valid scene-depth attachment for the current frame and scene.
 
-On a later frame, the runtime examines draws targeting H and heuristically identifies the first HUD draw. The Build 1 path then:
+#### What Build 2 does
 
-1. Ends the current game render pass so the scene image is ready for ReShade.
-2. Polls the selected ReShade preset against H and verifies that it has active techniques.
-3. Rejects the pre-HUD route if the selected runtime needs scene depth.
-4. Executes the colour-only ReShade stack on H.
-5. Copies the resulting colour image back into H, invalidates stale MSAA contents and resumes the next game render pass with the existing colour loaded rather than cleared.
-6. Marks the frame as already processed so the ordinary swapchain-present path does not execute the same ReShade stack a second time.
+The game renders the 3D scene into a colour image (`H`) and a scene depth attachment (`D`). HUD sprites are drawn into H later. Build 2 uses the render-order boundary before the first HUD draw:
 
-This keeps later HUD draws outside the pre-HUD colour transform when the detected draw is the actual beginning of the HUD. The detection is based on render-state and texture-use heuristics, not a semantic UI tag. A false or missed detection is possible; treat the visual check as mandatory.
+1. The renderer learns the scene-colour image H from a completed presentation and reuses it on a subsequent frame. The first frame while H is being learned can use the ordinary presentation fallback.
+2. At the draw selected by the first-HUD heuristic, the runtime ends the active game render pass so the scene colour is ready for sampling.
+3. It pairs H with a saved scene-colour/depth candidate. The pre-HUD lookup is non-consuming: it does not take ownership away from the ordinary presentation capture while pairing or depth resolving is still uncertain.
+4. When the pair is valid, ReShade executes against H and the captured scene depth D. This allows effects that actually bind the scene-depth sampler—such as qUINT ADOF/DOF and compatible MXAO effects—to run before the HUD draw.
+5. The processed colour is copied back into H. The game resumes rendering with the existing colour contents, then draws the HUD on top of the processed scene.
+6. Once ReShade execution has started, the same frame is not replayed at swapchain presentation. This prevents FRAMECOUNT and persistent effect textures, including ADOF autofocus history, from advancing twice in one game frame.
 
-#### Build 1 scope and prerequisites
+A successful `[reshade] pre-HUD applied` record is the positive result: the processed image was copied back before the HUD draw. A successful depth-pair record plus an executed depth technique confirms that the depth-dependent part of the preset also ran.
 
-- Use only **colour-only techniques** that do not bind scene depth. The included [Full Purple test preset](../examples/MHGU_Build1_HUD_Protection_Full_Purple.ini) uses one ColorMatrix technique and is intended to make the result obvious.
-- Import the matching **fx shader.zip** package first, preserving its folder tree, then import the example INI. It references **ColorMatrix@gshade-shaders/Shaders/ColorMatrix.fx** through a package-relative path.
-- Select the **ReShade** renderer, enable **ReShade does not affect the HUD**, and keep FSR and the PS1 colour filter disabled during this test.
-- The sample preset should tint the 3D scene purple while later HUD draws retain their untransformed game colours. This is an expected test outcome, not a claim of visual validation on every device or driver.
-- If any active effect requires scene depth, Build 1 deliberately leaves that frame on the normal present-time ReShade path. The depth-dependent effect may then process the HUD as before; HUD protection is not provided for that preset.
-- If H cannot be learned, its dimensions or formats change, the first HUD draw cannot be identified, no ReShade technique is active, the effect fails, or copying the output back to H is unsupported, the implementation falls back to ordinary presentation. It does not fabricate H or depth data.
+#### Fallback behaviour and what the log means
 
-#### Build 1 diagnostics
+Build 2 preserves the original present-time route as a safety fallback when it fails before ReShade execution can start—for example, when H is not yet learned, the render size or format changes, the depth candidate cannot be paired, a depth resolve/MSAA view is unsupported, or the first-HUD draw cannot be safely used. The normal present-time image can already contain HUD/UI, so **a fallback frame is not a protected frame**. Look for the fallback reason and wait for subsequent frames to report `pre-HUD applied`.
 
-With **Detailed Log** enabled, use these records to assess a test:
+There is one deliberate exception: if ReShade execution has already started but a technique or the output copy then fails, the same frame is not run again at present. Replaying would update FRAMECOUNT and persistent textures twice. That frame can miss the intended ReShade result; the renderer chooses temporal-state correctness over a second execution.
 
-| Record | Interpretation |
+First-HUD detection is based on render-state and texture-use heuristics, not a semantic UI tag. It is designed around the current game's render sequence, but it is not pixel-level HUD segmentation and cannot promise identical behaviour for every game scene, render-target change or future game update.
+
+The pre-HUD pass happens before the game's final brightness/gamma presentation draw. The ordinary fallback retains the original presentation order. Therefore a protected frame and a fallback frame can differ slightly in final colour treatment even with the same preset.
+
+#### Enable and validate HUD protection
+
+1. Import the shader pack and all required includes/textures into **Shader → ReShade → Library**. Preserve the ZIP's internal folders.
+2. Import the preset INI into **Shader → ReShade → Presets** and enable the intended techniques.
+3. Select the **ReShade** renderer in the renderer selector.
+4. Open **Graphics & Audio** and enable **ReShade does not affect the HUD**.
+5. Turn **FSR off** and turn the **PS1 colour filter off**. Disable frame generation and HDR10 while testing.
+6. Enable **Detailed Log**, enter the same gameplay scene for each comparison, and confirm the log records the successful pre-HUD route.
+7. For a depth preset, verify all three: a depth pair, a depth technique executed, and `pre-HUD applied`.
+
+Use the included examples:
+
+- [Build 2 Full Purple — colour-only diagnostic](../examples/MHGU_Build2_HUD_Protection_Full_Purple.ini) makes the scene strongly purple so the difference between scene and HUD is immediately visible. It is a diagnostic preset, not a gameplay colour grade. The older [Build 1-named copy](../examples/MHGU_Build1_HUD_Protection_Full_Purple.ini) is retained for compatibility and is functionally the same colour-only test.
+- [Build 2 qUINT ADOF — depth/HUD test](../examples/MHGU_Build2_ADOF_HUD_Protection.ini) is a one-technique starting point. It expects the qUINT package to be installed under `qUINT-master/Shaders/`; adjust the package path after `@` if your library folder differs.
+- [MHGU ReWild SDR v2](../examples/MHGU_ReWild_SDR_v2.ini) is a larger multi-pass colour/obscurance style preset, not a lightweight baseline and not an ADOF test.
+
+#### Build 2 diagnostics
+
+Enable **Detailed Log** before reproducing the issue. These records are the useful checkpoints:
+
+| Log record | Meaning |
 | --- | --- |
-| **[reshade] H found image=... size=...** | A candidate H image was learned at presentation. The record is emitted when the learned image or its dimensions/format change. |
-| **[reshade] first HUD draw frame=...** | The draw selected by the first-HUD heuristic. It is logged for each attempted frame. |
-| **[reshade] pre-HUD applied (WxH, draw N)** | ReShade ran before the HUD draw and the output copy back to H succeeded. This is the positive Build 1 result. |
-| **[reshade] pre-HUD fallback to present: ...** | The pre-HUD route was not used; inspect the reason in the message. |
-| **[reshade] pre-HUD copy failed: ...** | The ReShade output could not be copied back to H; the frame remains on the fallback route. |
+| `[reshade] H found` | A suitable render-size scene-colour image was learned from a previous presentation. |
+| `[reshade] first HUD draw` | The draw selected by the first-HUD heuristic for this frame. |
+| `[reshade] pre-HUD depth paired` | H was paired with a scene-depth candidate; the record includes extent, mip/layer, sample count and inferred depth convention. |
+| `[shader][reshade] scene DEPTH is available` | ReShade received a depth image for the current execution. |
+| `[shader][reshade][detail] depth technique summary` | Number of depth-dependent techniques executed, skipped and failed. |
+| `[reshade] pre-HUD applied` | ReShade output was copied into H before the HUD draw. This is the positive HUD-protection result. |
+| `[reshade] pre-HUD fallback to present` | The pre-HUD route was not used. Read the reason; that frame may process the HUD in the ordinary present path. |
+| present replay skipped after execution started | The executor already began, so the frame is not executed a second time. This is not the same as a normal pre-execution fallback. |
 
-A log captured with the **Built-in** renderer is not a ReShade HUD-protection test: the built-in selection has no active ReShade runtime, so the expected result is no active ReShade techniques. For a valid test, use the ReShade renderer, verify the selected ColorMatrix technique is enabled and loaded, and look for **pre-HUD applied**. **AVAILABLE** only confirms source/dependency parsing; it does not prove frame execution.
+For a depth test, a useful result includes `depth_available=1` and at least one depth technique in the summary with `executed` greater than zero, followed by `pre-HUD applied`. Exact counts depend on the preset. `AVAILABLE` only means source/dependency checks passed; it does not prove a Vulkan pass ran.
 
-When testing, keep a single preset selected for the capture and note any preset changes. For a clean comparison, capture one run with HUD protection off and another with it on, using the same scene, preset, render scale and frame-rate limit. Confirm visually that the 3D scene is purple while the HUD is not. If the scene is purple but the HUD is also purple, the log must be checked for a pre-HUD fallback rather than assuming the HUD-detection path succeeded.
-The uploaded **HD UI v4** package was also inspected at the ARC-entry level (it contains packed game resources, not loose PNG files). Its `eng/arc/quest_eng.arc` index includes `HD_hud00_BM_NOMIP`, `HD_hud_icon_BM_MQ_NOMIP`, `HD_hud01_BM_NOMIP`, `HD_hud02_BM_NOMIP`, `hud0` through `hud17_barrel`, `map_icon` and `HD_map_icon_GSM_NOMIP`. `eng/arc/resident_eng.arc` includes `HD_window_BM_MQ_NOMIP`, `HD_cmn_icon_GSM_NOMIP`, `HD_custom_pnl2_BM_NOMIP`, `HD_cmn_micon00/01_BM_MQ_NOMIP`, `HD_questCounter_BM_NOMIP` and the common `window_*` resources. These names establish which source assets are UI-related; they do **not** by themselves identify a live Vulkan texture object or prove that a draw is exclusively HUD.
+A Built-in renderer log is not a ReShade test. It is expected to have no active ReShade runtime. Select the ReShade renderer and check the loaded/skipped technique counts before judging the screenshot.
 
-With Detailed Log enabled, `[vk-texbind]` records the first occurrence of each unique sampled-texture / shader / render-target / view combination (up to 768 records per process). Each record includes the NVN texture debug ID, guest storage address, optional debug label, descriptor-pool texture and sampler slots, view mip/layer selection, shader stage and code address, backend image properties, sampler state, current colour/depth attachments, depth test/write and blend state. `HUD-name-candidate` / `UI-name-candidate` are hints from an actual NVN debug label only. A blank label is explicitly reported as `no-debug-label`; the trace does not invent a filename from an ARC entry. The trace is observational only: it does not suppress draws or change render output.
+### Create a ReShade preset from scratch
 
-The first frame after a depth-reading ReShade runtime becomes active also arms a bounded `[vk-pass-order]` capture; it is flushed at the following presentation boundary. It records at most 192 passes from that one guest frame, including their order, attachment IDs and dimensions, draw-state counts, up to four fragment-shader code addresses and up to six fragment-stage sampled texture IDs per pass. Counts above the stored samples are represented as 5+ shaders and 7+ textures. This is a one-shot diagnostic per app process, not an automatic HUD classifier. `models_hint` is a renderer/MSAA hint only and must not be treated as a world/UI label. Match pass texture IDs against `[vk-texbind]` and `[vk-texlabel]` before drawing conclusions.
+A preset is an INI configuration; it is **not** the FX shader source or a shader pack. The INI enables techniques and stores parameter values. The actual `.fx` file, its `.fxh` includes and any external textures must already be present in the Library.
+
+#### 1. Install the effect source first
+
+Import the shader-pack ZIP into **Shader → ReShade → Library**. Keep its folder hierarchy intact. For example, if the library contains:
+
+```text
+shaders/library/
+└── qUINT-master/
+    └── Shaders/
+        ├── qUINT_dof.fx
+        └── qUINT_common.fxh
+```
+
+then the preset can reference the effect using the package-relative path `qUINT-master/Shaders/qUINT_dof.fx`. The name after `@` must match the installed library folder and file path; it is not a URL and should not be replaced with a guessed path.
+
+#### 2. Start with one technique
+
+Use the exact technique name declared by the FX source, followed by `@` and the package-relative path:
+
+```ini
+Techniques=ADOF@qUINT-master/Shaders/qUINT_dof.fx
+TechniqueSorting=ADOF@qUINT-master/Shaders/qUINT_dof.fx
+```
+
+- `Techniques=` is the active effect list. Only techniques listed here are enabled by the preset.
+- `TechniqueSorting=` controls the order presented to the runtime/UI. It can list optional techniques without enabling them.
+- Keep both lists identical while creating the first test preset. Add a second technique only after the first one works by itself.
+- Put multiple active techniques on one comma-separated line. Preserve the technique name exactly as it appears in the FX file.
+
+#### 3. Add parameters under the FX filename section
+
+Uniform values belong in a section named after the source filename, including its extension:
+
+```ini
+[qUINT_dof.fx]
+bADOF_AutofocusEnable=1
+fADOF_AutofocusCenter=0.5,0.5
+fADOF_AutofocusRadius=0.6
+fADOF_AutofocusSpeed=0.1
+fADOF_RenderResolutionMult=0.5
+fADOF_ShapeRadius=12.0
+fADOF_SmootheningAmount=4.0
+fADOF_BokehIntensity=0.2
+iADOF_BokehMode=2
+iADOF_ShapeVertices=6
+```
+
+The parameter spelling and value type must match the FX source. A boolean is usually `0` or `1`; vector parameters use comma-separated components; integers should not be written as decimal values. A setting with the wrong name may simply be ignored by the effect. The sample above is also available as [MHGU_Build2_ADOF_HUD_Protection.ini](../examples/MHGU_Build2_ADOF_HUD_Protection.ini).
+
+#### 4. Use package-qualified paths when names collide
+
+If multiple packs include the same FX filename or technique name, do not rely on a basename-only reference. Qualify the effect as:
+
+```ini
+Techniques=Clarity@MyPack/Effects/Clarity.fx
+TechniqueSorting=Clarity@MyPack/Effects/Clarity.fx
+```
+
+Use the package-relative path shown by the installed Library. The resolver rejects absolute paths and `..` traversal, and reports equally suitable duplicate matches as ambiguous instead of silently choosing one.
+
+#### 5. Add preprocessor definitions only when the effect requires them
+
+Some effects use compile-time macros rather than ordinary uniforms. Put the definition in the corresponding effect section:
+
+```ini
+[SomeEffect.fx]
+PreprocessorDefinitions=QUALITY_LEVEL=2,ENABLE_FEATURE=1
+```
+
+Use the macro names and valid values from that shader's own source or documentation. A macro is not the same as a numeric uniform; changing the wrong one does not change the intended setting.
+
+#### 6. Import, enable and verify
+
+Save the INI as UTF-8, import it through **Presets**, select it, and review every technique status. Enable only the first technique, enter gameplay, and check Detailed Log for source selection, compile/load outcome and frame execution. Then adjust parameters in the INI, re-import or update the selected preset as supported by the UI, and repeat. Technique toggles in the Presets view update the selected INI's enabled-technique list.
+
+Do not activate a long `TechniqueSorting=` catalogue just because it appears in a downloaded preset. ReShade presets often include optional effects that are not meant to be active together.
+
+### Choosing colour-only versus depth-dependent effects
+
+Colour-only effects sample the scene colour and do not require scene depth. Examples include many colour correction, contrast, LUT, bloom and sharpening techniques. Depth-dependent effects bind the scene-depth sampler and reconstruct or compare scene distance. Examples include qUINT ADOF/DOF, MXAO/SSAO, depth haze and some screen-space effects.
+
+An effect's marketing name does not establish its depth requirement. The runtime sets `needs_depth` when a compiled pass actually binds a depth sampler. The definitive check is the runtime log and the depth-technique summary.
+
+For a first preset, use one colour-only technique to establish that the shader pack and INI path are correct. Then test one depth technique with HUD protection enabled. Only after both tests pass should you add bloom, sharpening, tonemapping, ambient light or additional depth effects.
+
+Depth availability can vary between gameplay, menus, cutscenes and loading screens. When valid depth is missing, the runtime skips only depth-dependent techniques and continues with colour-only techniques. It does not invent or substitute fake depth values.
 
 ## MHGU ReWild SDR v2 adaptation
 
