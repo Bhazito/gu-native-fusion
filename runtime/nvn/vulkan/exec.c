@@ -8858,12 +8858,16 @@ void vk_present_shader_poll(void) {
 }
 
 // Clear the previous pair when the active shader no longer reads scene depth.
-void vk_present_depth_reset(void) {
+static void vk_present_depth_state_reset(void) {
     user_depth_target = NULL;
     user_depth_colour = user_depth_attachment = user_depth_source = NULL;
     user_depth_level = user_depth_layer = 0;
     user_depth_reason = "not_required";
     user_depth_msaa_pending = false;
+}
+
+void vk_present_depth_reset(void) {
+    vk_present_depth_state_reset();
     reshade_depth_candidate_clear();
 }
 
@@ -8970,10 +8974,10 @@ static void reshade_depth_candidate_reject_report(
 // already unbound DEPTH, use the depth-tested full-picture candidate from this presentation:
 // prefer exact colour identity, but allow a same-extent pair if a final blit changed the colour
 // texture object before presentation.
-void vk_present_depth_capture(NvnTexture *colour) {
+static bool vk_present_depth_capture_internal(NvnTexture *colour, bool consume_candidate) {
     /* Called at the guest-frame presentation boundary only while a depth-reading shader
        is active. Arm at one boundary and flush at the next, after one full guest frame. */
-    reshade_order_trace_frame_boundary();
+    if (consume_candidate) reshade_order_trace_frame_boundary();
     const NvnTexture *candidate_colour = reshade_depth_candidate_colour;
     TexBackend *candidate_colour_backend = reshade_depth_candidate_colour_backend;
     NvnTexture *candidate_attachment = reshade_depth_candidate_attachment;
@@ -8991,15 +8995,15 @@ void vk_present_depth_capture(NvnTexture *colour) {
     const float candidate_depth_range[2] = {
         reshade_depth_candidate_depth_range[0], reshade_depth_candidate_depth_range[1]};
     const int candidate_nvn_depth_mode = reshade_depth_candidate_nvn_depth_mode;
-    reshade_depth_candidate_clear();
-    vk_present_depth_reset();
-    if (!vk_present_shader_needs_depth()) return;
+    if (consume_candidate) reshade_depth_candidate_clear();
+    vk_present_depth_state_reset();
+    if (!vk_present_shader_needs_depth()) return false;
 
     user_depth_colour = colour;
     user_depth_reason = "no_color";
     if (!colour) {
         reshade_depth_capture_report("none");
-        return;
+        return false;
     }
 
     NvnTexture *depth_attachment = st.rt.depth;
@@ -9057,12 +9061,12 @@ void vk_present_depth_capture(NvnTexture *colour) {
     if (!depth_attachment) {
         user_depth_reason = candidate_attachment ? "no_depth_attachment_candidate_mismatch" : "no_depth_attachment";
         reshade_depth_capture_report(candidate_attachment ? "candidate-mismatch" : "current-render-target");
-        return;
+        return false;
     }
     if (!paired) {
         user_depth_reason = "color_not_paired";
         reshade_depth_capture_report("current-render-target");
-        return;
+        return false;
     }
 
     // FSR's output-size stand-ins must match the scale used when the scene pair was rendered.
@@ -9071,34 +9075,34 @@ void vk_present_depth_capture(NvnTexture *colour) {
     if (!depth_texture) {
         user_depth_reason = "depth_mapping_failed";
         reshade_depth_capture_report(capture_source);
-        return;
+        return false;
     }
     if (!renderer_format_is_depth(depth_texture->format)) {
         user_depth_reason = "invalid_depth_format";
         reshade_depth_capture_report(capture_source);
-        return;
+        return false;
     }
     TexBackend *depth = vk_tex(depth_texture, true);
     user_depth_target = depth;
     if (!depth) {
         user_depth_reason = "depth_backend_missing";
         reshade_depth_capture_report(capture_source);
-        return;
+        return false;
     }
     if (!depth->image) {
         user_depth_reason = "depth_image_missing";
         reshade_depth_capture_report(capture_source);
-        return;
+        return false;
     }
     if (depth->stand_in) {
         user_depth_reason = "depth_standin";
         reshade_depth_capture_report(capture_source);
-        return;
+        return false;
     }
     if (!(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
         user_depth_reason = "missing_depth_aspect";
         reshade_depth_capture_report(capture_source);
-        return;
+        return false;
     }
 
     user_depth_level = depth_level;
@@ -9112,17 +9116,69 @@ void vk_present_depth_capture(NvnTexture *colour) {
         if (user_depth_level || user_depth_layer) {
             user_depth_reason = "unsupported_msaa_subview";
             reshade_depth_capture_report(capture_source);
-            return;
+            return false;
         }
         if (!depth_copy_ok(depth->ms->format)) {
             user_depth_reason = "unsupported_msaa_format";
             reshade_depth_capture_report(capture_source);
-            return;
+            return false;
         }
     }
 
     user_depth_reason = "captured";
     reshade_depth_capture_report(capture_source);
+    if (!consume_candidate && diag_detailed_log_enabled()) {
+        const uint32_t depth_width = level_extent(depth_texture->width, depth_level);
+        const uint32_t depth_height = level_extent(depth_texture->height, depth_level);
+        const bool full_clear = candidate_attachment && candidate_clear_valid &&
+            candidate_clear_area.offset.x == 0 && candidate_clear_area.offset.y == 0 &&
+            candidate_clear_area.extent.width >= level_extent(candidate_attachment->width, candidate_level) &&
+            candidate_clear_area.extent.height >= level_extent(candidate_attachment->height, candidate_level);
+        const char *convention = "unknown";
+        if (full_clear && candidate_clear_value >= 0.999f &&
+            (candidate_compare == VK_COMPARE_OP_LESS || candidate_compare == VK_COMPARE_OP_LESS_OR_EQUAL))
+            convention = "forward_z_candidate";
+        else if (full_clear && candidate_clear_value <= 0.001f &&
+                 (candidate_compare == VK_COMPARE_OP_GREATER || candidate_compare == VK_COMPARE_OP_GREATER_OR_EQUAL))
+            convention = "reversed_z_candidate";
+        else if (full_clear)
+            convention = "ambiguous_clear_compare_pair";
+        static NvnTexture *last_colour, *last_depth;
+        static uint32_t last_colour_level, last_colour_layer, last_level, last_layer, last_samples;
+        static int last_compare, last_depth_format;
+        if (last_colour != colour || last_depth != depth_texture ||
+            last_colour_level != candidate_colour_level || last_colour_layer != candidate_colour_layer ||
+            last_level != depth_level || last_layer != depth_layer ||
+            last_samples != candidate_samples || last_compare != (int)candidate_compare ||
+            last_depth_format != (int)depth_texture->format) {
+            diag_log_detail("[reshade] pre-HUD depth paired source=%s pairing=%s colour=%ux%u depth=%ux%u mip=%u layer=%u candidate_samples=%u depth_samples=%u compare=%s clear_valid=%u clear=%.7f depth_range=%.6f..%.6f nvn_depth_mode=%d convention=%s msaa_pending=%u\n",
+                            capture_source,
+                            used_candidate_extent_match ? "extent" : used_candidate ? "identity" : "current-render-target",
+                            colour->width, colour->height, depth_width, depth_height,
+                            depth_level, depth_layer, candidate_samples, (unsigned)depth->samples,
+                            reshade_depth_compare_name(candidate_compare), (unsigned)candidate_clear_valid,
+                            candidate_clear_value, candidate_depth_range[0], candidate_depth_range[1],
+                            candidate_nvn_depth_mode, convention, (unsigned)pending_msaa_resolve);
+            last_colour = colour;
+            last_depth = depth_texture;
+            last_colour_level = candidate_colour_level;
+            last_colour_layer = candidate_colour_layer;
+            last_level = depth_level;
+            last_layer = depth_layer;
+            last_samples = candidate_samples;
+            last_compare = (int)candidate_compare;
+            last_depth_format = (int)depth_texture->format;
+        }
+    }
+    return true;
+}
+
+void vk_present_depth_capture(NvnTexture *colour) {
+    (void)vk_present_depth_capture_internal(colour, true);
+}
+
+bool vk_present_depth_capture_pre_hud(NvnTexture *colour) {
+    return vk_present_depth_capture_internal(colour, false);
 }
 
 // Called after the guest pass ends and before the swapchain render pass begins.
