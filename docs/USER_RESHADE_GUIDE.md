@@ -2,7 +2,7 @@
 
 This guide covers importing shader packs, building and tuning ReShade INI presets, enabling depth effects, and keeping the MHGU HUD outside the ReShade pass. The Android implementation uses the project's native ReShade FX compiler and Vulkan renderer; it does **not** inject the Windows ReShade DLL or load desktop add-on DLLs.
 
-**HUD protection status:** Build 2 moves ReShade execution to the scene's pre-HUD point. On a frame logged as `[reshade] pre-HUD applied`, colour and depth-dependent effects have finished before the game draws the HUD. This includes qUINT ADOF/DOF when the effect successfully receives scene depth. Read the [Build 2 section](#build-2-pre-hud-protection-for-colour-and-depth-dependent-effects) for prerequisites and fallback behaviour.
+**HUD protection status:** Build 2 moves ReShade execution to the scene's pre-HUD point. On a frame logged as `[reshade] pre-HUD applied`, the ReShade output has been copied before the game draws the HUD. For a depth preset, also confirm a successful depth pair and at least one executed depth technique; otherwise colour-only parts of the preset may be the only effects applied. Read the [Build 2 section](#build-2-pre-hud-protection-for-colour-and-depth-dependent-effects) for prerequisites and fallback behaviour.
 
 ## What the ReShade tab does
 
