@@ -17,6 +17,7 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
 - [Graphics, audio and performance](#graphics-audio-and-performance)
 - [Custom GLSL and ReShade shaders](#custom-glsl-and-reshade-shaders)
   - [ReShade user guide](docs/USER_RESHADE_GUIDE.md)
+  - [Build 1 Full Purple HUD-protection test preset](examples/MHGU_Build1_HUD_Protection_Full_Purple.ini)
   - [MHGU ReWild SDR v2 preset](#mhgu-rewild-sdr-v2-preset)
   - [MXAO development: depth, FRAMECOUNT and FOV](#mxao-development-depth-framecount-and-fov)
 - [Mods, cheats and extra content](#mods-cheats-and-extra-content)
@@ -113,6 +114,7 @@ Graphics and performance options are exposed under **Graphics & Audio**. Availab
 - FidelityFX Super Resolution 3.1 upscaling and supported frame-generation paths.
 - Upscaler quality, sharpness and supported motion/reactive controls.
 - Frame-rate limit, VSync, shader prewarming and runtime performance options.
+- **ReShade does not affect the HUD**: opt-in pre-HUD processing for compatible colour-only ReShade effects (Build 1; FSR and the PS1 colour filter must be off).
 - Low-end presets and individual controls for effects such as shadows, grass, particles, bloom and depth of field.
 - Colour adjustments, HDR-related display handling where supported, PS1-style filtering and smooth-gradient rendering.
 - Audio volume, background mute and reverb settings.
@@ -201,6 +203,24 @@ ZIP imports preserve relative folders and expand nested ZIPs into a matching sub
 
 When a preset references a shader by filename only, multiple collections may provide different files with the same basename. The resolver reports equally suitable duplicate matches as ambiguous rather than silently selecting an arbitrary copy. Prefer a package-relative effect path after `@`, for example `Bloom@MyPack/Effects/Bloom.fx`, when a library contains duplicate filenames. Absolute paths and `..` traversal are rejected.
 
+#### Build 1: pre-HUD protection for colour-only ReShade effects
+
+The **Graphics & Audio → ReShade does not affect the HUD** option (**Graphics.ReShadeHUDProtect**) enables an experimental pre-HUD execution path. It is **off by default**. This is separate from renderer selection: choose **ReShade** as the active renderer and load an enabled preset. The **Built-in** renderer is an unshaded comparison path and does not run ReShade techniques.
+
+With the option enabled, and with FSR and the PS1 colour filter disabled, the runtime learns the scene-colour image (**H**) from a completed presentation frame. On a later frame it heuristically identifies the first HUD draw, executes the active colour-only ReShade stack on H before that draw, copies the result back into H, then resumes the game render pass while preserving the processed colour. ReShade is not executed a second time at swapchain presentation for that same frame.
+
+Build 1 is intentionally limited to **effects that do not require scene depth**. If an active technique needs depth, the pre-HUD attempt falls back to the normal presentation path; that preset is not HUD-protected in Build 1 and may still affect HUD pixels. This stage does not implement independent UI-layer capture or pixel-accurate HUD segmentation. First-HUD detection is a render-state heuristic, and missing or invalid H, resolution/format changes, copy failures or other safety checks also fall back to normal presentation. The first frame while H is being learned can therefore use the fallback path.
+
+For a clear test, import the [Build 1 Full Purple preset](examples/MHGU_Build1_HUD_Protection_Full_Purple.ini) and the matching **fx shader.zip** library, select the ReShade renderer, disable FSR and the PS1 colour filter, then enable **ReShade does not affect the HUD**. The preset uses only the package-qualified ColorMatrix technique and maps scene luminance to a saturated purple ramp. It is a diagnostic preset, not a final gameplay colour grade. The shader pack must be imported with its internal folders preserved.
+
+With Detailed Log enabled, look for:
+
+- **[reshade] H found** — a suitable render-size colour image was learned from the previous presentation.
+- **[reshade] first HUD draw** — the draw selected by the first-HUD heuristic for this frame.
+- **[reshade] pre-HUD applied** — ReShade executed and its output was copied back to H before the HUD draw.
+- **[reshade] pre-HUD fallback to present** — the attempt did not run; the message includes the reason.
+
+A Built-in comparison log is expected to show no active ReShade runtime. To test this feature, the selected renderer must be ReShade and the log must show an active technique and **pre-HUD applied**. A technique marked **AVAILABLE** alone is not proof that it executed.
 The Android ReShade renderer is a **partial native Vulkan implementation**, not full desktop ReShade compatibility. The graphics path supports multiple passes, intermediate render targets, multiple render targets, per-target blend state, sRGB output and stencil handling. A limited compute path supports selected typed 1D/2D storage images, sampled images, uniform buffers, bounded dispatch and selected atomics. Storage buffers, 3D images, formatless storage images, unsupported atomics, same-pass sampled/storage aliases and other unimplemented features are not supported. HDR10 and frame-generation presentation bypass this ReShade executor. Windows ReShade injector hooks and add-on DLLs are not used.
 
 Preset loading is partially fault-isolated. The runtime first tries to compile techniques grouped by FX source; if a group fails for a non-memory reason, it rolls back that attempt and retries its techniques individually. Failed techniques can be skipped while successful techniques remain active. At frame execution, a failed technique's output is reverted to the colour image that entered that technique, allowing later techniques to continue. If no enabled technique can be compiled, the preset falls back to the original game image.
