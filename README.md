@@ -2,7 +2,7 @@
 
 A native Android application for **Monster Hunter Generations Ultimate (MHGU)**. The game runs through a recompiled native runtime with Vulkan rendering and configurable touch/controller input. It is not a console emulator.
 
-This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/gu-native), which is itself based on the MHGU Recomp project. This fork adds Android application integration, touch controls, graphics options, custom shaders, mod and cheat management, multiplayer integrations and diagnostic tools.
+This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/gu-native), which builds on [MHGU Recomp by Rokk (Morerokk)](https://github.com/morerokk/MHGURecomp). This fork adds Android application integration, touch controls, graphics options, custom shaders, mod and cheat management, multiplayer integrations and diagnostic tools.
 
 > **Required game version:** MHGU **1.4.0**. Cheat files must match build ID `FB08F1D20FD1204F`.
 >
@@ -29,6 +29,7 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
 - [Detailed Log and diagnostics](#detailed-log-and-diagnostics)
 - [Build and download](#build-and-download)
 - [Known limitations](#known-limitations)
+- [Credits & licenses](#credits--licenses)
 - [Legal](#legal)
 
 ## Device requirements
@@ -624,7 +625,7 @@ The release workflow is separate and is not triggered by this debug build; a sig
 
 ### Source version
 
-The repository-root `VERSION` file supplies the app's visible version and Android `versionName`. `VERSION_CODE` supplies the Android package version code and must increase for a published update. Current source values: **1.0.1.4** and version code **19**.
+The repository-root `VERSION` file supplies the app's visible version and Android `versionName`. `VERSION_CODE` supplies the Android package version code and must increase for a published update. Current source values: **1.0.1.5** and version code **20**.
 
 ## Known limitations
 
@@ -637,6 +638,14 @@ The repository-root `VERSION` file supplies the app's visible version and Androi
 - DLC/raw extra-content import paths may be restricted or experimental.
 - A successful CI build does not replace testing on the intended Android device, GPU driver and legally obtained game files.
 
+## Credits & licenses
+
+- **[Rokk (Morerokk) — MHGU Recomp](https://github.com/morerokk/MHGURecomp):** original recompiler, runtime and tooling foundation on which this project ultimately builds. The upstream project's own code is released under the MIT License. Its copyright and permission notice are retained in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+- **[KHORNE — gu-native](https://github.com/khorne-hub/gu-native):** the immediate upstream Android-oriented project from which this repository was forked. Its project license and distribution conditions are preserved in [LICENSE](LICENSE).
+- **Third-party components:** see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for the libraries, upstream projects and their respective license notices.
+
+**Important licensing distinction:** the MIT license for MHGU Recomp applies to the upstream portions identified by that license; it does not automatically relicense the rest of this Android fork. The repository's own [LICENSE](LICENSE) applies to the app/source portions it covers and requires the author's prior written permission for publishing builds of this project or redistributing its app/source code. Read that file before sharing APKs, source archives or modified builds. The upstream MIT license also does not cover Monster Hunter game code or data.
+ 
 ## Legal
 
 You must supply your own copy of Monster Hunter Generations Ultimate and all game files required by the runtime. This repository does not distribute game code, ROMs, encryption keys or copyrighted game assets. Monster Hunter, Capcom and Nintendo are trademarks of their respective owners. This project is not affiliated with or endorsed by Capcom or Nintendo.
