@@ -230,7 +230,7 @@ iADOF_BokehMode=2
 iADOF_ShapeVertices=6
 ```
 
-The parameter spelling and value type must match the FX source. A boolean is usually `0` or `1`; vector parameters use comma-separated components; integers should not be written as decimal values. A setting with the wrong name may simply be ignored by the effect. The sample above is also available as [MHGU_Build2_ADOF_HUD_Protection.ini](../examples/MHGU_Build2_ADOF_HUD_Protection.ini).
+The parameter spelling and value type must match the FX source. A boolean is usually `0` or `1`; vector parameters use comma-separated components; integers should not be written as decimal values. A setting with the wrong name may simply be ignored by the effect. The ADOF technique and uniform names in this example are defined by the upstream [qUINT qUINT_dof.fx source](https://github.com/martymcmodding/qUINT/blob/master/Shaders/qUINT_dof.fx). The sample above is also available as [MHGU_Build2_ADOF_HUD_Protection.ini](../examples/MHGU_Build2_ADOF_HUD_Protection.ini).
 
 #### 4. Use package-qualified paths when names collide
 
