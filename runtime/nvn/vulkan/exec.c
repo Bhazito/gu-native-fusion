@@ -7465,12 +7465,6 @@ static bool reshade_hud_copy_output(VkCommandBuffer cb, TexBackend *source,
 }
 
 static bool reshade_hud_apply_before_draw(NvnTexture *h, uint64_t draw_number) {
-    // Depth-dependent effects keep the original present path in Build 1. Check the
-    // last polled runtime before switching its input size to H, avoiding per-frame recompiles.
-    if (vk_reshade_needs_depth()) {
-        reshade_hud_fallback("active technique requires scene depth; deferred to Build 2", draw_number);
-        return false;
-    }
     // Finish the post-processing pass before ReShade reads H or its runtime is reconfigured.
     vk_end_pass();
     TexBackend *target = vk_tex(h, true);
@@ -7488,25 +7482,56 @@ static bool reshade_hud_apply_before_draw(NvnTexture *h, uint64_t draw_number) {
         reshade_hud_fallback("no active ReShade techniques after polling the selected renderer", draw_number);
         return false;
     }
+
+    bool depth_captured = false;
     if (vk_reshade_needs_depth()) {
-        reshade_hud_fallback("active technique requires scene depth; deferred to Build 2", draw_number);
-        return false;
+        extern bool vk_present_depth_capture_pre_hud(NvnTexture *colour);
+        extern void vk_present_depth_resolve(void);
+        extern TexBackend *vk_present_depth_texture(void);
+        extern const char *vk_present_depth_status(void);
+        if (!vk_present_depth_capture_pre_hud(h)) {
+            char reason[192];
+            snprintf(reason, sizeof reason, "pre-HUD scene depth pairing failed: %s",
+                     vk_present_depth_status() ? vk_present_depth_status() : "unknown");
+            reshade_hud_fallback(reason, draw_number);
+            return false;
+        }
+        vk_present_depth_resolve();
+        if (!vk_present_depth_texture()) {
+            char reason[192];
+            snprintf(reason, sizeof reason, "pre-HUD depth resolve did not produce a sampleable image: %s",
+                     vk_present_depth_status() ? vk_present_depth_status() : "unknown");
+            reshade_hud_fallback(reason, draw_number);
+            return false;
+        }
+        depth_captured = true;
     }
 
     TexBackend *output = vk_reshade_execute(cb, target);
+    // execute() updates FRAMECOUNT and can mutate persistent textures even when a later
+    // output copy fails. The present path must not replay this frame's techniques.
+    extern void vk_reshade_pre_hud_mark_executed(void);
+    vk_reshade_pre_hud_mark_executed();
+    if (depth_captured) reshade_depth_candidate_clear();
+
     if (!vk_reshade_last_execute_ok()) {
-        reshade_hud_fallback("one or more ReShade techniques failed or executed no passes", draw_number);
+        reshade_hud_fallback(
+            "ReShade execution failed; present replay skipped to avoid double-advancing FRAMECOUNT/persistent textures",
+            draw_number);
         return false;
     }
     if (!vk_reshade_output_active() || !output || output == target) {
-        reshade_hud_fallback("ReShade produced no distinct color output", draw_number);
+        reshade_hud_fallback(
+            "ReShade produced no distinct color output; present replay skipped to avoid double-advancing temporal state",
+            draw_number);
         return false;
     }
 
     char copy_reason[192] = {0};
     if (!reshade_hud_copy_output(cb, output, target, copy_reason, sizeof copy_reason)) {
-        reshade_hud_fallback(copy_reason[0] ? copy_reason : "copy from ReShade output to H failed", draw_number);
-        diag_log_detail("[reshade] pre-HUD copy failed: %s\n",
+        reshade_hud_fallback(
+            copy_reason[0] ? copy_reason : "copy from ReShade output to H failed", draw_number);
+        diag_log_detail("[reshade] pre-HUD output copy failed after execution; present replay skipped to avoid advancing FRAMECOUNT/persistent textures twice: %s\n",
                         copy_reason[0] ? copy_reason : "unknown copy error");
         return false;
     }
@@ -7516,12 +7541,11 @@ static bool reshade_hud_apply_before_draw(NvnTexture *h, uint64_t draw_number) {
     target->ms_dirty = false;
     vk_full_barrier(cb);
     reshade_force_load_target = h;
-    vk_reshade_pre_hud_mark_applied();
-    diag_log_detail("[reshade] pre-HUD applied (%ux%u, draw %llu)\n",
-                    h->width, h->height, (unsigned long long)draw_number);
+    diag_log_detail("[reshade] pre-HUD applied (%ux%u, draw %llu, depth=%s)\n",
+                    h->width, h->height, (unsigned long long)draw_number,
+                    depth_captured ? "paired" : "not-required");
     return true;
 }
-
 static void vk_reshade_hud_protect_draw(const FsrDraw *draw) {
     reshade_h_last_target = draw ? draw->color0 : NULL;
     reshade_h_last_source = draw && draw->ntex ? draw->tex[0] : NULL;
@@ -9025,8 +9049,9 @@ static bool vk_present_depth_capture_internal(NvnTexture *colour, bool consume_c
        depth-tested, full-picture candidate from this same presentation when its effective
        depth extent still matches the presented colour extent. The candidate is reset for
        every presentation and is only recorded alongside a full-picture depth-tested draw. */
+    const bool allow_fsr_mapping = consume_candidate;
     NvnTexture *candidate_depth_extent = candidate_attachment;
-    if (candidate_fsr_scaled && candidate_attachment)
+    if (allow_fsr_mapping && candidate_fsr_scaled && candidate_attachment)
         candidate_depth_extent = vk_fsr_map(candidate_attachment, true);
     const bool candidate_matches_extent = candidate_attachment && candidate_colour &&
         candidate_depth_extent &&
@@ -9043,13 +9068,13 @@ static bool vk_present_depth_capture_internal(NvnTexture *colour, bool consume_c
 
     bool used_candidate = false;
     bool used_candidate_extent_match = false;
-    bool use_fsr_scaled = pass_sx != 1.0f || pass_sy != 1.0f;
+    bool use_fsr_scaled = allow_fsr_mapping && (pass_sx != 1.0f || pass_sy != 1.0f);
     if ((!depth_attachment || !paired) &&
         (candidate_matches_colour || candidate_matches_extent)) {
         depth_attachment = candidate_attachment;
         depth_level = candidate_level;
         depth_layer = candidate_layer;
-        use_fsr_scaled = candidate_fsr_scaled;
+        use_fsr_scaled = allow_fsr_mapping && candidate_fsr_scaled;
         paired = true;
         used_candidate = true;
         used_candidate_extent_match = !candidate_matches_colour && candidate_matches_extent;

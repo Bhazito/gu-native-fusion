@@ -1898,21 +1898,23 @@ void backend_present(NvnTexture *t) {
     extern void vk_reshade_poll(TexBackend *input);
     extern TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input);
     extern bool vk_reshade_pre_hud_consume(void);
-    const bool reshade_pre_hud_applied = vk_reshade_pre_hud_consume();
-    if (!reshade_pre_hud_applied)
-        vk_reshade_poll(b);  // fallback/present path refreshes the runtime as before
+    extern TexBackend *vk_present_depth_texture(void);
+    const bool reshade_pre_hud_executed = vk_reshade_pre_hud_consume();
+    if (!reshade_pre_hud_executed)
+        vk_reshade_poll(b);  // pre-HUD was not executed: retain the original present fallback
 
-    // needs_depth belongs to the renderer state after this frame's shader/preset poll.
-    // Capture from the saved pre-FSR/PS1 scene image, then resolve the paired scene depth.
+    // Reuse a depth pair already captured before HUD. If pre-HUD ran only colour effects
+    // while another presentation shader needs depth, capture the still-preserved candidate now.
     const bool shader_needs_depth = vk_present_shader_needs_depth();
     if (shader_needs_depth) {
-        vk_present_depth_capture(scene_colour);
-        vk_present_depth_resolve();  // make the paired scene depth sampleable before ReShade execution
+        if (!reshade_pre_hud_executed || !vk_present_depth_texture())
+            vk_present_depth_capture(scene_colour);
+        vk_present_depth_resolve();
     } else {
         vk_present_depth_reset();
     }
-    if (!reshade_pre_hud_applied)
-        b = vk_reshade_execute(vk_cmd(), b);  // execute multipass effects before the swapchain render pass
+    if (!reshade_pre_hud_executed)
+        b = vk_reshade_execute(vk_cmd(), b);  // original present fallback, only if pre-HUD did not execute
     overlay_user_textures_prepare(user_tex_view);
 #ifdef __ANDROID__
     if (vk_framegen_enabled()) present_made(b, (double)t->width / t->height);  // FRAMEGEN: (framegen.c)

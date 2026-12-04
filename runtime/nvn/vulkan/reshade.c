@@ -5204,7 +5204,7 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
 
 static bool g_reshade_output_active;
 static bool g_reshade_last_execute_ok;
-static bool g_reshade_pre_hud_applied;
+static bool g_reshade_pre_hud_executed;
 
 bool vk_reshade_has_techniques(void) {
     return g_reshade.ready && g_reshade.pass_count != 0;
@@ -5214,14 +5214,14 @@ bool vk_reshade_last_execute_ok(void) {
     return g_reshade_last_execute_ok;
 }
 
-void vk_reshade_pre_hud_mark_applied(void) {
-    g_reshade_pre_hud_applied = true;
+void vk_reshade_pre_hud_mark_executed(void) {
+    g_reshade_pre_hud_executed = true;
 }
 
 bool vk_reshade_pre_hud_consume(void) {
-    bool applied = g_reshade_pre_hud_applied;
-    g_reshade_pre_hud_applied = false;
-    return applied;
+    bool executed = g_reshade_pre_hud_executed;
+    g_reshade_pre_hud_executed = false;
+    return executed;
 }
 
 bool vk_reshade_needs_depth(void) {
@@ -5294,6 +5294,9 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
     size_t executed_passes = 0;
     size_t skipped_depth_passes = 0;
     size_t skipped_depth_techniques = 0;
+    size_t total_depth_techniques = 0;
+    size_t executed_depth_techniques = 0;
+    size_t failed_depth_techniques = 0;
     g_reshade_last_execute_ok = true;
     for (size_t first = 0; first < g_reshade.pass_count;) {
         const uint32_t technique_order = g_reshade.passes[first].technique_order;
@@ -5302,7 +5305,9 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
                g_reshade.passes[end].technique_order == technique_order)
             ++end;
 
-        if (!scene_depth_available && reshade_technique_uses_scene_depth(technique_order)) {
+        const bool technique_uses_depth = reshade_technique_uses_scene_depth(technique_order);
+        if (technique_uses_depth) ++total_depth_techniques;
+        if (!scene_depth_available && technique_uses_depth) {
             const ReshadePass *technique = &g_reshade.passes[first];
             ++skipped_depth_techniques;
             skipped_depth_passes += end - first;
@@ -5349,12 +5354,37 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
             current_backbuffer = next_backbuffer;
             ++executed_passes;
         }
-        (void)technique_ok;
+        if (technique_uses_depth) {
+            if (technique_ok) ++executed_depth_techniques;
+            else ++failed_depth_techniques;
+        }
         first = end;
     }
     g_reshade_output_active = current_color != input;
     if (!executed_passes) g_reshade_last_execute_ok = false;
     current_color->presented = true;
+    if (g_reshade.needs_depth) {
+        static uint64_t last_depth_summary_key = UINT64_MAX;
+        static size_t last_depth_total, last_depth_executed, last_depth_skipped, last_depth_failed;
+        static bool last_depth_available;
+        if (last_depth_summary_key != g_reshade.key ||
+            last_depth_total != total_depth_techniques ||
+            last_depth_executed != executed_depth_techniques ||
+            last_depth_skipped != skipped_depth_techniques ||
+            last_depth_failed != failed_depth_techniques ||
+            last_depth_available != scene_depth_available) {
+            diag_log_detail("[shader][reshade][detail] depth technique summary total=%zu executed=%zu skipped=%zu failed=%zu depth_available=%u status=%s\n",
+                            total_depth_techniques, executed_depth_techniques,
+                            skipped_depth_techniques, failed_depth_techniques,
+                            (unsigned)scene_depth_available, vk_present_depth_status());
+            last_depth_summary_key = g_reshade.key;
+            last_depth_total = total_depth_techniques;
+            last_depth_executed = executed_depth_techniques;
+            last_depth_skipped = skipped_depth_techniques;
+            last_depth_failed = failed_depth_techniques;
+            last_depth_available = scene_depth_available;
+        }
+    }
     if (executed_passes && g_reshade_execution_logged_key != g_reshade.key) {
         LOG("[shader][reshade] first frame processed: %zu/%zu pass(es) executed, %zu depth-dependent technique(s) skipped (%zu pass(es)), %ux%u -> %ux%u, depth=%s, output_active=%u\n",
             executed_passes, g_reshade.pass_count, skipped_depth_techniques,
