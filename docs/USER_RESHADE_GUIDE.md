@@ -112,8 +112,49 @@ The Vulkan capture path first checks the current colour/depth attachment pair an
 
 Depth availability is scene- and driver-dependent. Menus, loading screens, cutscenes and gameplay may not expose the same usable depth attachment. When scene depth is unavailable, the runtime skips only techniques whose passes require depth and continues with colour-only techniques. It does not fabricate depth data. MXAO, screen-space ambient occlusion, depth of field, depth haze and similar effects may therefore be skipped in scenes where a valid depth pair is unavailable.
 
-**HUD/UI limitation:** the ReShade executor currently processes the final game colour image, which can already contain HUD/UI draws. The rectangle-based HUD mask belongs to the custom GLSL presentation path; it is an approximate bounds mask, not pixel-accurate segmentation, and it is not an exact HUD-separation solution for ReShade. Do not assume MXAO or ADOF will preserve HUD pixels. Reliable separation requires capturing/replaying the actual UI render layer independently of the scene, which is not implemented yet.
+**HUD/UI handling:** the normal ReShade presentation path still processes the final game colour image, which can already contain HUD/UI draws. Build 1 adds an optional pre-HUD path for colour-only effects; it is described below. It is a constrained render-order workaround, not independent UI-layer capture or pixel-accurate HUD segmentation. The rectangle-based HUD mask remains part of the separate custom GLSL presentation path and is only an approximate bounds mask. Do not assume depth-based effects such as MXAO or ADOF preserve HUD pixels when they run on the normal presentation path.
 
+### Build 1: pre-HUD protection for colour-only effects
+
+The optional **Graphics & Audio → ReShade does not affect the HUD** setting (**Graphics.ReShadeHUDProtect**) enables the first pre-HUD implementation. It is **off by default**. To use it, the active renderer must be **ReShade**; choosing **Built-in** is useful for an unshaded comparison but cannot run a ReShade preset.
+
+Build 1 is gated off while FSR or the PS1 colour filter is active. With both disabled, the runtime learns H from the previous presentation frame. H must be the render-size, GPU-owned colour image sampled by the draw that targets the presented colour image. It is intentionally learned at presentation and reused only on a later frame, so the first frame after enabling the option or after an H change can fall back while a new candidate is learned.
+
+On a later frame, the runtime examines draws targeting H and heuristically identifies the first HUD draw. The Build 1 path then:
+
+1. Ends the current game render pass so the scene image is ready for ReShade.
+2. Polls the selected ReShade preset against H and verifies that it has active techniques.
+3. Rejects the pre-HUD route if the selected runtime needs scene depth.
+4. Executes the colour-only ReShade stack on H.
+5. Copies the resulting colour image back into H, invalidates stale MSAA contents and resumes the next game render pass with the existing colour loaded rather than cleared.
+6. Marks the frame as already processed so the ordinary swapchain-present path does not execute the same ReShade stack a second time.
+
+This keeps later HUD draws outside the pre-HUD colour transform when the detected draw is the actual beginning of the HUD. The detection is based on render-state and texture-use heuristics, not a semantic UI tag. A false or missed detection is possible; treat the visual check as mandatory.
+
+#### Build 1 scope and prerequisites
+
+- Use only **colour-only techniques** that do not bind scene depth. The included [Full Purple test preset](../examples/MHGU_Build1_HUD_Protection_Full_Purple.ini) uses one ColorMatrix technique and is intended to make the result obvious.
+- Import the matching **fx shader.zip** package first, preserving its folder tree, then import the example INI. It references **ColorMatrix@gshade-shaders/Shaders/ColorMatrix.fx** through a package-relative path.
+- Select the **ReShade** renderer, enable **ReShade does not affect the HUD**, and keep FSR and the PS1 colour filter disabled during this test.
+- The sample preset should tint the 3D scene purple while later HUD draws retain their untransformed game colours. This is an expected test outcome, not a claim of visual validation on every device or driver.
+- If any active effect requires scene depth, Build 1 deliberately leaves that frame on the normal present-time ReShade path. The depth-dependent effect may then process the HUD as before; HUD protection is not provided for that preset.
+- If H cannot be learned, its dimensions or formats change, the first HUD draw cannot be identified, no ReShade technique is active, the effect fails, or copying the output back to H is unsupported, the implementation falls back to ordinary presentation. It does not fabricate H or depth data.
+
+#### Build 1 diagnostics
+
+With **Detailed Log** enabled, use these records to assess a test:
+
+| Record | Interpretation |
+| --- | --- |
+| **[reshade] H found image=... size=...** | A candidate H image was learned at presentation. The record is emitted when the learned image or its dimensions/format change. |
+| **[reshade] first HUD draw frame=...** | The draw selected by the first-HUD heuristic. It is logged for each attempted frame. |
+| **[reshade] pre-HUD applied (WxH, draw N)** | ReShade ran before the HUD draw and the output copy back to H succeeded. This is the positive Build 1 result. |
+| **[reshade] pre-HUD fallback to present: ...** | The pre-HUD route was not used; inspect the reason in the message. |
+| **[reshade] pre-HUD copy failed: ...** | The ReShade output could not be copied back to H; the frame remains on the fallback route. |
+
+A log captured with the **Built-in** renderer is not a ReShade HUD-protection test: the built-in selection has no active ReShade runtime, so the expected result is no active ReShade techniques. For a valid test, use the ReShade renderer, verify the selected ColorMatrix technique is enabled and loaded, and look for **pre-HUD applied**. **AVAILABLE** only confirms source/dependency parsing; it does not prove frame execution.
+
+When testing, keep a single preset selected for the capture and note any preset changes. For a clean comparison, capture one run with HUD protection off and another with it on, using the same scene, preset, render scale and frame-rate limit. Confirm visually that the 3D scene is purple while the HUD is not. If the scene is purple but the HUD is also purple, the log must be checked for a pre-HUD fallback rather than assuming the HUD-detection path succeeded.
 The uploaded **HD UI v4** package was also inspected at the ARC-entry level (it contains packed game resources, not loose PNG files). Its `eng/arc/quest_eng.arc` index includes `HD_hud00_BM_NOMIP`, `HD_hud_icon_BM_MQ_NOMIP`, `HD_hud01_BM_NOMIP`, `HD_hud02_BM_NOMIP`, `hud0` through `hud17_barrel`, `map_icon` and `HD_map_icon_GSM_NOMIP`. `eng/arc/resident_eng.arc` includes `HD_window_BM_MQ_NOMIP`, `HD_cmn_icon_GSM_NOMIP`, `HD_custom_pnl2_BM_NOMIP`, `HD_cmn_micon00/01_BM_MQ_NOMIP`, `HD_questCounter_BM_NOMIP` and the common `window_*` resources. These names establish which source assets are UI-related; they do **not** by themselves identify a live Vulkan texture object or prove that a draw is exclusively HUD.
 
 With Detailed Log enabled, `[vk-texbind]` records the first occurrence of each unique sampled-texture / shader / render-target / view combination (up to 768 records per process). Each record includes the NVN texture debug ID, guest storage address, optional debug label, descriptor-pool texture and sampler slots, view mip/layer selection, shader stage and code address, backend image properties, sampler state, current colour/depth attachments, depth test/write and blend state. `HUD-name-candidate` / `UI-name-candidate` are hints from an actual NVN debug label only. A blank label is explicitly reported as `no-debug-label`; the trace does not invent a filename from an ARC entry. The trace is observational only: it does not suppress draws or change render output.
