@@ -4180,8 +4180,8 @@ void rows_graphics_38(std::vector<Row> &r) {
     add_bool(r, "reshade.hudprotect", "ReShade does not affect the HUD",
              &s.draft.reshade_hud_protect, ini("ReShadeHUDProtect"));
     r.back().help = en_es(
-        "Runs color-only ReShade techniques on the scene before the game draws its HUD. Depth-dependent effects remain on the original present path until the next implementation stage.",
-        "Ejecuta los efectos ReShade sin profundidad sobre la escena antes de que el juego dibuje su HUD. Los efectos que necesitan profundidad siguen usando la ruta de presentación original hasta la siguiente etapa.");
+        "Runs ReShade techniques, including scene-depth effects, on the scene before the game draws its HUD. FSR and the PS1 colour filter must be off. If execution starts but its output copy fails, that frame is not replayed at present to avoid advancing temporal effects twice.",
+        "Ejecuta efectos ReShade, incluidos los que usan la profundidad de la escena, antes de que el juego dibuje su HUD. FSR y el filtro de color PS1 deben estar desactivados. Si la ejecución comienza pero falla la copia del resultado, ese fotograma no se vuelve a ejecutar en la presentación para evitar avanzar dos veces los efectos temporales.");
 }
 void reset_graphics_38() { s.draft.reshade_hud_protect = config_defaults().reshade_hud_protect; }
 MENU_ENTRY("graphics", 38, rows_graphics_38, reset_graphics_38);
