@@ -1748,9 +1748,15 @@ static bool resolve_external_texture_path(const char *source, const char *effect
     snprintf(reason, reason_capacity,
              "external texture '%s' was not found in the effect folder, package Textures folders, or TextureSearchPaths",
              relative);
+#ifdef __ANDROID__
     diag_log_detail("[shader][reshade][detail] texture resolve failed source=%s effect=%s package_root=%s candidates=%zu reason=%s\n",
                     relative, effect_path ? effect_path : "", has_package_root ? package_root : "<none>",
                     root_count, reason);
+#else
+    /* Desktop path does not build Android's package-root search list. */
+    diag_log_detail("[shader][reshade][detail] texture resolve failed source=%s effect=%s reason=%s\n",
+                    relative, effect_path ? effect_path : "", reason);
+#endif
     return false;
 }
 
