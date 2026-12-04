@@ -98,6 +98,16 @@ fetch_exact() {
     printf '%s: %s (%s)\n' "$name" "$expected" "$actual"
 }
 
+# Windows native builds also consume these Vulkan headers. Keep this at the same SDK tag
+# expected by deps/build_deps.sh (the Android NDK supplies its own Vulkan headers).
+fetch_pinned \
+    "Vulkan-Headers" \
+    "https://github.com/KhronosGroup/Vulkan-Headers.git" \
+    "vulkan-sdk-1.4.363.0" \
+    "6802bb4733b63ed5efd3adb308a6c885ef180ea1" \
+    "$SRC/Vulkan-Headers" \
+    ""
+
 fetch_pinned \
     "shaderc" \
     "https://github.com/google/shaderc.git" \
