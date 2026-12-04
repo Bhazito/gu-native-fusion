@@ -7519,7 +7519,6 @@ static bool reshade_hud_apply_before_draw(NvnTexture *h, uint64_t draw_number) {
     // later technique or output copy fails, the present path must not replay this frame.
     extern void vk_reshade_pre_hud_mark_executed(void);
     vk_reshade_pre_hud_mark_executed();
-    if (depth_captured) reshade_depth_candidate_clear();
 
     if (!vk_reshade_last_execute_ok()) {
         reshade_hud_fallback(
@@ -7547,6 +7546,7 @@ static bool reshade_hud_apply_before_draw(NvnTexture *h, uint64_t draw_number) {
     target->ms_valid = false;
     target->ms_dirty = false;
     vk_full_barrier(cb);
+    if (depth_captured) reshade_depth_candidate_clear();
     reshade_force_load_target = h;
     diag_log_detail("[reshade] pre-HUD applied (%ux%u, draw %llu, depth=%s)\n",
                     h->width, h->height, (unsigned long long)draw_number,
@@ -9211,6 +9211,12 @@ void vk_present_depth_capture(NvnTexture *colour) {
 
 bool vk_present_depth_capture_pre_hud(NvnTexture *colour) {
     return vk_present_depth_capture_internal(colour, false);
+}
+
+// Pre-HUD depth capture skips the normal present-time capture, so close the draw-order
+// trace at the actual guest-frame boundary when that captured depth is reused.
+void vk_present_depth_frame_boundary(void) {
+    reshade_order_trace_frame_boundary();
 }
 
 // Called after the guest pass ends and before the swapchain render pass begins.
