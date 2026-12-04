@@ -5203,6 +5203,26 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
 }
 
 static bool g_reshade_output_active;
+static bool g_reshade_last_execute_ok;
+static bool g_reshade_pre_hud_applied;
+
+bool vk_reshade_has_techniques(void) {
+    return g_reshade.ready && g_reshade.pass_count != 0;
+}
+
+bool vk_reshade_last_execute_ok(void) {
+    return g_reshade_last_execute_ok;
+}
+
+void vk_reshade_pre_hud_mark_applied(void) {
+    g_reshade_pre_hud_applied = true;
+}
+
+bool vk_reshade_pre_hud_consume(void) {
+    bool applied = g_reshade_pre_hud_applied;
+    g_reshade_pre_hud_applied = false;
+    return applied;
+}
 
 bool vk_reshade_needs_depth(void) {
     return g_reshade.needs_depth;
@@ -5214,6 +5234,7 @@ bool vk_reshade_output_active(void) {
 
 TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
     g_reshade_output_active = false;
+    g_reshade_last_execute_ok = false;
     if (!g_reshade.ready || !g_reshade.pass_count || !cb || !input || !input->image ||
         input->aspect != VK_IMAGE_ASPECT_COLOR_BIT || vk_framegen_enabled())
         return input;
@@ -5273,6 +5294,7 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
     size_t executed_passes = 0;
     size_t skipped_depth_passes = 0;
     size_t skipped_depth_techniques = 0;
+    g_reshade_last_execute_ok = true;
     for (size_t first = 0; first < g_reshade.pass_count;) {
         const uint32_t technique_order = g_reshade.passes[first].technique_order;
         size_t end = first + 1;
@@ -5305,6 +5327,7 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
             if (!execute_pass(cb, &g_reshade.passes[i], current_color, current_backbuffer,
                               uniform_binding, &next_color, &next_backbuffer,
                               pass_error, sizeof pass_error)) {
+                g_reshade_last_execute_ok = false;
                 const ReshadePass *failed = &g_reshade.passes[i];
                 if (reshade_log_event_once(failed->technique_order,
                                            failed->pass_order, 2u)) {
@@ -5330,6 +5353,7 @@ TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
         first = end;
     }
     g_reshade_output_active = current_color != input;
+    if (!executed_passes) g_reshade_last_execute_ok = false;
     current_color->presented = true;
     if (executed_passes && g_reshade_execution_logged_key != g_reshade.key) {
         LOG("[shader][reshade] first frame processed: %zu/%zu pass(es) executed, %zu depth-dependent technique(s) skipped (%zu pass(es)), %ux%u -> %ux%u, depth=%s, output_active=%u\n",

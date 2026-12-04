@@ -977,6 +977,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(number_colour);
     SAME(monster_bars);
     SAME(ps1_filter);
+    SAME(reshade_hud_protect);
     SAME(text_outline);
     SAME(hud_shrink);
     SAME(colour_hue);  // (Graphics & Audio > Colour)
@@ -4175,6 +4176,15 @@ void rows_graphics_37(std::vector<Row> &r) {
 }
 void reset_graphics_37() { s.draft.ps1_filter = config_defaults().ps1_filter; }
 MENU_ENTRY("graphics", 37, rows_graphics_37, reset_graphics_37);
+void rows_graphics_38(std::vector<Row> &r) {
+    add_bool(r, "reshade.hudprotect", "ReShade does not affect the HUD",
+             &s.draft.reshade_hud_protect, ini("ReShadeHUDProtect"));
+    r.back().help = en_es(
+        "Runs color-only ReShade techniques on the scene before the game draws its HUD. Depth-dependent effects remain on the original present path until the next implementation stage.",
+        "Ejecuta los efectos ReShade sin profundidad sobre la escena antes de que el juego dibuje su HUD. Los efectos que necesitan profundidad siguen usando la ruta de presentación original hasta la siguiente etapa.");
+}
+void reset_graphics_38() { s.draft.reshade_hud_protect = config_defaults().reshade_hud_protect; }
+MENU_ENTRY("graphics", 38, rows_graphics_38, reset_graphics_38);
 void rows_graphics_40(std::vector<Row> &r) { add_bool(r, "shadows", "Shadows", &s.draft.shadows, ini("Shadows")); }
 void reset_graphics_40() { s.draft.shadows = config_defaults().shadows; }
 MENU_ENTRY("graphics", 40, rows_graphics_40, reset_graphics_40);

@@ -1876,6 +1876,8 @@ void backend_present(NvnTexture *t) {
     // presentation image, but the depth capture must still refer to this frame's scene.
     NvnTexture *scene_colour = t;
     vk_color_fill_flush(NULL);  // (MHGU_PERF_HUDSTART_FUSE, MHGU_PERF_FXAA_COPYDRAW: a picture still to be drawn, now)
+    extern void vk_reshade_hud_protect_present(NvnTexture *colour);
+    vk_reshade_hud_protect_present(scene_colour);  // independent H tracker; learns this frame for the next one
     if (g_fsr_on) t = vk_fsr_present(t);  // FSR: its output-size picture with the HUD (fsr.c)
     else vk_ps1_present(t);               // (the PS1 filter's 15-bit colour without FSR: ps1.c)
     g_last_picture = t;
@@ -1895,7 +1897,10 @@ void backend_present(NvnTexture *t) {
     vk_present_shader_poll();    // compile/switch GLSL before frame_begin opens the swapchain pass
     extern void vk_reshade_poll(TexBackend *input);
     extern TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input);
-    vk_reshade_poll(b);  // refresh the active ReShade runtime before deciding depth requirements
+    extern bool vk_reshade_pre_hud_consume(void);
+    const bool reshade_pre_hud_applied = vk_reshade_pre_hud_consume();
+    if (!reshade_pre_hud_applied)
+        vk_reshade_poll(b);  // fallback/present path refreshes the runtime as before
 
     // needs_depth belongs to the renderer state after this frame's shader/preset poll.
     // Capture from the saved pre-FSR/PS1 scene image, then resolve the paired scene depth.
@@ -1906,7 +1911,8 @@ void backend_present(NvnTexture *t) {
     } else {
         vk_present_depth_reset();
     }
-    b = vk_reshade_execute(vk_cmd(), b);  // execute multipass effects before the swapchain render pass
+    if (!reshade_pre_hud_applied)
+        b = vk_reshade_execute(vk_cmd(), b);  // execute multipass effects before the swapchain render pass
     overlay_user_textures_prepare(user_tex_view);
 #ifdef __ANDROID__
     if (vk_framegen_enabled()) present_made(b, (double)t->width / t->height);  // FRAMEGEN: (framegen.c)

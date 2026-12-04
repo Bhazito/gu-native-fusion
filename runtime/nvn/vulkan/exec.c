@@ -2875,6 +2875,8 @@ static uint32_t noload_clears(uint32_t w, uint32_t h, bool stencil, VkClearValue
     return got;
 }
 
+static NvnTexture *reshade_force_load_target;
+
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
@@ -3055,6 +3057,11 @@ static void begin_pass(void) {
         }
         if (pass_noload) ncv = nviews;
     }
+    if (reshade_force_load_target && st.rt.ncolor > 0 && st.rt.color[0] == reshade_force_load_target) {
+        pass_noload &= ~1u;
+        pass_skip_clear &= ~1u;
+        ncv = pass_noload ? nviews : 0;
+    }
     pass_ro_depth = ro;
     uint32_t rp_bits = pass_noload | (ro ? RP_RO_DEPTH : 0);
     VkRenderPass begin_rp = rp_bits ? render_pass(pass_color, pass_ncolor, pass_depth, pass_samples, rp_bits) : pass_rp;
@@ -3063,6 +3070,7 @@ static void begin_pass(void) {
     VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = begin_rp, .framebuffer = fb,
                                 .renderArea = {{0, 0}, {minw, minh}}, .clearValueCount = ncv, .pClearValues = ncv ? cvals : NULL};
     vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    reshade_force_load_target = NULL;
     ss_forget();
     in_pass = true;
     reshade_order_trace_begin_pass();
@@ -7373,6 +7381,263 @@ static bool text_outline(VkCommandBuffer cb, const PipeKey *k, Prog *pr, bool us
     return true;
 }
 
+
+// ---- ReShade pre-HUD protection (Build 1: color-only; depth pairing is deferred)
+static NvnTexture *reshade_h_known;
+static uint32_t reshade_h_known_width, reshade_h_known_height, reshade_h_known_nvn_format;
+static VkFormat reshade_h_known_vk_format = VK_FORMAT_UNDEFINED;
+static NvnTexture *reshade_h_last_target, *reshade_h_last_source;
+static bool reshade_hud_attempted;
+
+static bool reshade_hud_is_rt(const NvnTexture *texture) {
+    return texture && texture->backend && ((const TexBackend *)texture->backend)->gpu_owned;
+}
+
+static bool reshade_hud_picture_sized(const NvnTexture *texture) {
+    if (!texture) return false;
+    for (uint32_t divisor = 1; divisor <= 2; ++divisor) {
+        int dw = (int)texture->width - (int)(g_render_size[0] / divisor);
+        int dh = (int)texture->height - (int)(g_render_size[1] / divisor);
+        if (dw >= -1 && dw <= 1 && dh >= -1 && dh <= 1) return true;
+    }
+    return false;
+}
+
+static void reshade_hud_fallback(const char *reason, uint64_t draw_number) {
+    diag_log_detail("[reshade] pre-HUD fallback to present: %s (draw %llu)\n",
+                    reason ? reason : "unspecified failure",
+                    (unsigned long long)draw_number);
+}
+
+static bool reshade_hud_copy_output(VkCommandBuffer cb, TexBackend *source,
+                                    TexBackend *destination, char *reason, size_t reason_size) {
+    if (!cb || !source || !destination || !source->image || !destination->image) {
+        snprintf(reason, reason_size, "ReShade output or H image is unavailable");
+        return false;
+    }
+    if (source->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        destination->aspect != VK_IMAGE_ASPECT_COLOR_BIT) {
+        snprintf(reason, reason_size, "copy requires color-only images");
+        return false;
+    }
+    if (source->samples != VK_SAMPLE_COUNT_1_BIT ||
+        destination->samples != VK_SAMPLE_COUNT_1_BIT) {
+        snprintf(reason, reason_size, "copy requires resolved single-sample images");
+        return false;
+    }
+    const VkImageUsageFlags source_usage = vk_usage_supported(source->format, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    const VkImageUsageFlags destination_usage = vk_usage_supported(destination->format, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!(source_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+        !(destination_usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+        snprintf(reason, reason_size, "Vulkan format does not support the required transfer usage");
+        return false;
+    }
+
+    vk_full_barrier(cb);
+    if (source->width == destination->width && source->height == destination->height &&
+        source->format == destination->format) {
+        VkImageCopy copy = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .extent = {destination->width, destination->height, 1}
+        };
+        vkCmdCopyImage(cb, source->image, VK_IMAGE_LAYOUT_GENERAL,
+                       destination->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    } else {
+        const VkFormatFeatureFlags source_features = vk_format_features(source->format);
+        const VkFormatFeatureFlags destination_features = vk_format_features(destination->format);
+        if (!(source_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+            !(destination_features & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+            snprintf(reason, reason_size, "rescaled/format-converting copy requires unsupported Vulkan blit features");
+            return false;
+        }
+        VkImageBlit blit = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .srcOffsets = {{0, 0, 0}, {(int32_t)source->width, (int32_t)source->height, 1}},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .dstOffsets = {{0, 0, 0}, {(int32_t)destination->width, (int32_t)destination->height, 1}}
+        };
+        vkCmdBlitImage(cb, source->image, VK_IMAGE_LAYOUT_GENERAL,
+                       destination->image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
+    }
+    vk_full_barrier(cb);
+    return true;
+}
+
+static bool reshade_hud_apply_before_draw(NvnTexture *h, uint64_t draw_number) {
+    // Depth-dependent effects keep the original present path in Build 1. Check the
+    // last polled runtime before switching its input size to H, avoiding per-frame recompiles.
+    if (vk_reshade_needs_depth()) {
+        reshade_hud_fallback("active technique requires scene depth; deferred to Build 2", draw_number);
+        return false;
+    }
+    // Finish the post-processing pass before ReShade reads H or its runtime is reconfigured.
+    vk_end_pass();
+    TexBackend *target = vk_tex(h, true);
+    if (!target || !target->image || target->stand_in ||
+        target->aspect != VK_IMAGE_ASPECT_COLOR_BIT) {
+        reshade_hud_fallback("tracked H has no usable color image", draw_number);
+        return false;
+    }
+
+    if (target->ms_dirty) vk_ms_resolve(target);
+    VkCommandBuffer cb = vk_cmd();
+    extern void vk_reshade_poll(TexBackend *input);
+    vk_reshade_poll(target);
+    if (!vk_reshade_has_techniques()) {
+        reshade_hud_fallback("no active ReShade techniques after polling the selected renderer", draw_number);
+        return false;
+    }
+    if (vk_reshade_needs_depth()) {
+        reshade_hud_fallback("active technique requires scene depth; deferred to Build 2", draw_number);
+        return false;
+    }
+
+    TexBackend *output = vk_reshade_execute(cb, target);
+    if (!vk_reshade_last_execute_ok()) {
+        reshade_hud_fallback("one or more ReShade techniques failed or executed no passes", draw_number);
+        return false;
+    }
+    if (!vk_reshade_output_active() || !output || output == target) {
+        reshade_hud_fallback("ReShade produced no distinct color output", draw_number);
+        return false;
+    }
+
+    char copy_reason[192] = {0};
+    if (!reshade_hud_copy_output(cb, output, target, copy_reason, sizeof copy_reason)) {
+        reshade_hud_fallback(copy_reason[0] ? copy_reason : "copy from ReShade output to H failed", draw_number);
+        diag_log_detail("[reshade] pre-HUD copy failed: %s\n",
+                        copy_reason[0] ? copy_reason : "unknown copy error");
+        return false;
+    }
+
+    // H was overwritten outside the game's MSAA render pass. Do not reuse stale MSAA data.
+    target->ms_valid = false;
+    target->ms_dirty = false;
+    vk_full_barrier(cb);
+    reshade_force_load_target = h;
+    vk_reshade_pre_hud_mark_applied();
+    diag_log_detail("[reshade] pre-HUD applied (%ux%u, draw %llu)\n",
+                    h->width, h->height, (unsigned long long)draw_number);
+    return true;
+}
+
+static void vk_reshade_hud_protect_draw(const FsrDraw *draw) {
+    reshade_h_last_target = draw ? draw->color0 : NULL;
+    reshade_h_last_source = draw && draw->ntex ? draw->tex[0] : NULL;
+    if (!config_live_reshade_hud_protect() || g_fsr_on || vk_ps1_on(PS1_COLOUR) ||
+        !draw || !draw->color0 || reshade_hud_attempted || !reshade_h_known)
+        return;
+
+    if (reshade_h_known->width != reshade_h_known_width ||
+        reshade_h_known->height != reshade_h_known_height ||
+        reshade_h_known->format != reshade_h_known_nvn_format ||
+        !reshade_h_known->backend ||
+        ((TexBackend *)reshade_h_known->backend)->format != reshade_h_known_vk_format) {
+        reshade_hud_fallback("tracked H dimensions or format changed before the HUD draw", 0);
+        reshade_h_known = NULL;
+        reshade_h_known_width = reshade_h_known_height = reshade_h_known_nvn_format = 0;
+        reshade_h_known_vk_format = VK_FORMAT_UNDEFINED;
+        return;
+    }
+    if (draw->color0 != reshade_h_known) return;
+
+    bool post = draw->count <= 6;
+    bool reads_rt = false, reads_picture = false;
+    for (int i = 0; i < draw->ntex; ++i) {
+        NvnTexture *texture = draw->tex[i];
+        if (texture == reshade_h_known) {
+            reads_picture = true;
+            continue;
+        }
+        if (!reshade_hud_is_rt(texture)) continue;
+        reads_rt = true;
+        reads_picture |= reshade_hud_picture_sized(texture);
+    }
+    if (post && reads_rt) return;
+    const bool depth_tested = draw->depth_test && draw->depth &&
+        draw->depth->width == g_render_size[0] && draw->depth->height == g_render_size[1];
+    if (depth_tested || reads_picture) return;
+
+    reshade_hud_attempted = true;
+    const uint64_t draw_number = stat_draws + 1;
+    diag_log_detail("[reshade] first HUD draw frame=%llu draw=%llu H=%ux%u vertices=%u\n",
+                    (unsigned long long)(g_present_count + 1),
+                    (unsigned long long)draw_number,
+                    reshade_h_known->width, reshade_h_known->height, draw->count);
+    (void)reshade_hud_apply_before_draw(reshade_h_known, draw_number);
+}
+
+// Learn H at present and use it only on a later frame. This tracker has no FSR dependency
+// and does not access or consume the present depth-candidate state.
+void vk_reshade_hud_protect_present(NvnTexture *presented_color) {
+    const bool enabled = config_live_reshade_hud_protect() && !g_fsr_on && !vk_ps1_on(PS1_COLOUR);
+    if (!enabled) {
+        reshade_h_known = NULL;
+        reshade_h_known_width = reshade_h_known_height = reshade_h_known_nvn_format = 0;
+        reshade_h_known_vk_format = VK_FORMAT_UNDEFINED;
+        reshade_h_last_target = reshade_h_last_source = NULL;
+        reshade_hud_attempted = false;
+        return;
+    }
+
+    if (!reshade_hud_attempted) {
+        const char *fallback = reshade_h_known
+            ? "first HUD draw was not detected for the previously learned H"
+            : "H was not known from a previous present frame";
+        reshade_hud_fallback(fallback, 0);
+    }
+
+    NvnTexture *candidate = NULL;
+    const char *not_found = "last draw did not target the presented color image";
+    if (reshade_h_last_target == presented_color) {
+        not_found = "final present draw did not sample a separate scene texture";
+        NvnTexture *source = reshade_h_last_source;
+        if (source && source != presented_color) {
+            not_found = "candidate H is not the render-size color image";
+            if (source->width == g_render_size[0] && source->height == g_render_size[1] &&
+                source->backend) {
+                TexBackend *backend = (TexBackend *)source->backend;
+                not_found = "candidate H has no valid GPU-owned color image";
+                if (backend->gpu_owned && backend->image &&
+                    backend->aspect == VK_IMAGE_ASPECT_COLOR_BIT)
+                    candidate = source;
+            }
+        }
+    } else if (!presented_color) {
+        not_found = "presented color image is null";
+    }
+
+    if (candidate) {
+        TexBackend *backend = (TexBackend *)candidate->backend;
+        const bool changed = candidate != reshade_h_known ||
+            candidate->width != reshade_h_known_width ||
+            candidate->height != reshade_h_known_height ||
+            candidate->format != reshade_h_known_nvn_format ||
+            backend->format != reshade_h_known_vk_format;
+        reshade_h_known = candidate;
+        reshade_h_known_width = candidate->width;
+        reshade_h_known_height = candidate->height;
+        reshade_h_known_nvn_format = candidate->format;
+        reshade_h_known_vk_format = backend->format;
+        if (changed)
+            diag_log_detail("[reshade] H found image=%p size=%ux%u NVN-format=%#x Vulkan-format=%d\n",
+                            (void *)candidate, candidate->width, candidate->height,
+                            candidate->format, backend->format);
+    } else {
+        if (reshade_h_known)
+            diag_log_detail("[reshade] previously learned H invalidated: %s\n", not_found);
+        else
+            diag_log_detail("[reshade] H not found: %s\n", not_found);
+        reshade_h_known = NULL;
+        reshade_h_known_width = reshade_h_known_height = reshade_h_known_nvn_format = 0;
+        reshade_h_known_vk_format = VK_FORMAT_UNDEFINED;
+    }
+
+    reshade_h_last_target = reshade_h_last_source = NULL;
+    reshade_hud_attempted = false;
+}
+
 static void draw(CmdRec *r, bool indexed) {
     ui_dialogue_piece = false;
     dtex_si[0] = dtex_si[1] = NULL;  // (MHGU_PERF_TEXSCAN: the last draw's textures are no longer this one's)
@@ -7426,16 +7691,19 @@ static void draw(CmdRec *r, bool indexed) {
     VkPrimitiveTopology topo;
     bool native = topology(mode, &topo);
     if (!native && mode != 6 && mode != 7 && mode != 9) { stat_skipped++; return; }
-    // FSR: the frame's structure; at the start of the HUD FSR runs before this draw (fsr.c). The PS1 filter's 15-bit colour
-    // without FSR or plain scaling: the same start of the HUD, where the 3D picture is dithered (ps1.c)
-    if (g_fsr_on || vk_ps1_on(PS1_COLOUR)) {
+    // FSR and PS1 retain their existing draw hooks. ReShade protection uses an independent
+    // tracker only when both are off and the new opt-in setting is enabled.
+    const bool ps1_colour = !g_fsr_on && vk_ps1_on(PS1_COLOUR);
+    const bool reshade_hud_protect = !g_fsr_on && !ps1_colour && config_live_reshade_hud_protect();
+    if (g_fsr_on || ps1_colour || reshade_hud_protect) {
         FsrDraw fd = {.color0 = st.rt.ncolor ? st.rt.color[0] : NULL, .depth = st.rt.depth, .count = (uint32_t)r->x[2],
                       .depth_write = st.ds[0] && st.ds[1], .depth_test = st.ds[0] && st.ds[2] != 8,  // (8: Always)
                       .vubuf = &st.ubuf[0][0].addr, .nvubuf = 18,
                       .vp_w = st.viewport[0][2], .vp_h = st.viewport[0][3]};
         for (int i = 0; i < pr->fi->ntex && fd.ntex < 16; i++) fd.tex[fd.ntex++] = draw_texture(1, pr->fi, i);
         if (g_fsr_on) vk_fsr_draw(&fd);
-        else vk_ps1_draw(&fd);
+        else if (ps1_colour) vk_ps1_draw(&fd);
+        else vk_reshade_hud_protect_draw(&fd);
     }
 
     ms_want_depth = st.ds[0] && st.rt.depth;  // (MSAA, a picture 3D models are drawn into: pass_models)

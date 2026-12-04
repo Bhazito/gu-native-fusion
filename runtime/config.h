@@ -227,6 +227,7 @@ typedef struct {
     int detailed_log;          // [Application] DetailedLog: opt-in subsystem diagnostics for Forge, graphics, input, audio, network, imports and saves
     int jit;                  // [Performance] JIT: use the Android ARM64 interpreter JIT for Forge/mod code
     int lag_compensation;      // [Multiplayer] LagCompensation: native Local Play hit reports and integrity checks
+    int reshade_hud_protect;   // [Graphics] ReShadeHUDProtect: apply color-only ReShade before the first HUD draw
 } Config;
 // The crossplay settings as the network threads read them (config_live_crossplay)
 typedef struct {
@@ -397,6 +398,7 @@ int config_live_reverb(void);           // [Audio] Reverb
 int config_live_send_all_rewards(void); // [Quest Rewards] SendAllRewards (runtime/hle/rewards.c)
 int config_live_gather_all(void);       // [Gathering] GatherAll (runtime/hle/gather.c)
 int config_live_ps1_filter(void);       // [Graphics] PS1Filter (nvn/vulkan/exec.c, ps1.c, fsr.c)
+int config_live_reshade_hud_protect(void); // [Graphics] ReShadeHUDProtect (nvn/vulkan/exec.c)
 void config_ps1_test(int on);
 int config_live_text_outline(void);      // [Graphics] TextOutline (nvn/vulkan/exec.c)
 void config_text_outline_test(int on);

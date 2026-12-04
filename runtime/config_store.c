@@ -32,7 +32,8 @@ static SDL_AtomicInt live_fps, live_fov, live_mouse, live_draw = {0x3f800000}, l
                      live_shadows = {1}, live_bloom = {1}, live_grass = {1}, live_effects = {1}, live_reverb = {1},
                      live_online_notice, live_send_all_rewards, live_gather_all, live_touch_cam_smooth, live_camera_shake, live_frame_gen,
                      live_upscale_sharp, live_monsters_on_map, live_damage_numbers, live_number_size, live_number_colour,
-                     live_monster_bars, live_ps1_filter, live_text_outline, live_lag_compensation = {1};
+                     live_monster_bars, live_ps1_filter, live_text_outline, live_lag_compensation = {1},
+                     live_reshade_hud_protect;
 static void set_float(SDL_AtomicInt *slot, float value) {
     int bits; _Static_assert(sizeof bits == sizeof value, "32-bit float settings");
     memcpy(&bits, &value, sizeof bits); SDL_SetAtomicInt(slot, bits);
@@ -151,6 +152,8 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->number_colour != saved.number_colour) SDL_SetAtomicInt(&live_number_colour, c->number_colour);
     if (all || c->monster_bars != saved.monster_bars) SDL_SetAtomicInt(&live_monster_bars, c->monster_bars);
     if (all || c->ps1_filter != saved.ps1_filter) SDL_SetAtomicInt(&live_ps1_filter, c->ps1_filter);
+    if (all || c->reshade_hud_protect != saved.reshade_hud_protect)
+        SDL_SetAtomicInt(&live_reshade_hud_protect, c->reshade_hud_protect);
     if (all || c->text_outline != saved.text_outline) SDL_SetAtomicInt(&live_text_outline, c->text_outline);
     if (all || c->hud_shrink != saved.hud_shrink) SDL_SetAtomicInt(&live_hud_shrink, c->hud_shrink);
     for (int i = 0; i < BINDS; i++)
@@ -280,6 +283,7 @@ int config_live_send_all_rewards(void) { return SDL_GetAtomicInt(&live_send_all_
 int config_live_gather_all(void) { return SDL_GetAtomicInt(&live_gather_all); }
 // [Graphics] PS1Filter (nvn/vulkan/exec.c, ps1.c and fsr.c read it each frame)
 int config_live_ps1_filter(void) { return SDL_GetAtomicInt(&live_ps1_filter); }
+int config_live_reshade_hud_protect(void) { return SDL_GetAtomicInt(&live_reshade_hud_protect); }
 void config_ps1_test(int on) { SDL_SetAtomicInt(&live_ps1_filter, on ? 1 : 0); }
 int config_live_text_outline(void) { return SDL_GetAtomicInt(&live_text_outline); }
 void config_text_outline_test(int on) { SDL_SetAtomicInt(&live_text_outline, on ? 1 : 0); }

@@ -234,6 +234,9 @@ static const char DEFAULT_INI[] =
     "; port's own controls and menus never change\n"
     "; Default: Off\n"
     "PS1Filter = Off\n"
+    "; Run ReShade on the scene before the game draws the HUD (color-only effects in the first implementation)\n"
+    "; Default: Off\n"
+    "ReShadeHUDProtect = Off\n"
     "\n"
     "[Colour]\n"
     "; The colour of the game's picture: the 3D, its HUD and its menus (not the touch controls or this port's menu).\n"
@@ -989,6 +992,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Graphics", "SmoothGradients", smooth_gradients, false),
     ON_OFF("Graphics", "FrameGen", frame_gen, false),
     ON_OFF("Graphics", "PS1Filter", ps1_filter, false),
+    ON_OFF("Graphics", "ReShadeHUDProtect", reshade_hud_protect, false),
     ON_OFF("Graphics", "TextOutline", text_outline, false),
     {"Colour", "Hue", SET_INT, F(colour_hue), 0, -180, 180, NULL, NULL, false, ERR_COLOUR},
     {"Colour", "Temperature", SET_INT, F(colour_temperature), 0, -100, 100, NULL, NULL, false, ERR_COLOUR},
