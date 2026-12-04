@@ -7466,7 +7466,9 @@ static bool reshade_hud_copy_output(VkCommandBuffer cb, TexBackend *source,
 
 static bool reshade_hud_apply_before_draw(NvnTexture *h, uint64_t draw_number) {
     // Finish the post-processing pass before ReShade reads H or its runtime is reconfigured.
+    // If this attempt falls back, the game's first HUD draw must still LOAD the scene in H.
     vk_end_pass();
+    if (h) reshade_force_load_target = h;
     TexBackend *target = vk_tex(h, true);
     if (!target || !target->image || target->stand_in ||
         target->aspect != VK_IMAGE_ASPECT_COLOR_BIT) {
@@ -7508,8 +7510,13 @@ static bool reshade_hud_apply_before_draw(NvnTexture *h, uint64_t draw_number) {
     }
 
     TexBackend *output = vk_reshade_execute(cb, target);
-    // execute() updates FRAMECOUNT and can mutate persistent textures even when a later
-    // output copy fails. The present path must not replay this frame's techniques.
+    extern bool vk_reshade_last_execute_started(void);
+    if (!vk_reshade_last_execute_started()) {
+        reshade_hud_fallback("ReShade executor did not start; retaining the original present path", draw_number);
+        return false;
+    }
+    // Once execute() starts, FRAMECOUNT and persistent textures may advance. Even if a
+    // later technique or output copy fails, the present path must not replay this frame.
     extern void vk_reshade_pre_hud_mark_executed(void);
     vk_reshade_pre_hud_mark_executed();
     if (depth_captured) reshade_depth_candidate_clear();

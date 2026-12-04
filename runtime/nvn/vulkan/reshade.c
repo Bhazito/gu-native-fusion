@@ -5204,6 +5204,7 @@ static bool execute_pass(VkCommandBuffer cb, ReshadePass *pass,
 
 static bool g_reshade_output_active;
 static bool g_reshade_last_execute_ok;
+static bool g_reshade_last_execute_started;
 static bool g_reshade_pre_hud_executed;
 
 bool vk_reshade_has_techniques(void) {
@@ -5212,6 +5213,10 @@ bool vk_reshade_has_techniques(void) {
 
 bool vk_reshade_last_execute_ok(void) {
     return g_reshade_last_execute_ok;
+}
+
+bool vk_reshade_last_execute_started(void) {
+    return g_reshade_last_execute_started;
 }
 
 void vk_reshade_pre_hud_mark_executed(void) {
@@ -5235,10 +5240,12 @@ bool vk_reshade_output_active(void) {
 TexBackend *vk_reshade_execute(VkCommandBuffer cb, TexBackend *input) {
     g_reshade_output_active = false;
     g_reshade_last_execute_ok = false;
+    g_reshade_last_execute_started = false;
     if (!g_reshade.ready || !g_reshade.pass_count || !cb || !input || !input->image ||
         input->aspect != VK_IMAGE_ASPECT_COLOR_BIT || vk_framegen_enabled())
         return input;
 
+    g_reshade_last_execute_started = true;
     /* One update per backend_present, before the transient Vulkan uniform copy. */
     reshade_update_framecount_uniforms();
     TexBackend *scene_depth = g_reshade.needs_depth ? vk_present_depth_texture() : NULL;

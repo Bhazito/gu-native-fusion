@@ -1955,6 +1955,8 @@ void backend_present(NvnTexture *t) {
     } else {
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
     }
+    if (reshade_pre_hud_executed)
+        vk_present_depth_reset();  // no stale pre-HUD depth pair may leak into the next game frame
     g_frames++;
     g_present_count = g_frames;
 #ifdef __ANDROID__
