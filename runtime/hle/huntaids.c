@@ -477,7 +477,7 @@ static void step(uint64_t now) {
         return;
     }
     g_touched = true;
-    if (g_log < 0) g_log = getenv("MHGU_HUNT_LOG") && atoi(getenv("MHGU_HUNT_LOG")) > 0;
+    if (g_log < 0) g_log = getenv("MHGU_HUNT_LOG") ? atoi(getenv("MHGU_HUNT_LOG")) : 0;
     bool alone = map && hunted_alone();
     int zone = numbers || bars ? hunter_zone() : -1;
     uint32_t gc = LD32(G_GAMECONTROL);
@@ -486,6 +486,8 @@ static void step(uint64_t now) {
     HuntView *v = &g_view;
     v->nnum = v->nbar = 0;
     if (numbers) hits_hook();
+    static int trace_tick;  // (MHGU_HUNT_LOG=2: each monster's health and place once a second, as MHXX's hunt trace)
+    trace_tick = (trace_tick + 1) % 60;
     for (int k = 0; sane(sen) && k < SLOTS; k++) {
         uint32_t en = LD32(sen + 0x1c + 4u * (uint32_t)k), info = sane(en) ? LD32(en + EN_INFO) : 0;
         // (the numbers are every monster's, large or small: 1.0.2, T40; the mark and the bars a large one's)
@@ -501,6 +503,12 @@ static void step(uint64_t now) {
         }
         if (big) mark(k, en, info, alone);
         int hp = (int32_t)LD32(info + ST_HP), most = (int32_t)LD32(info + ST_HP_MAX);
+        if (g_log >= 2 && trace_tick == 0) {
+            float pos[3];
+            body_middle(en, info, pos);
+            LOG("[hunt] monster %08x em %u%s zone %d health %d/%d at %.0f %.0f %.0f\n", en, LD16(en + EN_EM),
+                big ? "" : " small", LD8(en + EN_ZONE), hp, most, pos[0], pos[1], pos[2]);
+        }
         int drop = numbers && hp < g_slot[k].hp && g_slot[k].hp - hp <= most ? g_slot[k].hp - hp : 0;
         if (drop) drop = hits_take(en, drop, now);  // (this game's own hits on it take the drop)
         if (drop && g_slot[k].credit) {  // (hits shown before it: their part of the drop was shown)
