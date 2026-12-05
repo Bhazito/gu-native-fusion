@@ -251,44 +251,6 @@ The preset tells the app:
 
 The file names in the preset must match the effect files installed in **Library**. Do not rename or flatten the shader pack after importing it.
 
-### How ReShade loads textures
-
-A texture is normally declared by the **.fx effect file**, not by the preset. Look inside the effect source for a `Source = "…"` entry. That value identifies the image the effect needs.
-
-For example, `Shaders/ColorGrade.fx` may contain:
-
-```hlsl
-texture ColorLUT
-{
-    Width = 32;
-    Height = 32;
-    Format = RGBA8;
-    Source = "Textures/ColorLUT.png";
-};
-```
-
-The texture should normally stay in the same imported package as the effect:
-
-```text
-shaders/
-└── library/
-    └── MyPack/
-        ├── Shaders/
-        │   └── ColorGrade.fx
-        └── Textures/
-            └── ColorLUT.png
-```
-
-**You do not need to add `TextureSearchPaths` to every preset.** The app already searches for a texture in the effect's directory, the shader package root, and the package's conventional `Shaders`, `Textures` and `Include` directories. It can also find a uniquely named file elsewhere inside that package. It will not guess if multiple files have the same matching filename.
-
-Use `TextureSearchPaths` only when the effect's texture is stored in an additional or non-standard location that the normal package search does not find. For example:
-
-```ini
-TextureSearchPaths=library/MyPack/Textures
-```
-
-This is an optional extra search location, not a required line. Keep the texture filename and `Source` value in the `.fx` file consistent. Avoid PC absolute paths and paths containing `..`.
-
 ### Multiple shaders in one preset
 
 One ReShade preset can enable several effects at the same time. The following is your **MHGU brighter tonemapping + MXAO Build 2 test preset**, used here to show how a multi-effect INI is structured. It uses four effects from two shader packs:
@@ -412,6 +374,44 @@ The Android renderer implements a subset of desktop ReShade's Vulkan features. S
 
 To keep the game HUD outside the ReShade-processed scene, enable **Graphics & Audio → ReShade does not affect the HUD**. This option is off by default and requires FSR and the PS1 colour filter to be disabled.
 
+
+### How ReShade loads textures
+
+A texture is normally declared by the **.fx effect file**, not by the preset. Look inside the effect source for a `Source = "…"` entry. That value identifies the image the effect needs.
+
+For example, `Shaders/ColorGrade.fx` may contain:
+
+```hlsl
+texture ColorLUT
+{
+    Width = 32;
+    Height = 32;
+    Format = RGBA8;
+    Source = "Textures/ColorLUT.png";
+};
+```
+
+The texture should normally stay in the same imported package as the effect:
+
+```text
+shaders/
+└── library/
+    └── MyPack/
+        ├── Shaders/
+        │   └── ColorGrade.fx
+        └── Textures/
+            └── ColorLUT.png
+```
+
+**You do not need to add `TextureSearchPaths` to every preset.** The app already searches for a texture in the effect's directory, the shader package root, and the package's conventional `Shaders`, `Textures` and `Include` directories. It can also find a uniquely named file elsewhere inside that package. It will not guess if multiple files have the same matching filename.
+
+Use `TextureSearchPaths` only when the effect's texture is stored in an additional or non-standard location that the normal package search does not find. For example:
+
+```ini
+TextureSearchPaths=library/MyPack/Textures
+```
+
+This is an optional extra search location, not a required line. Keep the texture filename and `Source` value in the `.fx` file consistent. Avoid PC absolute paths and paths containing `..`.
 
 ## Mods, cheats and extra content
 
