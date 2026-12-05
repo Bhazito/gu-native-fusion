@@ -396,7 +396,17 @@ That explicit `false` disables MXAO even though its identifier is still present 
 2. Import this INI into **Shader → ReShade → Presets**.
 3. Select the preset and check that all four techniques are reported as available.
 4. Select **ReShade** in the renderer selector.
-5. For troubleshooting, disable all effects and enable them one at a time. A technique marked `AVAILABLE` means its source and scanned dependencies were found; it does not guarantee successful Vulkan execution.
+5. For troubleshooting, disable all effects and enable them one at a time.
+
+Technique status is a quick diagnostic, not a guarantee that the effect rendered:
+
+| Status | Meaning |
+| --- | --- |
+| `AVAILABLE` | The effect source and its required dependencies were found. A Vulkan effect can still fail later during compilation or execution. |
+| `MISSING` | The app could not find the effect, an include file or a required texture. Check the ZIP folder structure and paths in the INI and FX source. |
+| `UNSUPPORTED` | The current Android ReShade renderer cannot accept that effect source or one of its features. |
+
+When an effect is `MISSING`, compare the path after `@` with the actual folder under `shaders/library/`. For a missing texture, compare the FX file's `Source` value with the imported image path. Add `TextureSearchPaths` only if the normal package search does not locate it.
 
 The Android renderer implements a subset of desktop ReShade's Vulkan features. Some effects may be unsupported even when their files are installed, and several effects with blur or ambient-occlusion passes can be demanding on a phone.
 
