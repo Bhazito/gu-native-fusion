@@ -4,11 +4,11 @@ A native recompiled runtime for **Monster Hunter Generations Ultimate (MHGU)**, 
 
 This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/gu-native), which builds on [MHGU Recomp by Rokk (Morerokk)](https://github.com/morerokk/MHGURecomp). The Android app and Windows PC runtime share the recompiled game/runtime code, while their platform-specific input, packaging and build workflows differ.
 
-> **Required game version: MHGU 1.4.0.** Cheat files must match build ID \`FB08F1D20FD1204F\`.
+> **Required game version: MHGU 1.4.0.** Cheat files must match build ID `FB08F1D20FD1204F`.
 >
 > **Bring your own game files.** This repository does not include the game executable, game data, ROM, encryption keys, DLC, event quests or other copyrighted game content. Each player supplies legally obtained files and builds the game-code library for their own installation.
 
-**Current source version:** \`1.0.1.5\` · **Android versionCode:** \`20\` · [Changelog](CHANGELOG.md)
+**Current source version:** `1.0.1.5` · **Android versionCode:** `20` · [Changelog](CHANGELOG.md)
 
 ## Contents
 
@@ -43,8 +43,8 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
 
 - **64-bit Windows (x86-64)** and a Vulkan-capable GPU/driver.
 - Keyboard and mouse are supported; a compatible game controller can also be configured.
-- The PC package contains the runtime and its required redistributable files, but **does not contain the MHGU game-code library**. Each player builds \`mhgugame.dll\` from their own game files using the PC builder or the supplied build tools.
-- XeSS-SR is a Windows-only optional upscaler and needs the matching \`libxess.dll\` plus the Microsoft Visual C++ Redistributable (x64). If it cannot start or the device is unsupported, the runtime falls back to FSR 3.1.
+- The PC package contains the runtime and its required redistributable files, but **does not contain the MHGU game-code library**. Each player builds `mhgugame.dll` from their own game files using the PC builder or the supplied build tools.
+- XeSS-SR is a Windows-only optional upscaler and needs the matching `libxess.dll` plus the Microsoft Visual C++ Redistributable (x64). If it cannot start or the device is unsupported, the runtime falls back to FSR 3.1.
 
 Actual graphics features depend on the GPU, Vulkan driver, available memory and platform. A menu option does not guarantee that the current device supports it. Unsupported optional features may fall back or be disabled; check the log for the detected capability and reason.
 
@@ -61,9 +61,9 @@ Actual graphics features depend on the GPU, Vulkan driver, available memory and 
 ### Windows PC
 
 1. Download and extract the Windows PC package from its GitHub Actions artifact (see [Builds and downloads](#builds-and-downloads)).
-2. Run \`MHGU.exe\`.
+2. Run `MHGU.exe`.
 3. Select the folder containing your own game files and run **Verify game files**.
-4. Build \`mhgugame.dll\` using the PC builder when prompted, then launch the game.
+4. Build `mhgugame.dll` using the PC builder when prompted, then launch the game.
 
 The first builder run may download its Python and Zig toolchain. This builder output is specific to the game version and runtime interface; do not copy a game-code library built for another version or another runtime build.
 
@@ -71,9 +71,9 @@ The first builder run may download its Python and Zig toolchain. This builder ou
 
 The runtime targets **MHGU 1.4.0**, including the matching RomFS update and shader package:
 
-\`\`\`text
+```text
 nativeNX/system/app_shader/AppShaderPackage.mfx
-\`\`\`
+```
 
 Verification checks the selected installation and reports missing, truncated, modified or version-mismatched files. It does not download, replace or repair copyrighted game content. Obtain game files and updates only from sources you are legally entitled to use.
 
@@ -150,29 +150,29 @@ The **Shader** page has GLSL and ReShade manager tabs. A separate renderer selec
 
 #### GLSL
 
-Custom GLSL shaders are **single-pass Vulkan GLSL 450 fragment shaders**. The app imports a \`.glsl\` source file through Android's document picker or the platform's file picker, stores it in the shader directory and hot-reloads changes without restarting the game. The source file limit is **2 MiB**.
+Custom GLSL shaders are **single-pass Vulkan GLSL 450 fragment shaders**. The app imports a `.glsl` source file through Android's document picker or the platform's file picker, stores it in the shader directory and hot-reloads changes without restarting the game. The source file limit is **2 MiB**.
 
 The basic interface is:
 
-- \`t\`, set 0/binding 0: resolved game colour image, including the game's 2D HUD.
-- \`depthTex\`, set 0/binding 1: optional raw device-depth input when a compatible scene-depth image is available. It is not linear eye-space depth.
-- \`uv\`: fullscreen texture coordinates.
-- \`o\`: output pixel colour.
-- Fragment entry point: \`main\`.
+- `t`, set 0/binding 0: resolved game colour image, including the game's 2D HUD.
+- `depthTex`, set 0/binding 1: optional raw device-depth input when a compatible scene-depth image is available. It is not linear eye-space depth.
+- `uv`: fullscreen texture coordinates.
+- `o`: output pixel colour.
+- Fragment entry point: `main`.
 
-A GLSL effect applied to \`t\` also changes HUD pixels; the GLSL path does not provide a separate HUD mask or automatic HUD restoration. Depth availability and depth convention can vary by scene. Do not assume fixed camera near/far values or forward/reversed-Z without validating the source.
+A GLSL effect applied to `t` also changes HUD pixels; the GLSL path does not provide a separate HUD mask or automatic HUD restoration. Depth availability and depth convention can vary by scene. Do not assume fixed camera near/far values or forward/reversed-Z without validating the source.
 
 The runtime supports up to **16 live parameters per shader** using the full annotation form:
 
-\`\`\`glsl
+```glsl
 // @param saturation float 1.18 0.0 2.0 0.01 Saturation
 // @param enabled bool 1 0 1 1 Enable effect
 // @param quality int 2 1 4 1 Quality
-\`\`\`
+```
 
-The injected values are accessed as \`PARAM_<name>\` through a uniform block at set 0/binding 2. Values are saved in a per-shader \`.params\` sidecar file and can be reset to the defaults declared in the source. For exact syntax and a complete interface example, read the [GLSL user guide](docs/USER_GLSL_SHADERS.md).
+The injected values are accessed as `PARAM_<name>` through a uniform block at set 0/binding 2. Values are saved in a per-shader `.params` sidecar file and can be reset to the defaults declared in the source. For exact syntax and a complete interface example, read the [GLSL user guide](docs/USER_GLSL_SHADERS.md).
 
-**GLSL example:** [\`mhgu_world_style_v5_2_nodof.glsl\`](examples/mhgu_world_style_v5_2_nodof.glsl). This is a manually configurable shader: its guarded \`#define\` defaults are edited/overridden in the source and then recompiled. Its short \`//@group\` / \`//@param\` comments are descriptive; they are **not** the runtime's live-slider annotation format.
+**GLSL example:** [`mhgu_world_style_v5_2_nodof.glsl`](examples/mhgu_world_style_v5_2_nodof.glsl). This is a manually configurable shader: its guarded `#define` defaults are edited/overridden in the source and then recompiled. Its short `//@group` / `//@param` comments are descriptive; they are **not** the runtime's live-slider annotation format.
 
 A GLSL compile or pipeline failure is logged and falls back to the built-in presentation shader. Custom GLSL replaces the built-in presentation filters in SDR; HDR output uses the native presentation path.
 
@@ -181,13 +181,13 @@ A GLSL compile or pipeline failure is logged and falls back to the built-in pres
 The ReShade tab has two separate areas:
 
 - **Library**: imported shader-pack ZIPs, FX effects, include files and texture assets.
-- **Presets**: imported ReShade \`.ini\` files, techniques, parameter values and per-technique enabled/disabled state.
+- **Presets**: imported ReShade `.ini` files, techniques, parameter values and per-technique enabled/disabled state.
 
-Import the complete shader-pack ZIP into **Library** first, then import its preset INI into **Presets**. The package folder is derived from the ZIP filename, and the ZIP's internal folders are preserved. A preset does not contain its FX code or image files. The app resolves includes and textures from the effect directory and package-local folders such as \`Shaders\`, \`Textures\` and \`Include\`; \`TextureSearchPaths\` is optional and is only needed for additional/non-standard texture locations.
+Import the complete shader-pack ZIP into **Library** first, then import its preset INI into **Presets**. The package folder is derived from the ZIP filename, and the ZIP's internal folders are preserved. A preset does not contain its FX code or image files. The app resolves includes and textures from the effect directory and package-local folders such as `Shaders`, `Textures` and `Include`; `TextureSearchPaths` is optional and is only needed for additional/non-standard texture locations.
 
 A technique marked **AVAILABLE** has a source and scanned dependencies that the front end accepted; that status does not guarantee Vulkan pipeline creation or correct visual output. Some desktop effects and add-ons are unsupported by the Android Vulkan implementation. The app does not install the Windows ReShade injector or desktop add-on DLLs.
 
-**ReShade example:** [\`MHGU_ReShade.ini\`](examples/MHGU_ReShade.ini). Its paths expect the corresponding qUINT and GShade shader packs to be imported into Library under the package names referenced by the INI. Those third-party shader packs are not included in this repository.
+**ReShade example:** [`MHGU_ReShade.ini`](examples/MHGU_ReShade.ini). Its paths expect the corresponding qUINT and GShade shader packs to be imported into Library under the package names referenced by the INI. Those third-party shader packs are not included in this repository.
 
 For import examples, preset construction, technique ordering, texture lookup, compatibility and depth troubleshooting, read the [ReShade user guide](docs/USER_RESHADE_GUIDE.md).
 
@@ -197,11 +197,11 @@ For import examples, preset construction, technique ordering, texture lookup, co
 
 Import supported mod folders or ZIP archives containing RomFS/ExeFS content or native-NX files. Mods can be enabled, disabled and reordered. When multiple mods replace the same virtual file, load order determines which copy wins; the Mods page can report file conflicts.
 
-Forge plugins are loaded from \`nativeNX/plugins/*.nro\` found in the base game RomFS or enabled mod layers. Plugin loading and plugin API support are described in [Forge 2.0.0 plugins](#forge-200-plugins).
+Forge plugins are loaded from `nativeNX/plugins/*.nro` found in the base game RomFS or enabled mod layers. Plugin loading and plugin API support are described in [Forge 2.0.0 plugins](#forge-200-plugins).
 
 #### Cheats
 
-Import Atmosphère-style \`.txt\` cheat files and enable supported codes from the Cheats page. Cheat files must target MHGU 1.4.0 and build ID \`FB08F1D20FD1204F\`; files for a different build may be ignored or behave incorrectly.
+Import Atmosphère-style `.txt` cheat files and enable supported codes from the Cheats page. Cheat files must target MHGU 1.4.0 and build ID `FB08F1D20FD1204F`; files for a different build may be ignored or behave incorrectly.
 
 #### DLC and event content
 
@@ -213,25 +213,25 @@ Only install mods, cheats and plugins from sources you trust. Executable plugins
 
 The runtime contains a **baseline Forge 2.0.0 integration**, not full compatibility with every Forge plugin or API. Implemented areas include plugin loading/execution, selected NVN lifecycle callbacks, swap-chain texture access/registration, Vulkan ImGui texture access, additional ImDrawList wrappers and the filesystem functions below:
 
-- \`forge_fs_fileExists\`
-- \`forge_fs_openFile\`
-- \`forge_fs_getFileSize\`
-- \`forge_fs_readFile\`
-- \`forge_fs_closeFile\`
+- `forge_fs_fileExists`
+- `forge_fs_openFile`
+- `forge_fs_getFileSize`
+- `forge_fs_readFile`
+- `forge_fs_closeFile`
 
-Forge filesystem calls use the game's SDK and mounted filesystems. Detailed Log can profile filesystem operations per plugin. The runtime also registers a compatibility alias for \`forge_mem_getMainRoDataAddr\`; this resolves that API spelling only and does not guarantee that a whole plugin is compatible.
+Forge filesystem calls use the game's SDK and mounted filesystems. Detailed Log can profile filesystem operations per plugin. The runtime also registers a compatibility alias for `forge_mem_getMainRoDataAddr`; this resolves that API spelling only and does not guarantee that a whole plugin is compatible.
 
 The current guest memory layout is:
 
 | Region | Guest address range (end exclusive) | Capacity | Purpose |
 | --- | --- | ---: | --- |
-| Primary plugin region | \`0x03200000–0x03E00000\` | 12 MiB | Plugin NRO images and BSS; tried first |
-| Hook trampolines | \`0x03E00000–0x03F00000\` | 1 MiB | Original-function trampoline code |
-| Forge stubs | \`0x03F00000–0x04000000\` | 1 MiB | Forge-generated ARM stubs |
-| HLE heap | \`0x04000000–0x08000000\` | 64 MiB | Guest-visible allocations made by host-implemented HLE functions |
-| Extended plugin region | \`0xF0100000–0xF8100000\` | 128 MiB | Fallback for plugin images/BSS that do not fit in the primary region |
+| Primary plugin region | `0x03200000–0x03E00000` | 12 MiB | Plugin NRO images and BSS; tried first |
+| Hook trampolines | `0x03E00000–0x03F00000` | 1 MiB | Original-function trampoline code |
+| Forge stubs | `0x03F00000–0x04000000` | 1 MiB | Forge-generated ARM stubs |
+| HLE heap | `0x04000000–0x08000000` | 64 MiB | Guest-visible allocations made by host-implemented HLE functions |
+| Extended plugin region | `0xF0100000–0xF8100000` | 128 MiB | Fallback for plugin images/BSS that do not fit in the primary region |
 
-The extended plugin region is above the guest stack range. A plugin is first tried in the 12 MiB primary region and uses the 128 MiB extended region only if it does not fit. These are guest address-space ranges; they are not all committed to physical memory at startup. The game's own heap begins separately at \`HEAP_BASE = 0x08000000\`.
+The extended plugin region is above the guest stack range. A plugin is first tried in the 12 MiB primary region and uses the 128 MiB extended region only if it does not fit. These are guest address-space ranges; they are not all committed to physical memory at startup. The game's own heap begins separately at `HEAP_BASE = 0x08000000`.
 
 Native plugins execute code in the app's process and can affect stability. Use only plugins you trust, and treat successful loading as different from full API compatibility.
 
@@ -256,14 +256,14 @@ It is **not used for crossplay**. It does not synchronize every damage source: k
 - **Save import/export:** import a save through the file picker and export a copy to a chosen folder. The app keeps a backup of the current save before replacing it.
 - **Save folder:** choose a location for game saves and your backup workflow.
 - **Android builder:** builds the game-code library on the device using a foreground service and shows progress while it runs.
-- **Windows PC builder:** builds the PC game-code library separately from \`MHGU.exe\`. The resulting \`mhgugame.dll\` is specific to the selected game version and runtime interface.
+- **Windows PC builder:** builds the PC game-code library separately from `MHGU.exe`. The resulting `mhgugame.dll` is specific to the selected game version and runtime interface.
 - **App version and updates:** inspect the installed version and check for a newer Android release from the System page.
 
 The builder toolchains are downloaded when first needed; they are not copies of the game. Keep separate backups of saves and game files before importing or replacing anything.
 
 ## Detailed Log and reporting problems
 
-The standard \`log.txt\` is always available. **Detailed Log is off by default** and adds event-driven diagnostics and sampled subsystem summaries; it does not replace or disable the standard log.
+The standard `log.txt` is always available. **Detailed Log is off by default** and adds event-driven diagnostics and sampled subsystem summaries; it does not replace or disable the standard log.
 
 Depending on the active subsystems, Detailed Log can report:
 
@@ -279,7 +279,7 @@ Depending on the active subsystems, Detailed Log can report:
 
 Most sampled subsystem summaries run periodically; event and error records are written when relevant. Some records appear only when the corresponding subsystem is active. A diagnostic showing that an operation was requested does not necessarily mean the GPU executed it successfully—check the result/status and fallback reason.
 
-The decoded-texture cache is an LRU of **CPU-decoded BCn/ASTC pixel data**, not a shared Vulkan-image cache. Its default host-memory budget is 64 MiB, with a 16 MiB per-entry limit. \`MHGU_TEX_DECODE_CACHE_MB=0\` disables it; values from 1 to 256 set the budget in MiB. It helps only when identical compressed content is decoded again through the CPU fallback. It does not cache BC1–BC5 compute-decoder output or avoid the normal GPU upload.
+The decoded-texture cache is an LRU of **CPU-decoded BCn/ASTC pixel data**, not a shared Vulkan-image cache. Its default host-memory budget is 64 MiB, with a 16 MiB per-entry limit. `MHGU_TEX_DECODE_CACHE_MB=0` disables it; values from 1 to 256 set the budget in MiB. It helps only when identical compressed content is decoded again through the CPU fallback. It does not cache BC1–BC5 compute-decoder output or avoid the normal GPU upload.
 
 Detailed Log is intended for diagnosis, not as a performance guarantee. It does not force a GPU format or enable experimental features. Logs avoid raw lag-compensation payloads, credentials and private IP values; some failed file-open records may include a sanitized game-visible virtual path, mode and error code, but not the host-private app path.
 
@@ -299,15 +299,15 @@ Keep logs from different devices, builds and presets separate. Do not upload gam
 ### Android APK
 
 - **Published APKs:** use the repository's [Releases](../../releases) page when an Android release has been published.
-- **Build Android debug APK:** [manual GitHub Actions workflow](../../actions/workflows/build-android-debug.yml). Choose a branch and run the workflow from the Actions page. It builds \`arm64-v8a\` on a Windows runner, verifies the native libraries and Phone Builder bundle, then uploads \`mhgu-android-arm64-debug\` as an artifact.
-- The debug artifact is retained for **7 days**. The workflow requires the repository's Android signing secrets: \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\` and \`ANDROID_KEY_PASSWORD\`.
-- **Release Android APK:** the separate [Release Android APK workflow](../../actions/workflows/release-android.yml) is also manual. The release tag must match \`v<VERSION>\`; the workflow builds a signed APK and publishes it to GitHub Releases. It requires the same signing secrets.
+- **Build Android debug APK:** [manual GitHub Actions workflow](../../actions/workflows/build-android-debug.yml). Choose a branch and run the workflow from the Actions page. It builds `arm64-v8a` on a Windows runner, verifies the native libraries and Phone Builder bundle, then uploads `mhgu-android-arm64-debug` as an artifact.
+- The debug artifact is retained for **7 days**. The workflow requires the repository's Android signing secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
+- **Release Android APK:** the separate [Release Android APK workflow](../../actions/workflows/release-android.yml) is also manual. The release tag must match `v<VERSION>`; the workflow builds a signed APK and publishes it to GitHub Releases. It requires the same signing secrets.
 
 ### Windows PC package
 
-The [Build Windows PC workflow](../../actions/workflows/build-windows-pc.yml) is **manual-only**. Choose a branch and select \`Release\` or \`RelWithDebInfo\`, then run the workflow. It builds the Windows x64 runtime and packages the PC distribution ZIP with a SHA-256 sidecar.
+The [Build Windows PC workflow](../../actions/workflows/build-windows-pc.yml) is **manual-only**. Choose a branch and select `Release` or `RelWithDebInfo`, then run the workflow. It builds the Windows x64 runtime and packages the PC distribution ZIP with a SHA-256 sidecar.
 
-The Windows workflow uploads an Actions artifact retained for **7 days**. It does **not** create a Git tag or a GitHub Release. The package contains the runtime and builder tools, not the player's game-code library; each player builds \`mhgugame.dll\` from their own legally obtained files.
+The Windows workflow uploads an Actions artifact retained for **7 days**. It does **not** create a Git tag or a GitHub Release. The package contains the runtime and builder tools, not the player's game-code library; each player builds `mhgugame.dll` from their own legally obtained files.
 
 ### Source build and versions
 
@@ -319,7 +319,7 @@ The platform scripts and pinned dependency steps are in:
 - [Dependency builder](deps/build_deps.sh)
 - [FFmpeg builder](deps/build_ffmpeg.sh)
 
-The root \`VERSION\` file is the source of the displayed app version and Android \`versionName\`. \`VERSION_CODE\` supplies the Android package version code and must increase for a published Android update. Current values are **1.0.1.5** and **20**.
+The root `VERSION` file is the source of the displayed app version and Android `versionName`. `VERSION_CODE` supplies the Android package version code and must increase for a published Android update. Current values are **1.0.1.5** and **20**.
 
 A successful CI build does not replace on-device testing with the intended GPU driver and the player's own game files.
 
@@ -329,7 +329,7 @@ A successful CI build does not replace on-device testing with the intended GPU d
 - Android requires arm64-v8a and a Vulkan 1.2-capable driver. Optional format and feature support varies by GPU/driver.
 - FSR 4 is conditional on the Windows AMD driver or an external supported loader and may fall back to FSR 3.1. XeSS-SR is Windows-only and requires its runtime/GPU prerequisites.
 - Custom GLSL is a single-pass Vulkan GLSL 450 path. Its colour input includes the game HUD; it has no separate HUD mask. Scene depth is optional and must be validated per scene.
-- The ReShade implementation is a subset of desktop ReShade. Some FX features and add-ons are unsupported; \`AVAILABLE\` is not a guarantee of successful Vulkan execution.
+- The ReShade implementation is a subset of desktop ReShade. Some FX features and add-ons are unsupported; `AVAILABLE` is not a guarantee of successful Vulkan execution.
 - ReShade HUD protection is heuristic and may fall back to present-time processing. Depth-dependent effects need a valid scene-depth attachment.
 - Forge 2.0.0 support covers a selected API baseline; it is not full compatibility with every plugin or add-on.
 - Lag compensation is limited to eligible large-monster hit reports in native Local Play. It does not cover all damage sources or crossplay.
