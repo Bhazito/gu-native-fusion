@@ -144,7 +144,7 @@ The **Shader** page contains two separate renderer tabs: **GLSL** and **ReShade*
 
 The GLSL tab manages custom **single-pass Vulkan GLSL fragment shaders**. It lists installed `.glsl` files, marks the active shader, allows shader selection and removal, switches back to the built-in renderer, and exposes annotated live parameters. **Import GLSL shader (.glsl)** opens the Android document picker and copies the selected shader into the app's `shaders/` directory. The Android source-file limit is 2 MiB. Shader changes are detected and hot-reloaded by the render thread without restarting the game.
 
-The renderer expects Vulkan GLSL 450. A custom shader receives the final game image, including the 2D HUD, through `t`. The optional scene-depth sampler is `depthTex` at set 0, binding 1 when compatible scene depth is available. There is no separate HUD-mask input or automatic HUD restoration in the GLSL path, so shader effects applied to `t` also affect HUD pixels.
+The renderer expects Vulkan GLSL 450. A custom shader receives the final game image, including the 2D HUD, through `t`, so shader effects are applied to both the 3D scene and HUD pixels. The optional scene-depth sampler is `depthTex` at set 0, binding 1 when compatible scene depth is available.
 
 Minimal shader example:
 
@@ -166,7 +166,7 @@ void main() {
 - `o`: output pixel colour.
 - Fragment entry point: `main`; source-file limit: 2 MiB.
 
-Do not assume a particular camera near/far plane, forward/reversed-Z convention or depth availability in every scene. Camera near/far uniforms and a separate depth prepass are not provided. Depth-based effects must linearize device depth appropriately. Since the GLSL path has no HUD mask, depth effects that sample or blur `t` can also affect HUD pixels.
+Do not assume a particular camera near/far plane, forward/reversed-Z convention or depth availability in every scene. Camera near/far uniforms and a separate depth prepass are not provided. Depth-based effects must linearize device depth appropriately. Effects that sample or blur `t` can affect HUD pixels as well as the 3D scene.
 
 ### Live GLSL parameters
 
