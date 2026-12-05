@@ -144,7 +144,7 @@ The **Shader** page contains two separate renderer tabs: **GLSL** and **ReShade*
 
 The GLSL tab manages custom **single-pass Vulkan GLSL fragment shaders**. It lists installed `.glsl` files, marks the active shader, allows shader selection and removal, switches back to the built-in renderer, and exposes annotated live parameters. **Import GLSL shader (.glsl)** opens the Android document picker and copies the selected shader into the app's `shaders/` directory. The Android source-file limit is 2 MiB. Shader changes are detected and hot-reloaded by the render thread without restarting the game.
 
-The renderer expects Vulkan GLSL 450. A custom shader receives the final game image, including the 2D HUD, through `t`. The optional scene-depth sampler is `depthTex` at set 0, binding 1. When compatible HUD-mask capture is available, `hudMask` is bound at set 0, binding 3; its red channel marks HUD pixels. The renderer uses the mask to preserve the original HUD after the custom shader. If required capture data is unavailable for a frame, the renderer uses the original presentation path rather than risking a corrupted HUD.
+The renderer expects Vulkan GLSL 450. A custom shader receives the final game image, including the 2D HUD, through `t`. The optional scene-depth sampler is `depthTex` at set 0, binding 1 when compatible scene depth is available. There is no separate HUD-mask input or automatic HUD restoration in the GLSL path, so shader effects applied to `t` also affect HUD pixels.
 
 Minimal shader example:
 
@@ -152,7 +152,6 @@ Minimal shader example:
 #version 450
 layout(set = 0, binding = 0) uniform sampler2D t;
 layout(set = 0, binding = 1) uniform sampler2D depthTex; // optional scene depth
-layout(set = 0, binding = 3) uniform sampler2D hudMask;  // optional HUD mask
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 o;
 
@@ -163,12 +162,11 @@ void main() {
 
 - `t`: resolved game image, including the HUD (binding 0).
 - `depthTex`: optional raw device depth, in the 0..1 range (binding 1). It is not linearized eye-space distance.
-- `hudMask`: optional HUD mask (binding 3), red channel 1 for HUD and 0 for scene.
 - `uv`: fullscreen texture coordinates.
 - `o`: output pixel colour.
 - Fragment entry point: `main`; source-file limit: 2 MiB.
 
-Do not assume a particular camera near/far plane, forward/reversed-Z convention or depth availability in every scene. Camera near/far uniforms and a separate depth prepass are not provided. Depth-based effects must linearize device depth appropriately and should use `hudMask` to avoid sampling or blurring HUD pixels.
+Do not assume a particular camera near/far plane, forward/reversed-Z convention or depth availability in every scene. Camera near/far uniforms and a separate depth prepass are not provided. Depth-based effects must linearize device depth appropriately. Since the GLSL path has no HUD mask, depth effects that sample or blur `t` can also affect HUD pixels.
 
 ### Live GLSL parameters
 
@@ -191,36 +189,6 @@ Format:
 Supported types are `float`, `int` and `bool`. Names must be GLSL-style identifiers. The label appears in the settings menu; when omitted, the parameter name is used. Float and integer values appear as adjustable number rows, while booleans appear as toggles. Values are clamped to the declared range; integer values and steps are rounded to whole numbers.
 
 The app injects a uniform block at **set 0, binding 2** and exposes each value as `PARAM_<name>`. Use that generated macro in the shader code, for example `PARAM_saturation`; do not declare another resource at binding 2. Changes are applied through a uniform buffer without recompiling the shader. Each shader's values are saved in a sidecar file named `<shader>.params`, and **Reset shader parameters** restores the defaults from the annotations.
-
-### MHGU World Style v5.2 — no depth of field
-
-The World Style v5.2 shader you supplied is a **single-pass Vulkan GLSL 450 colour shader**. It has no DoF stage and does not declare or sample `depthTex`; it processes the game image through `t` and writes the result to `o`.
-
-Its processing sequence is:
-
-1. **Sharpen** — edge-based sharpening with a configurable clamp.
-2. **Soft bloom** — a 12-tap kernel with threshold, softness, size, tint and per-pixel rotation.
-3. **Split-toning and bloom blend** — shadow/highlight colour tints and a screen-style bloom blend.
-4. **Colour grading** — foliage hue shift, saturation, vibrance and sky adjustment.
-5. **Filmic response** — contrast curve and black lift.
-6. **Vignette and dither** — edge darkening and subtle per-pixel noise.
-
-The source groups its settings with comments such as `//@group Sharpen`, `//@group Bloom`, `//@group Warna` and `//@group Vignette & dither`. These headings make the GLSL source easier to edit; **the current runtime does not turn `//@group` into grouped menu controls**.
-
-This shader uses a different, compile-time macro convention:
-
-```glsl
-//@group Sharpen
-#ifndef SHARPEN
-#define SHARPEN 0.50   //@param 0.0 2.0 0.05 Kekuatan sharpen
-#endif
-```
-
-The `#ifndef` guard keeps the default value unless `SHARPEN` has already been defined. To change a value manually, either edit the default in the `#define` line or insert an override such as `#define SHARPEN 0.75` immediately after `#version 450`. The override must appear before the guarded default. A changed source must be recompiled/reloaded.
-
-**Important compatibility note:** the short annotation shown in this shader (`//@param minimum maximum step label`) is not the live-control syntax currently parsed by the app. The runtime expects the full `// @param name type default minimum maximum step label` format shown above, and the shader must use the corresponding `PARAM_<name>` macro for the setting to respond to the menu. As supplied, the v5.2 shader's `#define` values are manual compile-time settings; its `//@group` headings and short annotations do not create sliders or grouped controls. The shader declares **17** such settings, while the current live-control limit is 16; converting all of them to live controls would also require addressing that limit.
-
-Because this v5.2 shader does not use scene depth, it avoids depth-dependent DoF behaviour and does not need a depth sampler. It still receives the final game image through `t`, including the game's 2D HUD, so ordinary GLSL processing also affects HUD pixels. The Forge overlay is drawn afterward.
 
 A compile or pipeline failure is logged and falls back to the built-in presentation shader. Custom GLSL replaces the built-in presentation filters in SDR. HDR output uses the native presentation path.
 
