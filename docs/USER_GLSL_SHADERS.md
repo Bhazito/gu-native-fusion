@@ -1,100 +1,112 @@
 # User GLSL shaders
 
-The in-game **Settings → Shader** page has two subtabs: **GLSL** and **ReShade**. Switching subtabs changes the visible manager only; it does not change the active renderer.
+The in-game **Settings → Shader** page has two manager subtabs: **GLSL** and **ReShade**. Changing the visible subtab does not by itself change the active renderer. GLSL shaders use the app's native Vulkan presentation path.
 
 ## Renderer selection and importing
 
-Renderer selection is stored separately from each system's remembered files:
+Renderer selection is independent of the last selected file in each manager.
 
-| File | Purpose |
+| Marker file | Purpose |
 | --- | --- |
-| `shaders/active.txt` | Last selected GLSL filename |
-| `shaders/reshade_active.txt` | Last selected direct ReShade `.fx` effect |
-| `shaders/active_preset.txt` | Last selected ReShade `.ini` preset |
-| `shaders/active_system.txt` | Active renderer: `builtin`, `glsl` or `reshade` |
-| `shaders/active_reshade_kind.txt` | Whether the ReShade selection is a direct FX effect or an INI preset |
+| **shaders/active.txt** | Last selected GLSL shader filename |
+| **shaders/reshade_active.txt** | Last selected direct ReShade FX effect |
+| **shaders/active_preset.txt** | Last selected ReShade INI preset |
+| **shaders/active_system.txt** | Active renderer: **builtin**, **glsl** or **reshade** |
+| **shaders/active_reshade_kind.txt** | Whether ReShade is using a direct FX effect or an INI preset |
 
-Selecting a GLSL shader activates GLSL and disables ReShade. Selecting a ReShade effect or preset activates ReShade and disables GLSL. **Use built-in renderer** disables both custom renderers without deleting their remembered selections.
+Selecting a GLSL shader activates GLSL and disables ReShade. Selecting a ReShade effect or preset activates ReShade and disables GLSL. **Use built-in renderer** disables both custom renderers without deleting their saved selections.
 
-The GLSL subtab imports one `.glsl` source file. The ReShade subtab imports an INI preset, an individual `.fx` effect or a shader-pack ZIP. ReShade presets and effect libraries are stored separately. A ZIP pack is installed under `shaders/library/<pack-name>/`; a preset INI is stored under `shaders/presets/`. Importing a pack preserves its folder hierarchy and expands nested ZIPs into matching subfolders. The importer rejects unsafe paths, duplicate paths, unreadable or empty retained files and packages that exceed the configured safety limits.
+The GLSL manager imports one **.glsl** source file. The ReShade manager imports a preset **.ini**, an individual **.fx** effect or a shader-pack **.zip**. ReShade presets and shader sources are stored separately:
 
-**A ReShade INI does not include the shader source code.** The referenced `.fx` files, `.fxh` includes and required external textures must be installed separately. ReShade effect resolution, package-relative paths, duplicate filename handling, Vulkan support, partial technique loading, scene depth, memory limits and Detailed Log troubleshooting are documented in the dedicated [ReShade user guide](USER_RESHADE_GUIDE.md).
+- Shader-pack ZIP contents are installed under **shaders/library/<pack-name>/**.
+- Preset INI files are stored under **shaders/presets/**.
 
-## Switching and importing without restarting
+The ZIP importer preserves the pack's internal folder structure and expands nested ZIPs into corresponding subfolders. It validates paths and extracted files and enforces archive size and entry limits. Import completion confirms that the files passed validation; it does not confirm that every FX effect is supported by the Android Vulkan runtime.
 
-Renderer selection is stored in `active_system.txt` and checked by the presentation renderer on the next presented frame. No restart is required to switch between the built-in renderer, GLSL and ReShade. The last GLSL filename, direct ReShade effect and ReShade preset selection remain remembered when another renderer is active.
+A ReShade INI is not a shader pack. The FX files, include files and external textures referenced by a preset must also be installed. See the [ReShade user guide](USER_RESHADE_GUIDE.md) for the supported pack layout, dependency resolution, preset syntax and runtime limitations.
+
+## Switching renderers
+
+The active renderer is checked at the presentation boundary, so switching between the built-in renderer, GLSL and ReShade does not require an app restart. The last selected GLSL file and ReShade effect or preset remain remembered when another renderer is active.
 
 ## Vulkan GLSL interface
 
-Use Vulkan GLSL 450:
+Write fragment shaders in Vulkan GLSL 450. The fragment entry point must be named **main**. The imported GLSL source file must not exceed 2 MiB.
 
-```glsl
-#version 450
-layout(set = 0, binding = 0) uniform sampler2D t;
-layout(set = 0, binding = 1) uniform sampler2D depthTex; // optional scene depth
-layout(location = 0) in vec2 uv;
-layout(location = 0) out vec4 o;
+    #version 450
+    layout(set = 0, binding = 0) uniform sampler2D t;
+    layout(set = 0, binding = 1) uniform sampler2D depthTex; // optional scene depth
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 o;
 
-void main() {
-    o = texture(t, uv);
-}
-```
+    void main() {
+        o = texture(t, uv);
+    }
 
-- `t` is the resolved final game image, including the game's 2D HUD. Custom GLSL effects process the complete image, so HUD elements are affected by the shader too.
-- `depthTex` is optional scene depth paired with the presented colour target. It contains raw device depth in the range 0..1, not linearized eye-space distance. Sample its value from the `.r` component.
-- `uv` is the fullscreen texture coordinate shared by the colour and depth inputs.
-- `o` is the final output pixel colour.
-- The fragment entry point must be `main`; source files are limited to 2 MB.
+The shader interface is:
 
-When a matching scene depth target is available, the renderer binds it to `depthTex` and resolves supported multisampled depth before presentation. A 1×1 fallback texture is bound when depth capture or view creation is unavailable. With a custom GLSL shader active in SDR, the log reports `[shader] depthTex: BOUND` or `FALLBACK`, the rejection reason, target dimensions and formats, sample count, depth aspect, and active colour attachments. These diagnostic messages are emitted when the reported state changes, rather than every frame.
+| Binding / symbol | Meaning |
+| --- | --- |
+| **set 0, binding 0 — t** | Resolved game colour image presented to the custom shader |
+| **set 0, binding 1 — depthTex** | Optional scene depth image; raw device depth, not linear eye-space distance |
+| **uv** | Fullscreen texture coordinate |
+| **o** | Final output pixel colour |
 
-Raw device depth must be linearized by the shader before using it as eye-space distance. Do not assume a near/far plane, forward/reversed-Z convention, or identical depth availability in every menu, loading, cutscene or gameplay scene. Custom GLSL processes the complete final game image, including the 2D HUD; no separate HUD compositing step is applied. The Forge overlay is drawn afterward. The depth input remains scene depth and does not provide camera near/far uniforms or a separate depth prepass.
+Important image and depth behaviour:
+
+- **t includes the game's 2D HUD.** A GLSL effect that changes the sampled colour image also changes HUD pixels. The Forge overlay is drawn afterward, but the game HUD is not separately composited after the custom GLSL pass.
+- **depthTex is optional.** The renderer attempts to bind a matching scene-depth image when the shader uses it. If capture or view creation is unavailable, a 1×1 fallback depth texture is bound; the fallback is not fabricated scene depth.
+- **depthTex contains raw device depth in the 0..1 range.** Read the red component and linearize it in the shader before treating it as eye-space distance.
+- Do not assume a particular near/far plane, forward-Z or reversed-Z convention, or that depth is available in every menu, loading screen, cutscene and gameplay scene.
+- The renderer resolves supported multisampled depth before presentation. Unsupported depth formats or views can make the input unavailable.
+
+When a user GLSL shader is active in SDR, Detailed Log reports whether depthTex is **BOUND** or **FALLBACK**, along with the rejection reason and relevant target dimensions, formats, sample count and depth aspect. These state diagnostics are emitted when the reported state changes, not continuously every frame.
+
+There is no separate depth pre-pass and the depth input does not provide camera near/far uniforms. If a depth-based effect looks incorrect, confirm the actual depth status first and validate the depth convention and reconstruction against the game scene.
 
 ## Editable shader parameters
 
-A shader can expose up to 16 controls to **Settings → Shader**. Add one annotation comment per parameter:
+A GLSL file can expose up to **16** controls in **Settings → Shader**. Add one annotation comment for each parameter. The annotation must contain a name, type, default, minimum, maximum and positive step:
 
-```glsl
-#version 450
+    #version 450
 
-// @param saturation float 1.18 0.0 2.0 0.01 Saturation
-// @param enabled bool 1 0 1 1 Enable effect
-// @param quality int 2 1 4 1 Quality
-```
+    // @param saturation float 1.18 0.0 2.0 0.01 Saturation
+    // @param enabled bool 1 0 1 1 Enable effect
+    // @param quality int 2 1 4 1 Quality
 
-The format is:
+The required format is:
 
-```text
-// @param <name> <type> <default> <minimum> <maximum> <step> <display label>
-```
+    // @param <name> <type> <default> <minimum> <maximum> <step> <display label>
 
-Supported types are `float`, `int`, and `bool`. Names must be GLSL-style identifiers. The label is shown in the menu; if omitted, the parameter name is used. A float or integer appears as an adjustable number row; a boolean appears as a toggle. Values are clamped to the declared range. Integer values and steps are rounded to whole numbers. Use a minimum lower than the maximum and a positive step.
+Supported type tokens are lowercase **float**, **int** and **bool**. Parameter names must be unique GLSL-style identifiers. The display label is optional; when omitted, the parameter name is shown.
 
-The app injects a uniform block at **set 0, binding 2** when at least one valid annotation exists. Do not declare another resource at that binding in the same shader. The app also defines a macro for each parameter; use `PARAM_<name>` in GLSL rather than reading the injected block yourself:
+- **float** values use the declared minimum, maximum and step.
+- **int** values are rounded to whole numbers. Their minimum and maximum are rounded inward, and their step is rounded to at least 1.
+- **bool** values are represented as 0 or 1.
+- The default value must be finite and inside the declared range. The minimum must be lower than the maximum and the step must be greater than zero.
 
-```glsl
-#version 450
-// @param saturation float 1.18 0.0 2.0 0.01 Saturation
+When at least one valid annotation is found, the app injects a uniform block at **set 0, binding 2** and generates a **PARAM_<name>** macro for each annotation. Use that macro in shader code instead of declaring or reading the injected block yourself. Do not declare another resource at set 0, binding 2 in a shader that uses these controls.
 
-layout(set = 0, binding = 0) uniform sampler2D t;
-layout(location = 0) in vec2 uv;
-layout(location = 0) out vec4 o;
+Example:
 
-void main() {
-    vec4 color = texture(t, uv);
-    float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
-    vec3 result = mix(vec3(luma), color.rgb, PARAM_saturation);
-    o = vec4(clamp(result, 0.0, 1.0), color.a);
-}
-```
+    #version 450
+    // @param saturation float 1.18 0.0 2.0 0.01 Saturation
 
-Parameter changes are sent through a Vulkan uniform buffer on the next presented frame. They do not recompile the shader or rebuild its pipeline. Each shader's values are saved separately in a sidecar file named `<shader>.params` (for example, `saturation.glsl.params`) and restored when that shader is loaded again. **Reset shader parameters** restores the defaults declared in the GLSL source. Parameters do not rewrite the original `.glsl` file.
+    layout(set = 0, binding = 0) uniform sampler2D t;
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 o;
 
-Only annotated `float`, `int`, and `bool` values are exposed by this interface. Arbitrary GLSL local variables and user-defined uniform blocks are not automatically reflected into controls.
+    void main() {
+        vec4 color = texture(t, uv);
+        float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+        vec3 result = mix(vec3(luma), color.rgb, PARAM_saturation);
+        o = vec4(clamp(result, 0.0, 1.0), color.a);
+    }
 
+Parameter changes are uploaded through a Vulkan uniform buffer on the next presented frame. They do not recompile the shader or rebuild its pipeline. Each shader's values are stored separately in a sidecar file named **<shader>.params**; for example, **saturation.glsl.params**. Values are restored when that shader is loaded again. **Reset shader parameters** restores the defaults from the source annotations. Parameter changes do not rewrite the original GLSL file.
 
-
+Only annotated float, int and bool parameters are exposed. Arbitrary GLSL variables and user-defined uniform blocks are not automatically reflected into menu controls.
 
 ## ReShade
 
-For current ReShade import instructions, preset format, shader-library resolution, Android Vulkan runtime support and troubleshooting, see the [ReShade user guide](USER_RESHADE_GUIDE.md).
+For ReShade-specific import, preset, dependency, depth, HUD-protection and troubleshooting instructions, continue to the [ReShade user guide](USER_RESHADE_GUIDE.md).
