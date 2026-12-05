@@ -172,10 +172,11 @@ Do not assume a particular camera near/far plane, forward/reversed-Z convention 
 
 ### Live GLSL parameters
 
-Add comments to a GLSL file to expose up to 16 controls:
+The current runtime supports up to **16 live controls per GLSL shader**. It reads one annotation comment for each control:
 
 ```glsl
 #version 450
+
 // @param saturation float 1.18 0.0 2.0 0.01 Saturation
 // @param enabled bool 1 0 1 1 Enable effect
 // @param quality int 2 1 4 1 Quality
@@ -187,7 +188,39 @@ Format:
 // @param <name> <type> <default> <minimum> <maximum> <step> <display label>
 ```
 
-Supported types are `float`, `int` and `bool`. The app injects a parameter uniform block at **set 0, binding 2** and exposes each value in shader code as `PARAM_<name>`. Do not declare another resource at binding 2. Values are clamped to the declared range and applied through a uniform buffer without recompiling the shader. Per-shader values are stored in a sidecar file named `<shader>.params`. **Reset shader parameters** restores the defaults defined in the GLSL comments.
+Supported types are `float`, `int` and `bool`. Names must be GLSL-style identifiers. The label appears in the settings menu; when omitted, the parameter name is used. Float and integer values appear as adjustable number rows, while booleans appear as toggles. Values are clamped to the declared range; integer values and steps are rounded to whole numbers.
+
+The app injects a uniform block at **set 0, binding 2** and exposes each value as `PARAM_<name>`. Use that generated macro in the shader code, for example `PARAM_saturation`; do not declare another resource at binding 2. Changes are applied through a uniform buffer without recompiling the shader. Each shader's values are saved in a sidecar file named `<shader>.params`, and **Reset shader parameters** restores the defaults from the annotations.
+
+### MHGU World Style v5.2 — no depth of field
+
+The World Style v5.2 shader you supplied is a **single-pass Vulkan GLSL 450 colour shader**. It has no DoF stage and does not declare or sample `depthTex`; it processes the game image through `t` and writes the result to `o`.
+
+Its processing sequence is:
+
+1. **Sharpen** — edge-based sharpening with a configurable clamp.
+2. **Soft bloom** — a 12-tap kernel with threshold, softness, size, tint and per-pixel rotation.
+3. **Split-toning and bloom blend** — shadow/highlight colour tints and a screen-style bloom blend.
+4. **Colour grading** — foliage hue shift, saturation, vibrance and sky adjustment.
+5. **Filmic response** — contrast curve and black lift.
+6. **Vignette and dither** — edge darkening and subtle per-pixel noise.
+
+The source groups its settings with comments such as `//@group Sharpen`, `//@group Bloom`, `//@group Warna` and `//@group Vignette & dither`. These headings make the GLSL source easier to edit; **the current runtime does not turn `//@group` into grouped menu controls**.
+
+This shader uses a different, compile-time macro convention:
+
+```glsl
+//@group Sharpen
+#ifndef SHARPEN
+#define SHARPEN 0.50   //@param 0.0 2.0 0.05 Kekuatan sharpen
+#endif
+```
+
+The `#ifndef` guard keeps the default value unless `SHARPEN` has already been defined. To change a value manually, either edit the default in the `#define` line or insert an override such as `#define SHARPEN 0.75` immediately after `#version 450`. The override must appear before the guarded default. A changed source must be recompiled/reloaded.
+
+**Important compatibility note:** the short annotation shown in this shader (`//@param minimum maximum step label`) is not the live-control syntax currently parsed by the app. The runtime expects the full `// @param name type default minimum maximum step label` format shown above, and the shader must use the corresponding `PARAM_<name>` macro for the setting to respond to the menu. As supplied, the v5.2 shader's `#define` values are manual compile-time settings; its `//@group` headings and short annotations do not create sliders or grouped controls. The shader declares **17** such settings, while the current live-control limit is 16; converting all of them to live controls would also require addressing that limit.
+
+Because this v5.2 shader does not use scene depth, it avoids depth-dependent DoF behaviour and does not need a depth sampler. It still receives the final game image through `t`, including the game's 2D HUD, so ordinary GLSL processing also affects HUD pixels. The Forge overlay is drawn afterward.
 
 A compile or pipeline failure is logged and falls back to the built-in presentation shader. Custom GLSL replaces the built-in presentation filters in SDR. HDR output uses the native presentation path.
 
