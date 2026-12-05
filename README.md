@@ -20,7 +20,7 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
   - [Texture formats and BC decoding](#texture-formats-and-bc-decoding)
   - [Custom GLSL and ReShade](#custom-glsl-and-reshade)
   - [Mods, cheats and additional content](#mods-cheats-and-additional-content)
-  - [Forge 2.0.0 plugins](#forge-2000-plugins)
+  - [Forge 2.0.0 plugins](#forge-200-plugins)
   - [Multiplayer and lag compensation](#multiplayer-and-lag-compensation)
   - [Saves, verification and game-code builders](#saves-verification-and-game-code-builders)
 - [Detailed Log and reporting problems](#detailed-log-and-reporting-problems)
@@ -197,7 +197,7 @@ For import examples, preset construction, technique ordering, texture lookup, co
 
 Import supported mod folders or ZIP archives containing RomFS/ExeFS content or native-NX files. Mods can be enabled, disabled and reordered. When multiple mods replace the same virtual file, load order determines which copy wins; the Mods page can report file conflicts.
 
-Forge plugins are loaded from \`nativeNX/plugins/*.nro\` found in the base game RomFS or enabled mod layers. Plugin loading and plugin API support are described in [Forge 2.0.0 plugins](#forge-2000-plugins).
+Forge plugins are loaded from \`nativeNX/plugins/*.nro\` found in the base game RomFS or enabled mod layers. Plugin loading and plugin API support are described in [Forge 2.0.0 plugins](#forge-200-plugins).
 
 #### Cheats
 
@@ -307,7 +307,7 @@ Keep logs from different devices, builds and presets separate. Do not upload gam
 
 The [Build Windows PC workflow](../../actions/workflows/build-windows-pc.yml) is **manual-only**. Choose a branch and select \`Release\` or \`RelWithDebInfo\`, then run the workflow. It builds the Windows x64 runtime and packages the PC distribution ZIP with a SHA-256 sidecar.
 
-The Windows workflow uploads an Actions artifact retained for **7 days**. It does **not** create a Git tag or a GitHub Release. The package contains the runtime and builder tools, not the player's game-code library; each player builds \`mhgugame.dll\) from their own legally obtained files.
+The Windows workflow uploads an Actions artifact retained for **7 days**. It does **not** create a Git tag or a GitHub Release. The package contains the runtime and builder tools, not the player's game-code library; each player builds \`mhgugame.dll\` from their own legally obtained files.
 
 ### Source build and versions
 
