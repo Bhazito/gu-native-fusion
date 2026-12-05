@@ -67,7 +67,7 @@ The in-game settings interface has seven main pages:
 | --- | --- |
 | **Controls** | Touch layouts, button mapping, combined buttons, controller mapping and saved control profiles |
 | **Graphics & Audio** | Resolution, render scale, upscaling, anti-aliasing, frame rate, HUD and sound |
-| **Shader** | Installed GLSL shaders, live parameters, shader import and removal |
+| **Shader** | Installed GLSL shaders and reshade  |
 | **Multiplayer** | Local network, internet hubs, crossplay settings, chat, friends and lag compensation |
 | **Mods & Cheats** | Mod load order, conflicts, cheats, additional content and Forge plugin information |
 | **System** | App information, game folder, verification, save tools, log sharing and the on-device builder |
