@@ -155,11 +155,7 @@ The pre-HUD pass happens before the game's final brightness/gamma presentation d
 6. Enable **Detailed Log**, enter the same gameplay scene for each comparison, and confirm the log records the successful pre-HUD route.
 7. For a depth preset, verify all three: a depth pair, a depth technique executed, and `pre-HUD applied`.
 
-Use the included examples:
-
-- [Build 2 Full Purple — colour-only diagnostic](../examples/MHGU_Build2_HUD_Protection_Full_Purple.ini) makes the scene strongly purple so the difference between scene and HUD is immediately visible. It is a diagnostic preset, not a gameplay colour grade. The older [Build 1-named copy](../examples/MHGU_Build1_HUD_Protection_Full_Purple.ini) is retained for compatibility and is functionally the same colour-only test.
-- [Build 2 qUINT ADOF — depth/HUD test](../examples/MHGU_Build2_ADOF_HUD_Protection.ini) is a one-technique starting point. It expects the qUINT package to be installed under `qUINT-master/Shaders/`; adjust the package path after `@` if your library folder differs.
-- [MHGU ReWild SDR v2](../examples/MHGU_ReWild_SDR_v2.ini) is a larger multi-pass colour/obscurance style preset, not a lightweight baseline and not an ADOF test.
+For an initial validation, create a small INI with one colour-only technique. After confirming it works, test one depth-dependent technique with HUD protection enabled.
 
 #### Build 2 diagnostics
 
@@ -230,7 +226,7 @@ iADOF_BokehMode=2
 iADOF_ShapeVertices=6
 ```
 
-The parameter spelling and value type must match the FX source. A boolean is usually `0` or `1`; vector parameters use comma-separated components; integers should not be written as decimal values. A setting with the wrong name may simply be ignored by the effect. The ADOF technique and uniform names in this example are defined by the upstream [qUINT qUINT_dof.fx source](https://github.com/martymcmodding/qUINT/blob/master/Shaders/qUINT_dof.fx). The sample above is also available as [MHGU_Build2_ADOF_HUD_Protection.ini](../examples/MHGU_Build2_ADOF_HUD_Protection.ini).
+The parameter spelling and value type must match the FX source. A boolean is usually `0` or `1`; vector parameters use comma-separated components; integers should not be written as decimal values. A setting with the wrong name may simply be ignored by the effect. The ADOF technique and uniform names in this example are defined by the upstream [qUINT qUINT_dof.fx source](https://github.com/martymcmodding/qUINT/blob/master/Shaders/qUINT_dof.fx).
 
 #### 4. Use package-qualified paths when names collide
 
@@ -269,52 +265,6 @@ An effect's marketing name does not establish its depth requirement. The runtime
 For a first preset, use one colour-only technique to establish that the shader pack and INI path are correct. Then test one depth technique with HUD protection enabled. Only after both tests pass should you add bloom, sharpening, tonemapping, ambient light or additional depth effects.
 
 Depth availability can vary between gameplay, menus, cutscenes and loading screens. When valid depth is missing, the runtime skips only depth-dependent techniques and continues with colour-only techniques. It does not invent or substitute fake depth values.
-
-## MHGU ReWild SDR v2 adaptation
-
-The repository example `examples/MHGU_ReWild_SDR_v2.ini` adapts the eight techniques enabled by the user-provided `MH_Wilds ReWild SDR v2.ini`. It does not activate the source preset's long optional `TechniqueSorting=` catalogue.
-
-### Enabled effect stack
-
-| Effect | Package-qualified source | Purpose in the source preset |
-| --- | --- | --- |
-| AmbientLight | `gshade-shaders/Shaders/AmbientLight.fx` | Multi-pass ambient light, adaptive response and dirt contribution |
-| ContrastAdaptiveSharpen | `gshade-shaders/Shaders/CAS.fx` | Contrast-adaptive sharpening |
-| Lightroom | `qUINT-master/Shaders/qUINT_lightroom.fx` | Global and per-colour grading, shadow/highlight curves and vignette controls |
-| ContrastStretch | `gshade-shaders/Shaders/ContrastStretch.fx` | Multi-range contrast shaping |
-| FakeHDR | `gshade-shaders/Shaders/FakeHDR.fx` | Local HDR-style contrast |
-| prod80_02_Bloom | `gshade-shaders/Shaders/PD80_02_Bloom.fx` | Bloom and luminance adaptation |
-| FGFXLSPOIrr | `gshade-shaders/Shaders/FGFXLargeScalePerceptualObscuranceIrradiance.fx` | Large-scale perceptual obscurance/irradiance shading |
-| prod80_04_ColorGradient | `gshade-shaders/Shaders/PD80_04_Color_Gradients.fx` | Separate shadow and highlight colour gradients |
-
-The paths are suffixes beneath the uploaded `fx shader.zip` package's internal `fx shader/` directory. Lightroom is explicitly resolved from `qUINT-master`; GShade paths are explicit because some of the same effect basenames also exist in other installed collections. Preserve the ZIP's nested folders when importing it. The exact eight FX files and their direct include dependencies were present in the user's uploaded shader archive when this example was prepared.
-
-### Android-specific source-annotation substitutions
-
-The current runtime updates scalar `source="framecount"` uniforms, but it does not yet animate ReShade `source="frametime"` or `source="pingpong"` annotations. The example therefore applies the following static compatibility values:
-
-| Effect uniform | Preset value | Meaning |
-| --- | ---: | --- |
-| `AmbientLight.fx: AL_t` | `0,0` | Holds the ping-pong input at zero; AmbientLight's time-varying component is not animated |
-| `PD80_02_Bloom.fx: frametime` | `16.666667` | Fixed 60 FPS frame duration in milliseconds for bloom's luminance adaptation |
-| `FGFXLargeScalePerceptualObscuranceIrradiance.fx: FrameTime` | `16.666667` | Fixed time input for the effect's time-derived noise seed |
-| `PD80_04_Color_Gradients.fx: Frametime` | `16.666667` | Fixed 60 FPS frame duration in milliseconds for its luminance adaptation |
-
-These are explicit static overrides, not dynamic timing support. The example matches the 60 FPS setting in the supplied MHGU test configuration. When using a different frame cap, update each `frametime`/`FrameTime` value to approximately `1000 / target_FPS` milliseconds. The original preset's `BLOOM_QUALITY_0_TO_2=1` and `LSPOIRR_AUTO_GAIN_ENABLED=0` definitions are retained; disabling LSPO auto gain also avoids activating its optional frame-time-dependent history path.
-
-### Performance and validation
-
-This preset is not a lite profile. AmbientLight has repeated blur/illumination work, FGFX LSPO contains a large multi-pass chain, and PD80 Bloom also has multiple passes. It avoids the 320-sample MXAO IDGAF path, but there is no on-device benchmark yet showing that the complete ReWild stack is faster on a given GPU.
-
-For a controlled first test:
-
-1. Import the user's `fx shader.zip` package while preserving its folder structure.
-2. Import `examples/MHGU_ReWild_SDR_v2.ini` as a preset.
-3. Confirm that all eight techniques resolve to the package-qualified files rather than another duplicate basename.
-4. Check Detailed Log for the loaded/skipped technique counts, actual pass count, target bytes, internal scale and first-frame execution result.
-5. Compare frame pacing after the initial compile hitch, in the same gameplay area and at the same render scale/FPS cap used for the MXAO test.
-
-The example intentionally does not enable MXAO, ADOF, WatchDogs Tonemapping or Clarity; its obscurance component is FGFX LSPO. The new INI has been generated from the supplied source values and checked against the ZIP's source files/includes, but it has not yet been compiled or visually validated on-device. Treat the first game test as validation, not as a guaranteed drop-in reproduction of Monster Hunter Wilds rendering.
 
 ## MXAO diagnosis: FRAMECOUNT and camera FOV
 
@@ -402,7 +352,6 @@ For initial testing:
 - Enable only a small number of techniques.
 - Add depth effects such as MXAO or DOF after confirming scene-depth capture.
 - Avoid stacking multiple DOF, sharpen or tonemap effects until the basic preset is stable.
-- Treat the ReWild SDR v2 example as a multi-pass stack, not a lightweight preset; AmbientLight, FGFX LSPO and PD80 Bloom account for substantial work even though MXAO is not enabled.
 - Watch the loaded/skipped technique counts, actual pass count, target bytes, internal scale and depth status in Detailed Log.
 - If a preset hits the memory budget, remove or disable heavy effects before raising limits. Do not raise the fixed safety budget just to force a preset to load.
 
