@@ -18,8 +18,7 @@ This repository is a fork of [KHORNE's gu-native](https://github.com/khorne-hub/
 - [Custom GLSL and ReShade shaders](#custom-glsl-and-reshade-shaders)
   - [ReShade: import shader packs and presets](#reshade-import-shader-packs-and-presets)
   - [How ReShade loads textures](#how-reshade-loads-textures)
-  - [Create and import a preset](#create-and-import-a-preset)
-  - [MHGU ReWild SDR v2 example preset](#mhgu-rewild-sdr-v2-example-preset)
+  - [Multiple shaders in one preset](#multiple-shaders-in-one-preset)
 - [Mods, cheats and extra content](#mods-cheats-and-extra-content)
 - [Forge 2.0.0 plugin support](#forge-200-plugin-support)
 - [Multiplayer and lag compensation](#multiplayer-and-lag-compensation)
@@ -254,9 +253,9 @@ The file names in the preset must match the effect files installed in **Library*
 
 ### How ReShade loads textures
 
-A texture is normally declared by the **.fx file**, not by the preset. Look inside the effect source for a `Source = "…"` entry. That path tells the renderer which image file the effect needs.
+A texture is normally declared by the **.fx effect file**, not by the preset. Look inside the effect source for a `Source = "…"` entry. That value identifies the image the effect needs.
 
-For example, a file named `Shaders/ColorGrade.fx` may contain a texture declaration like this:
+For example, `Shaders/ColorGrade.fx` may contain:
 
 ```hlsl
 texture ColorLUT
@@ -268,92 +267,141 @@ texture ColorLUT
 };
 ```
 
-For this effect, the matching image must be included in the same imported package:
+The texture should normally stay in the same imported package as the effect:
 
 ```text
-shaders/library/MyPack/
-├── Shaders/
-│   └── ColorGrade.fx
-└── Textures/
-    └── ColorLUT.png
+shaders/
+└── library/
+    └── MyPack/
+        ├── Shaders/
+        │   └── ColorGrade.fx
+        └── Textures/
+            └── ColorLUT.png
 ```
 
-The app reads the `Source` value from the `.fx` file and looks for that image in the effect's folder and the package's usual asset folders. It also checks any extra paths listed in the preset's `TextureSearchPaths`. This means:
+**You do not need to add `TextureSearchPaths` to every preset.** The app already searches for a texture in the effect's directory, the shader package root, and the package's conventional `Shaders`, `Textures` and `Include` directories. It can also find a uniquely named file elsewhere inside that package. It will not guess if multiple files have the same matching filename.
 
-- Keep the texture file inside the same shader-pack ZIP whenever possible.
-- Keep its relative folder structure and filename unchanged.
-- If the effect says `Source = "Textures/ColorLUT.png"`, the imported package must contain that relative path.
-- The preset does not need to list every texture by name. The `.fx` file declares which image it uses.
-
-You can add an explicit texture search folder to the preset when the effect uses a short filename or the pack stores images in a non-standard folder:
+Use `TextureSearchPaths` only when the effect's texture is stored in an additional or non-standard location that the normal package search does not find. For example:
 
 ```ini
 TextureSearchPaths=library/MyPack/Textures
 ```
 
-Paths in this example are relative to the app's `shaders/` folder. Replace `MyPack` with the folder created from your ZIP filename. Use forward slashes. Do not use an absolute path from a PC or a path containing `..`.
+This is an optional extra search location, not a required line. Keep the texture filename and `Source` value in the `.fx` file consistent. Avoid PC absolute paths and paths containing `..`.
 
-### Create and import a preset
+### Multiple shaders in one preset
 
-Start with one effect. In this example, the ZIP is named `MyPack.zip` and contains `Shaders/ColorGrade.fx`.
+One ReShade preset can enable several effects at the same time. The following is your **MHGU brighter tonemapping + MXAO Build 2 test preset**, used here to show how a multi-effect INI is structured. It uses four effects from two shader packs:
 
-Create an INI file like this:
+- MXAO and ADOF from `qUINT-master`.
+- WatchDogs Tonemapping and Clarity from `gshade-shaders`.
 
-```ini
-Techniques=ColorGrade@MyPack/Shaders/ColorGrade.fx
-TechniqueSorting=ColorGrade@MyPack/Shaders/ColorGrade.fx
+The imported Library should contain matching paths, for example:
 
-EffectSearchPaths=library/MyPack/Shaders
-TextureSearchPaths=library/MyPack/Textures
-
-[ColorGrade.fx]
-; Add parameter values here only when they are declared by ColorGrade.fx.
+```text
+shaders/
+├── library/
+│   ├── qUINT-master/
+│   │   └── Shaders/
+│   │       ├── qUINT_mxao.fx
+│   │       └── qUINT_dof.fx
+│   └── gshade-shaders/
+│       └── Shaders/
+│           ├── WatchDogs.fx
+│           └── Clarity.fx
+└── presets/
+    └── MHGU_Brighter_MXAO_Test.ini
 ```
 
-What each line means:
-
-- `Techniques=` is the list of effects that are actually enabled.
-- `TechniqueSorting=` is the order for those effects. At the beginning, keep it the same as `Techniques=`.
-- The text before `@` is the technique name declared inside the `.fx` file.
-- The path after `@` points to that `.fx` file inside the imported package.
-- `EffectSearchPaths` and `TextureSearchPaths` are optional extra search folders. The app also searches the package's normal `Shaders`, `Textures` and `Include` folders.
-
-If the effect has adjustable values, put them in a section named after the FX filename, including `.fx`. For example, use `[ColorGrade.fx]` and copy the exact parameter names from that effect's source or documentation. Do not invent parameter names: a name that the effect does not declare will not change its appearance.
-
-To avoid selecting the wrong file when two packs contain an effect with the same filename, keep the package folder in the path after `@`. For example:
+The preset can then refer to all four effects by their technique name and effect-file path:
 
 ```ini
-Techniques=Clarity@MyPack/Effects/Clarity.fx
-TechniqueSorting=Clarity@MyPack/Effects/Clarity.fx
+; MHGU ReShade - brighter tonemapping test preset (step 3, strong) + MXAO Build 2 test
+; Active: MXAO, ADOF, WatchDogs Tonemapping, Clarity.
+
+Techniques=MXAO@qUINT-master/Shaders/qUINT_mxao.fx,ADOF@qUINT-master/Shaders/qUINT_dof.fx,WatchDogsTonemapping@gshade-shaders/Shaders/WatchDogs.fx,Clarity@gshade-shaders/Shaders/Clarity.fx
+TechniqueSorting=MXAO@qUINT-master/Shaders/qUINT_mxao.fx,ADOF@qUINT-master/Shaders/qUINT_dof.fx,WatchDogsTonemapping@gshade-shaders/Shaders/WatchDogs.fx,Clarity@gshade-shaders/Shaders/Clarity.fx
+
+[qUINT_mxao.fx]
+MXAO_SSAO_AMOUNT=2.000000
+MXAO_FADE_DEPTH_END=0.800000
+; MXAO_DEBUG_VIEW_ENABLE=1
+
+[qUINT_dof.fx]
+bADOF_AutofocusEnable=1
+fADOF_AutofocusCenter=0.500000,0.500000
+fADOF_AutofocusRadius=0.600000
+fADOF_AutofocusSpeed=0.300000
+fADOF_ManualfocusDepth=0.001000
+fADOF_NearBlurCurve=6.000000
+fADOF_FarBlurCurve=1.500000
+fADOF_HyperFocus=0.100000
+fADOF_RenderResolutionMult=0.500000
+fADOF_ShapeRadius=20.500000
+fADOF_SmootheningAmount=4.000000
+fADOF_BokehIntensity=0.300000
+iADOF_BokehMode=2
+iADOF_ShapeVertices=6
+iADOF_ShapeQuality=5
+fADOF_ShapeCurvatureAmount=1.000000
+fADOF_ShapeRotation=0.000000
+fADOF_ShapeAnamorphRatio=1.000000
+fADOF_ShapeVignetteCurve=0.750000
+fADOF_ShapeVignetteAmount=1.000000
+fADOF_ShapeChromaAmount=-0.100000
+iADOF_ShapeChromaMode=2
+
+[WatchDogs.fx]
+LinearWhite=1.150000
+LinearColor=0.950000
+
+[Clarity.fx]
+ClarityRadius=3
+ClarityOffset=2.000000
+ClarityBlendMode=0
+ClarityBlendIfDark=50
+ClarityBlendIfLight=205
+ClarityViewBlendIfMask=0
+ClarityStrength=0.150000
+ClarityDarkIntensity=0.150000
+ClarityLightIntensity=0.000000
+ClarityViewMask=0
+
+[TECHNIQUES]
+MXAO@qUINT-master/Shaders/qUINT_mxao.fx=true
+ADOF@qUINT-master/Shaders/qUINT_dof.fx=true
 ```
 
-Then follow these steps:
+#### What the important preset lines do
 
-1. Import the complete ZIP into **Shader → ReShade → Library**.
-2. Import your `.ini` into **Shader → ReShade → Presets**.
-3. Select the preset and enable the technique you want to test.
+- **`Techniques=`** lists the effects enabled by the preset. Each item has the format `TechniqueName@folder/path/effect.fx`. The name before `@` must match a technique declared inside that `.fx` file; the path after `@` must match the imported Library folder structure.
+- **`TechniqueSorting=`** sets the technique order. In this example, MXAO is first and ADOF is second, so ambient occlusion is applied before depth of field. Keep the same entries and order in both lines when building a simple preset.
+- **`[qUINT_mxao.fx]`, `[qUINT_dof.fx]`, `[WatchDogs.fx]` and `[Clarity.fx]`** are per-effect parameter sections. The section name is the actual FX filename, including `.fx`. Put each effect's settings in its own section and use the exact parameter names declared by that shader.
+- **`[TECHNIQUES]`** stores an individual on/off value for a technique: `true` means enabled and `false` means disabled. The key must match the full technique identifier, including the `@` path.
+
+In your example, the main `Techniques=` line already lists all four effects as active. The `[TECHNIQUES]` section only has explicit `true` entries for MXAO and ADOF; **that does not turn WatchDogs or Clarity off**. Since they are already enabled in the main list and there is no `false` entry for them, they remain enabled. You can add explicit `true` entries for WatchDogs and Clarity if you prefer every state to be written out, but it is not required.
+
+The app can also write or update entries in `[TECHNIQUES]` when you change a technique's toggle. For example, setting MXAO to `false` writes:
+
+```ini
+[TECHNIQUES]
+MXAO@qUINT-master/Shaders/qUINT_mxao.fx=false
+```
+
+That explicit `false` disables MXAO even though its identifier is still present in the main `Techniques=` list. To turn it on again, change it to `true`.
+
+#### Import and test the multi-effect preset
+
+1. Import both complete shader-pack ZIPs into **Shader → ReShade → Library**. Keep the package names and internal folders consistent with the paths after `@`.
+2. Import this INI into **Shader → ReShade → Presets**.
+3. Select the preset and check that all four techniques are reported as available.
 4. Select **ReShade** in the renderer selector.
-5. Start with one technique. Add more only after the first one works.
+5. For troubleshooting, disable all effects and enable them one at a time. A technique marked `AVAILABLE` means its source and scanned dependencies were found; it does not guarantee successful Vulkan execution.
 
-Technique status is a quick check, not a guarantee that the effect rendered:
-
-| Status | Meaning |
-| --- | --- |
-| `AVAILABLE` | The effect source and its required dependencies were found. A Vulkan effect can still fail later during compilation or execution. |
-| `MISSING` | The app could not find the effect, an include file or a required texture. Check the ZIP folder structure and the paths in the INI and FX source. |
-| `UNSUPPORTED` | The current Android ReShade renderer cannot accept that effect source or one of its features. |
-
-**Common fixes:** when an effect is `MISSING`, first compare the folder after `@` with the actual folder under `shaders/library/<ZIP name>/`. For a missing texture, compare the FX file's `Source` value with the actual image path and add `TextureSearchPaths` only when the image is stored somewhere else. Do not rename image files unless you also update the `Source` entry in the `.fx` file.
-
-The Android renderer implements a subset of ReShade's Vulkan features; it is not the desktop ReShade injector. Some desktop effects may therefore be unsupported even when all their files are installed. Large stacks of blur, bloom, ambient-light or ambient-occlusion effects can also be demanding on a phone. Test one effect at a time.
+The Android renderer implements a subset of desktop ReShade's Vulkan features. Some effects may be unsupported even when their files are installed, and several effects with blur or ambient-occlusion passes can be demanding on a phone.
 
 To keep the game HUD outside the ReShade-processed scene, enable **Graphics & Audio → ReShade does not affect the HUD**. This option is off by default and requires FSR and the PS1 colour filter to be disabled.
 
-### MHGU ReWild SDR v2 example preset
-
-[**MHGU ReWild SDR v2 preset**](examples/MHGU_ReWild_SDR_v2.ini) is an example of a larger multi-effect preset. It enables eight techniques and expects the corresponding GShade, qUINT and PD80 effect files to be present in the Library. Its paths refer to package folders such as `gshade-shaders/Shaders/` and `qUINT-master/Shaders/`; import those packs with matching ZIP names and keep their internal folders intact.
-
-This is not the best first preset to test because several effects use multiple rendering passes and can be demanding on mobile GPUs. First confirm that a simple one-technique preset works, then try this larger example.
 
 ## Mods, cheats and extra content
 
