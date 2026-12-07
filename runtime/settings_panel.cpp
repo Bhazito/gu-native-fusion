@@ -976,6 +976,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(number_size);
     SAME(number_colour);
     SAME(number_style);
+    SAME(play_with_mhxx);
     SAME(monster_bars);
     SAME(ps1_filter);
     SAME(reshade_hud_protect);
@@ -1799,6 +1800,40 @@ void reset_crossplay() {
     SDL_strlcpy(c.ryu_passphrase, f.ryu_passphrase, sizeof c.ryu_passphrase);
 }
 MENU_ENTRY("multiplayer/crossplay", 10, crossplay_rows, reset_crossplay);
+void play_with_mhxx_row(std::vector<Row> &r) {
+    Config &c = s.draft;
+    if (c.crossplay != XPLAY_OFF) return;  // (emulators' rooms or Ryujinx: not this app's hubs)
+    add_bool(r, "xplay.mhxx", "Play with MHXX players", &c.play_with_mhxx, ini("PlayWithMHXX"));
+    r.back().title = xl("Play with MHXX players", "Jugar con jugadores de MHXX");
+    r.back().help = xl("On: the hubs you create and search go through the crossplay link of the hub server below, with "
+                       "the players of the MHXX port (Monster Hunter XX 1.4, phones and PCs) and of this app who have it "
+                       "on. With Hub server as it comes they go through " XPLAY_DEFAULT_SERVER ", another community "
+                       "server run by players, as the default lists MHGU's own hubs only (the MHXX app's default is the "
+                       "same). Players who have it off don't see these hubs, and you don't see theirs. The matchmaking key "
+                       "isn't used for them (MHXX has none). While it is on the game plays as the original: Sync small "
+                       "monsters, the monster HP settings and Village quests in the Hub are off. On the same Wi-Fi the hubs "
+                       "also meet with no server; with the server Off, only there. From the next start.",
+                       "Activado: las salas que creas y buscas van por el enlace de juego cruzado del servidor de salas de "
+                       "abajo, con los jugadores del port de MHXX (Monster Hunter XX 1.4, teléfonos y PC) y de esta app "
+                       "que lo tengan activado. Con Servidor de salas como viene van por " XPLAY_DEFAULT_SERVER ", otro "
+                       "servidor de la comunidad que mantienen jugadores, porque el predeterminado solo lista las salas de "
+                       "MHGU (la app de MHXX trae el mismo). Quienes lo tienen apagado no ven estas salas, ni tú las "
+                       "suyas. La clave de emparejamiento no se usa para ellas (MHXX no tiene). Mientras está activado el "
+                       "juego funciona como "
+                       "el original: Sincronizar monstruos pequeños, los ajustes de vida de los monstruos y las misiones "
+                       "de la Aldea en la sala quedan apagados. En la misma Wi-Fi las salas también se encuentran sin "
+                       "servidor; con el servidor en Ninguno, solo ahí. Desde el próximo inicio.");
+    if (xpia_server_refused())  // (the hub server answered that it doesn't take the crossplay link: runtime/net/xpia.c)
+        note(r, "xplay.mhxx.refused",
+             xpia_server_refused_default()
+                 ? xl("This hub server doesn't host crossplay hubs yet (it only lists MHGU's). Choose another server in Hub server.",
+                      "Este servidor de salas todavía no aloja salas de juego cruzado (solo lista las de MHGU). Elige otro "
+                      "servidor en Servidor de salas.")
+                 : xl("This hub server doesn't host crossplay hubs (it answered: another version). Choose another server in Hub server.",
+                      "Este servidor de salas no aloja salas de juego cruzado (respondió: otra versión). Elige otro servidor "
+                      "en Servidor de salas."));
+}
+MENU_ENTRY("multiplayer", 4, play_with_mhxx_row, []() { s.draft.play_with_mhxx = config_defaults().play_with_mhxx; });
 // The hub server and key being edited: checked as the page shows them (once the notice about playing online was
 // closed: settings_panel_online_ok) and on request (runtime/net/ldn.c); the value: the server's last known state, from
 // the check or from the game's own searches and hubs

@@ -15,6 +15,7 @@
 #include "hle/mousecam.h"
 #include "kernel.h"
 #include "mods.h"
+#include "net/net.h"
 #include "app_actions.h"
 #include "net/discord.h"
 #include "net/net.h"
@@ -22,6 +23,7 @@
 #include "cache_clear.h"
 #include "diag.h"
 #include "romfs.h"
+#include "weapon_tree.h"
 #ifdef __ANDROID__
 static void game_lib_failed(const char *why);
 #endif
@@ -83,6 +85,11 @@ static void boot(const char *root) {
     gather_init();   // ([Gathering] GatherAll: runtime/hle/gather.c)
     flexcancel_init();  // ([Comforts] FlexCancel: moving or another action ends the flex: runtime/hle/flexcancel.c)
     rewards_init();  // ([Quest Rewards] SendAllRewards: every reward to the item box at once: runtime/hle/rewards.c)
+    questend_init();  // ([Comforts] EndWait: the wait after a quest ended with ZL+ZR held: runtime/hle/questend.c)
+    supplybox_init();  // (the Supply Box without the wait between items: runtime/hle/supplybox.c)
+    lanmode_init();  // (crossplay research, MHGU_NET_LAN: the engine's own LAN driver: runtime/net/lanmode.c)
+    xtrace_init();   // (crossplay research, MHGU_XTRACE: runtime/net/xtrace.c)
+    xpia_init();     // (crossplay, MHGU_XPLAY: runtime/net/xpia.c)
     mashrate_init();  // (mashing out of a stun at high frame rates: runtime/hle/mashrate.c)
     atkstep_init();  // (align attack hit windows to the 30 FPS game at higher frame rates: runtime/hle/atkstep.c)
     grass_init();  // ([Performance] Grass: the game's grass unit left out while Off: runtime/hle/grass.c)
@@ -98,6 +105,7 @@ static void boot(const char *root) {
     mousecam_init();  // (mouse look on the hunt camera's angles: runtime/hle/mousecam.c)
     itembar_init();  // (the mouse wheel on the item bar: runtime/hle/itembar.c)
     mousemenu_init();  // (the mouse in the game's menus, a desktop's: runtime/hle/mousemenu.c)
+    weapontree_init();  // (1.0.2: the Smithy's weapon tree, what the Smithy shows: runtime/hle/weapontree.c)
     emtrace_init();  // (debug, MHGU_EMTRACE: runtime/hle/emtrace.c)
     kotrace_init();  // (debug, MHGU_KOTRACE: runtime/hle/kotrace.c)
     cheats_init();  // (cheat codes from cheats/: runtime/cheats.c)
@@ -257,6 +265,19 @@ int main(int argc, char **argv) {
         else if (!gamefolder_find(data, sizeof data)) return 0;
 #endif
         g_game_dir = data;
+#ifdef __ANDROID__
+        {  // (1.0.2) .nomedia in the game folder: the phone's gallery leaves out the pictures and videos in it and below it
+           // (the game's movies showed in the gallery, gu-native #256; a mod's pictures). Made once, where the app can
+           // write; the game's files are not touched.
+            char nomedia[1200];
+            struct stat nst;
+            snprintf(nomedia, sizeof nomedia, "%s/.nomedia", data);
+            if (stat(nomedia, &nst) != 0) {
+                FILE *nf = fopen(nomedia, "w");
+                if (nf) fclose(nf), fprintf(stderr, "[main] a .nomedia in the game folder now: the gallery leaves its movies out\n");
+            }
+        }
+#endif
         mods_make_dir();
         cheats_make_dir();
         static char save[1024];

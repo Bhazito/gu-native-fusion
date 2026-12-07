@@ -231,6 +231,7 @@ typedef struct {
     int reshade_hud_protect;   // [Graphics] ReShadeHUDProtect: apply color-only ReShade before the first HUD draw
     int number_style;          // [Hunting Aids] DamageNumberStyle (from gu-native 1.0.2): 0 Classic (the default), 1 Outlined,
                                // 2 Compact, 3 Burst; zero by default, so no value in CONFIG_DEFAULT_VALUES
+    int play_with_mhxx;        // [Multiplayer] PlayWithMHXX (from gu-native 1.0.2.6): with Crossplay Off, this app's hubs are crossplay hubs; Off (0) by default
 } Config;
 // The crossplay settings as the network threads read them (config_live_crossplay)
 typedef struct {

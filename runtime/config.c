@@ -650,6 +650,14 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "Crossplay = Off\n"
     "\n"
+    "; Play with MHXX players (with Crossplay = Off): On makes the hubs you create and search crossplay hubs on the hub\n"
+    "; server above (no Key: MHXX has none), with the players of the MHXX port (Monster Hunter XX 1.4, phones and PCs)\n"
+    "; and of this app who have it on. Players who have it Off don't see these hubs, and you don't see theirs. While it is\n"
+    "; on the game plays as the original: no small monster sync, monster HP settings or Village quests in the Hub. On\n"
+    "; the same Wi-Fi these hubs also meet with no server; with Server = Off, only there. From the next start.\n"
+    "; Default: Off\n"
+    "PlayWithMHXX = Off\n"
+    "\n"
     "; The room (Crossplay = Rooms): host or host:port (default port 24872), its password if it has one, and your\n"
     "; nickname in it (4 to 20 letters, digits, spaces, '.', '_', '-'; empty: Hunter-<4 digits>)\n"
     "Room =\n"
@@ -1141,6 +1149,7 @@ const ConfigSetting g_settings[] = {
     {"Hunting Aids", "DamageNumberStyle", SET_CHOICE, F(number_style), 0, 0, 0, "Classic,Outlined,Compact,Burst", NULL,
      false, ERR_MISC},
     ON_OFF("Hunting Aids", "MonsterHealthBars", monster_bars, false),
+    ON_OFF("Multiplayer", "PlayWithMHXX", play_with_mhxx, true),  // (crossplay with MHXX: runtime/net/xpia.c, at the start)
     ON_OFF("Discord", "RichPresence", discord, false),
     ON_OFF("Discord", "ShowHunter", discord_hunter, false),
     ON_OFF("Bonus Content", "BonusContent", bonus_content, true),

@@ -136,14 +136,28 @@ static const char *ipstr(uint32_t ip) {
     return s;
 }
 
+// (MHGU_NET_LAN, crossplay research: runtime/net/lanmode.c) every packet of the engine's LAN driver logged with the first
+// 96 bytes of its data
+static void lan_dump(const char *what, const VPacket *p, const void *data, uint32_t len) {
+    char hex[2 * 96 + 1];
+    uint32_t n = len < 96 ? len : 96;
+    for (uint32_t i = 0; i < n; i++) snprintf(hex + 2 * i, 3, "%02x", ((const uint8_t *)data)[i]);
+    hex[2 * n] = 0;
+    LOG("[lan] %s %s %s:%u -> %s:%u kind %u, %u bytes: %s\n", what, p->proto == VPROTO_UDP ? "udp" : "tcp",
+        ipstr(p->src_ip), p->src_port, ipstr(p->dst_ip), p->dst_port, p->kind, len, hex);
+}
+
 // ---- out of the lock: packets for the network
 static void send_tcp(VSock *s, int kind, const void *data, uint32_t len) {  // (fields read under mu by the caller)
-    VPacket p = {s->ip ? s->ip : ldn_own_ip(), s->rip, s->port, s->rport, VPROTO_TCP, (uint8_t)kind, 0};
+    VPacket p = {s->ip ? s->ip : (lanmode_on() ? LAN_OWN_IP : ldn_own_ip()), s->rip, s->port, s->rport, VPROTO_TCP,
+                 (uint8_t)kind, 0};
+    if (lanmode_on()) lan_dump("send", &p, data, len);
     ldn_send(&p, data, len);
 }
 
 // ---- from the network
 void vsock_deliver(const VPacket *p, const void *data, uint32_t len) {
+    if (lanmode_on()) lan_dump("recv", p, data, len);
     VPacket reply = {0};
     bool send_reply = false;
     pthread_mutex_lock(&mu);
@@ -388,10 +402,12 @@ static int do_send(Cpu *c, int fd, uint32_t buf, uint32_t len, int flags, uint32
             ip = s->rip, port = s->rport;
         }
         if (!s->port) s->port = ephemeral(S_SOCK_DGRAM);
-        VPacket p = {s->ip ? s->ip : ldn_own_ip(), ip, s->port, port, VPROTO_UDP, 0, (uint16_t)s->protocol};
+        VPacket p = {s->ip ? s->ip : (lanmode_on() ? LAN_OWN_IP : ldn_own_ip()), ip, s->port, port, VPROTO_UDP, 0,
+                     (uint16_t)s->protocol};
         pthread_mutex_unlock(&mu);
         if (len > 0xFFE0) return fail(S_EMSGSIZE);
-        if (!ldn_net_up()) return fail(S_ENETUNREACH);
+        if (lanmode_on()) lan_dump("send", &p, G2H(buf), len);
+        if (!ldn_net_up()) return lanmode_on() ? (int)len : fail(S_ENETUNREACH);
         ldn_send(&p, G2H(buf), len);
         return (int)len;
     }

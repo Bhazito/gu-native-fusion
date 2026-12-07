@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "../hle.h"
+#include "../net/net.h"
 
 #define ONCE(...) do { static int once_; if (!once_++) LOG(__VA_ARGS__); } while (0)
 
@@ -89,11 +90,29 @@ HLE_FUNC("_ZN2nn2ec30ShowShopApplicationInformationENS_13ApplicationIdE", ec_sho
 HLE_FUNC("_ZN2nn4nifm10InitializeEv", nifm_initialize) { RET(0); }
 // (MHGU_FAKE_NET=1, test builds: a connection is said to be there - what the game's Download menu does then)
 static bool fake_net(void) { static int on = -1; if (on < 0) on = getenv("MHGU_FAKE_NET") != NULL; return on; }
-HLE_FUNC("_ZN2nn4nifm18IsNetworkAvailableEv", nifm_available) { RET(fake_net() ? 1 : 0); }
+// (MHGU_NET_LAN, crossplay research: runtime/net/lanmode.c) the engine's LAN driver gets a network: available, with the
+// address LAN_OWN_IP on 169.254.0.0/16
+static bool lan_net(void) { return lanmode_on(); }
+HLE_FUNC("_ZN2nn4nifm18IsNetworkAvailableEv", nifm_available) { RET(fake_net() || lan_net() ? 1 : 0); }
 HLE_FUNC("_ZN2nn4nifm19SetLocalNetworkModeEb", nifm_local_mode) { (void)c; }
 HLE_FUNC("_ZN2nn4nifm27SubmitNetworkRequestAndWaitEv", nifm_submit) { (void)c; ONCE("[offline] internet connection requested: none\n"); }
 HLE_FUNC("_ZN2nn4nifm20CancelNetworkRequestEv", nifm_cancel) { (void)c; }
-HLE_FUNC("_ZN2nn4nifm26HandleNetworkRequestResultEv", nifm_handle_result) { RET(fake_net() ? 0 : NIFM_NOT_AVAILABLE); }
-HLE_FUNC("_ZN2nn4nifm22GetCurrentIpConfigInfoEP7in_addrS2_S2_S2_S2_", nifm_ip_config) { RET(NIFM_NOT_AVAILABLE); }
+HLE_FUNC("_ZN2nn4nifm26HandleNetworkRequestResultEv", nifm_handle_result) { RET(fake_net() || lan_net() ? 0 : NIFM_NOT_AVAILABLE); }
+static uint32_t be32(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24); }
+HLE_FUNC("_ZN2nn4nifm22GetCurrentIpConfigInfoEP7in_addrS2_S2_S2_S2_", nifm_ip_config) {
+    if (!lan_net()) { RET(NIFM_NOT_AVAILABLE); return; }
+    // (address, mask, gateway, primary and secondary DNS: in_addr, network byte order)
+    const uint32_t v[5] = {be32(LAN_OWN_IP), be32(0xFFFF0000u), 0, 0, 0};
+    for (int i = 0; i < 5; i++) {
+        uint32_t a = i < 4 ? ARG(i) : STK(0);
+        if (a) ST32(a, v[i]);
+    }
+    LOG("[lan] nifm: address 169.254.1.1/16 for the LAN driver\n");
+    RET(0);
+}
 HLE_FUNC("_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", nifm_proxy) { RET(NIFM_NOT_AVAILABLE); }
-HLE_FUNC("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", nifm_primary_ip) { RET(NIFM_NOT_AVAILABLE); }
+HLE_FUNC("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", nifm_primary_ip) {
+    if (!lan_net()) { RET(NIFM_NOT_AVAILABLE); return; }
+    if (ARG(0)) ST32(ARG(0), be32(LAN_OWN_IP));
+    RET(0);
+}

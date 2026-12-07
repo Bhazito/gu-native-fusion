@@ -103,7 +103,7 @@ enum { DR_NONE, DR_BY_USER, DR_BY_SYSTEM, DR_DESTROYED_BY_USER, DR_DESTROYED_BY_
 // ---- link protocol
 #define PROTO_MAGIC "MHGL"
 #define PROTO_VERSION 2
-enum { F_HELLO = 1, F_INFO, F_WELCOME, F_REFUSE, F_PACKET, F_DESTROY, F_AUX };  // F_AUX: the port's own messages (emsync.c, hle/hpscale.c, the chat)
+enum { F_HELLO = 1, F_INFO, F_WELCOME, F_REFUSE, F_PACKET, F_DESTROY, F_AUX };  // F_AUX: the port's own messages (emsync.c, hle/hpscale.c, hle/questend.c, the chat)
 typedef struct {
     char magic[4];
     uint16_t version;
@@ -221,7 +221,8 @@ int ldn_crossplay(void) {
     const XBackend *b = X_be ? X_be : xplay_backend();
     return b == &g_xroom ? XPLAY_ROOMS : b == &g_ryuldn ? XPLAY_RYUJINX : XPLAY_OFF;
 }
-bool ldn_crossplay_vanilla(void) { return ldn_crossplay() != XPLAY_OFF; }
+// (1.0.2.6: and with the MHXX port's players, xpia.c: their game has none of the port's additions either)
+bool ldn_crossplay_vanilla(void) { return ldn_crossplay() != XPLAY_OFF || xpia_on(); }
 
 // Scan results: where each found network's host is (hub: on the hub server at addr, 0: the host's own address).
 #define MAX_FOUND 32
@@ -860,7 +861,7 @@ static void hub_report(int what, const char *srv, int state, int ms, int hubs) {
     case HUB_UNREACHABLE: title = UI_TEXT("Can't reach the hub server %s"); break;
     case HUB_LOST: title = UI_TEXT("Lost the connection to the hub server %s"); break;
     case HUB_BUSY: title = UI_TEXT("The hub server %s is busy"); break;
-    case HUB_VERSION: title = UI_TEXT("The hub server %s runs another version"); break;
+    case HUB_VERSION: title = UI_TEXT("The hub server %s doesn't host this app's hubs (another version)"); break;
     case HUB_REFUSED: title = UI_TEXT("The hub server %s refused the request"); break;
     default: title = UI_TEXT("The hub server %s did not answer"); break;
     }
@@ -1319,9 +1320,12 @@ static void station_leave(void) {  // (caller: not holding L.mu)
 #include <ifaddrs.h>
 #include <jni.h>
 #include <net/if.h>
+#include <pthread.h>
 // Android's Wi-Fi drops broadcasts to save battery unless an app asks otherwise: on while the local play service is up
-// (GameActivity.lanSearch)
-static void lan_wifi(bool on) {
+// (GameActivity.lanSearch), and (1.0.2.6) while Play with MHXX players is on (xplink.c's LAN hubs: ldn_lan_wifi_xplay)
+static bool lw_ldn, lw_xplay;
+static pthread_mutex_t lw_mu = PTHREAD_MUTEX_INITIALIZER;  // (the two are set from different threads: the lock in order)
+static void lan_wifi_set(bool on) {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     jobject act = env ? (jobject)SDL_GetAndroidActivity() : NULL;
     if (!act) return;
@@ -1331,6 +1335,18 @@ static void lan_wifi(bool on) {
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (cls) (*env)->DeleteLocalRef(env, cls);
     (*env)->DeleteLocalRef(env, act);
+}
+static void lan_wifi(bool on) {
+    pthread_mutex_lock(&lw_mu);
+    lw_ldn = on;
+    lan_wifi_set(lw_ldn || lw_xplay);
+    pthread_mutex_unlock(&lw_mu);
+}
+void ldn_lan_wifi_xplay(bool on) {
+    pthread_mutex_lock(&lw_mu);
+    lw_xplay = on;
+    lan_wifi_set(lw_ldn || lw_xplay);
+    pthread_mutex_unlock(&lw_mu);
 }
 // The probe to each network's own broadcast address as well: 255.255.255.255 follows the default route, and on a phone
 // that can be mobile data, or nothing when it is the Wi-Fi hotspot
@@ -1352,6 +1368,7 @@ static void probe_networks(hsock u, const uint8_t *probe, size_t size, struct so
 }
 #else
 static void lan_wifi(bool on) { (void)on; }
+void ldn_lan_wifi_xplay(bool on) { (void)on; }
 #ifdef _WIN32
 // A desktop's the same way: 255.255.255.255 leaves by one adapter, which next to a VPN's or a virtual machine's can be
 // the wrong one (a PC and a phone on the same router did not find each other's hubs)

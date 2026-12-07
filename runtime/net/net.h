@@ -54,6 +54,20 @@ int ldn_hub_status(const char *server, const char *key, int *ms, int *hubs);  //
 bool ldn_server_name(const char *setting, char *out, size_t size);
 void ldn_hub_check(const char *server, const char *key);  // asks the server for its hubs, in a thread
 
+// lanmode.c (crossplay research): MHGU_NET_LAN=1, the game's multiplayer through the engine's own LAN driver
+bool lanmode_on(void);
+void lanmode_init(void);
+#define LAN_OWN_IP 0xA9FE0101u  // 169.254.1.1: this game's address on the LAN driver's network (lanmode_on)
+// xtrace.c (crossplay research): MHGU_XTRACE=<file>, the listed guest functions' calls logged with arguments and results
+void xtrace_init(void);
+// xpia.c (crossplay, MHGU_XPLAY=1): local hubs through the hub server's crossplay link (xplink.c)
+void xpia_init(void);
+bool xpia_on(void);
+bool xpia_server_refused(void);  // (1.0.2.6) the hub server answered that it doesn't take the crossplay link
+bool xpia_server_refused_default(void);  // (1.0.2.6) ... and it was the default community server (it lists MHGU's alone)
+bool xpia_mhxx_in_hub(void);  // (1.0.2.6) a crossplay hub now, with a player of the MHXX port in it
+void ldn_lan_wifi_xplay(bool on);  // (1.0.2.6, ldn.c) Android: the Wi-Fi's broadcasts kept on for the LAN's crossplay hubs
+
 // vsock.c
 void vsock_deliver(const VPacket *p, const void *data, uint32_t len);  // from the network to the local sockets
 void vsock_peer_gone(uint32_t ip);  // a node left: its TCP connections end
@@ -68,6 +82,9 @@ void hpscale_tick(void);            // each frame, from the game's input polling
 void hpscale_aux_received(const void *data, uint32_t len);
 void hitsync_tick(void);  // each frame, from the game's input polling
 void hitsync_init(void);  // installs hit / aggro / monster-apply hooks
+
+// hle/questend.c: the end of the wait after a quest, asked by each player with the port (its vote)
+void questend_aux_received(const void *data, uint32_t len);
 
 // ---- Crossplay with emulators (ini [Multiplayer] Crossplay). With it on, the local play network is not the port's own
 // (the hubs above) but an emulator's online play, so players of the port meet players of emulators running the game:
