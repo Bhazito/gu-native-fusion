@@ -94,6 +94,7 @@ bool plat_path_from_utf8(const char *utf8, char *out, size_t size);  // (platfor
 #include "settings_panel.h"  // (SETTINGS_VIEW_GAME_TEXT: the keyboard plate's)
 #include "textinput.h"
 #include "touch.h"
+#include "skin_rise.h"  // (the default skin: the Rise v2 pictures kept in the program, "@name" in Layout.image)
 
 volatile int g_touch_hud;
 // (runtime/hud_parts.h: the HUD's parts in both arrangements, for the render thread; sizes and opacities start at 1, so
@@ -526,9 +527,34 @@ void def_place(int kind, int i, float *x, float *y) {
         for (const auto &e : EMU_PLACES)
             if (e.c == i) *x = e.x, *y = e.y;
 }
+// The default skin (the owner's Rise v2 pictures, runtime/skin_rise.c, kept in the program as PNGs: no folder to fill, nothing
+// copied at the start): a control that has one starts with "@<name>" as its picture, in either kind of layout. A picture the
+// player puts on it replaces it; "No picture" in the editor leaves the control with its own look, kept in the file as
+// "image <key> none" (a file with no image line for it gets the skin: the layouts saved before it)
+const char *skin_default(int i) {
+    switch (i) {
+    case C_ATTACK: return "@pill";       case C_DODGE: case C_RDODGE: return "@dodge";
+    case C_R: return "@guard";           case C_ZR: return "@zr";
+    case C_ZL: return "@target";         case C_L: return "@camera";
+    case C_MENU: return "@menu";         case C_MAP: return "@map";
+    case C_SETTINGS: return "@settings"; case C_SHEATHE: case C_RSHEATHE: return "@sheathe";
+    case C_RUN: return "@run";           case C_HMINUS: return "@minus";
+    case C_HDPAD: case C_MPAD: return "@dpad";
+    case C_RFIRE: return "@fire";        case C_RSECOND: return "@reload";
+    case C_RAIM: return "@aim";          case C_RSPECIAL: return "@crouch";
+    case C_AMMO_UP: return "@up";        case C_AMMO_DOWN: return "@down";
+    case C_ITEML: return "@left";        case C_ITEMR: return "@right";
+    case C_LOCKON: return "@lockon";     case C_STICK: return "@stick";
+    default: return nullptr;
+    }
+}
+const char *const SKIN_KNOB = "@knob";
 Layout defaults(int kind = KIND_OURS) {
     Layout l = {};
     for (int i = 0; i < C_COUNT; i++) def_place(kind, i, &l.x[i], &l.y[i]), l.scale[i] = 1.0f;  // (the pad's group: unused)
+    for (int i = 0; i < C_COUNT; i++)
+        if (const char *sk = laid(i) ? skin_default(i) : nullptr) snprintf(l.image[i], IMAGE_NAME, "%s", sk);
+    snprintf(l.knob, IMAGE_NAME, "%s", SKIN_KNOB);
     for (auto &prof : l.hud)
         for (HudVals &v : prof) v = hud_default();
     l.kind = kind, l.profile = 1, l.fps_x = l.fps_y = -1.0f;
@@ -593,13 +619,15 @@ void parse_layout(const std::string &text, Layout *l, EditPanel *ep) {
             if (!strcmp(key, "image") && c >= 0) {  // (image <key> <file>: the name, to the line's end)
                 const char *f = strstr(line, name) + strlen(name);
                 while (*f == ' ' || *f == '\t') f++;
-                if (*f && !strchr(f, '/') && !strchr(f, '\\')) snprintf(l->image[c], IMAGE_NAME, "%s", f);
+                if (!strcmp(f, "none")) l->image[c][0] = 0;  // (the skin's picture taken off: the control's own look)
+                else if (*f && !strchr(f, '/') && !strchr(f, '\\')) snprintf(l->image[c], IMAGE_NAME, "%s", f);
                 continue;
             }
             if (!strcmp(key, "image_knob")) {  // (image_knob <file>: the stick's knob, 1.0.1; an older version skips it)
                 const char *f = strstr(line, key) + strlen(key);
                 while (*f == ' ' || *f == '\t') f++;
-                if (*f && !strchr(f, '/') && !strchr(f, '\\')) snprintf(l->knob, IMAGE_NAME, "%s", f);
+                if (!strcmp(f, "none")) l->knob[0] = 0;
+                else if (*f && !strchr(f, '/') && !strchr(f, '\\')) snprintf(l->knob, IMAGE_NAME, "%s", f);
                 continue;
             }
         }
@@ -681,8 +709,9 @@ bool save_layout_file(const char *path, const Layout &l, const EditPanel *ep) {
         if (l.kind == KIND_EMU && (l.off >> i & 1)) fprintf(f, "hidden %s\n", DEFS[i].key);
         if (l.hold >> i & 1) fprintf(f, "hold %s\n", DEFS[i].key);
         if (l.image[i][0]) fprintf(f, "image %s %s\n", DEFS[i].key, l.image[i]);
+        else if (skin_default(i)) fprintf(f, "image %s none\n", DEFS[i].key);  // (the skin's, taken off)
     }
-    if (l.knob[0]) fprintf(f, "image_knob %s\n", l.knob);
+    fprintf(f, "image_knob %s\n", l.knob[0] ? l.knob : "none");
     if (ep) {
         char line[80];
         epanel_line(line, *ep);
@@ -4788,7 +4817,7 @@ void item_arrow_disc(ImDrawList *dl, Geo g, int d, bool lit, float a) {
 // one not drawn for a while is given back (overlay_retire_texture) and read again when it is next shown: in 1.0 every
 // picture seen stayed, and past the pool's 16 (the buttons' and a page or two of the editor's window) the game closed
 // (gu-native #237)
-const int PIC_SIDE = 256, PIC_CACHE = 64;
+const int PIC_SIDE = 256, PIC_SKIN_SIDE = 512, PIC_CACHE = 64;
 const uint64_t PIC_KEEP_NS = 10000000000ull, PIC_SWAP_NS = 2000000000ull;  // (unused this long: given back; or for room)
 const int PIC_FRAMES = 8;  // (nor drawn in as many of the overlay's frames: no copy of a frame being drawn still has it)
 struct PicTex {
@@ -4849,17 +4878,24 @@ ImTextureData *pic_texture(const char *name) {
     snprintf(p.name, sizeof p.name, "%s", name);
     p.tex = nullptr, p.tried_ns = now;
     std::string data;
-    if (!read_text((images_dir() + "/" + name).c_str(), &data) || data.empty()) {
+    const uint8_t *skin = nullptr;  // ("@name": a picture of the default skin, kept in the program, never a file)
+    size_t skin_n = 0;
+    if (name[0] == '@') {
+        if (!(skin = skin_rise_find(name, &skin_n))) {
+            if (fresh) rt_logf("[touch] picture %s: not in the default skin\n", name);
+            return nullptr;
+        }
+    } else if (!read_text((images_dir() + "/" + name).c_str(), &data) || data.empty()) {
         if (fresh) rt_logf("[touch] picture %s: not in %s\n", name, images_dir().c_str());
         return nullptr;
     }
-    SDL_Surface *src = SDL_LoadSurface_IO(SDL_IOFromConstMem(data.data(), data.size()), true);
+    SDL_Surface *src = SDL_LoadSurface_IO(skin ? SDL_IOFromConstMem(skin, skin_n) : SDL_IOFromConstMem(data.data(), data.size()), true);
     if (!src) {
         if (fresh) rt_logf("[touch] picture %s can't be read: %s\n", name, SDL_GetError());
         return nullptr;
     }
     int w = src->w, h = src->h;
-    float k = std::min(1.0f, (float)PIC_SIDE / (float)std::max(w, h));
+    float k = std::min(1.0f, (float)(skin ? PIC_SKIN_SIDE : PIC_SIDE) / (float)std::max(w, h));  // (the skin's are made at their size)
     SDL_Surface *rgba = SDL_ConvertSurface(src, SDL_PIXELFORMAT_RGBA32);
     SDL_DestroySurface(src);
     if (rgba && k < 1.0f) {
