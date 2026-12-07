@@ -372,8 +372,9 @@ bool emu_mode(int i, bool menu) {
 bool in_mode(int i, bool menu) {
     if (g_kind.load() == KIND_EMU) return emu_mode(i, menu);
     if (emu_ctl(i)) return false;  // (the emulator-style layout's alone)
-    // Dash is explicit on the R control; the movement stick never synthesizes R.
-    if (i == C_RUN) return false;
+    // (the run button: with StickRun Off, in a hunt and in towns, either layout, never in a menu - R turns its pages;
+    // from gu-native 1.0.2: with StickRun On the thumb past the stick's rim runs, and the button is not shown)
+    if (i == C_RUN) return !menu && !config_live_touch_show(TB_STICK_RUN);
     if (i == C_HDPAD) return !menu && config_live_touch_show(TB_DPAD);  // the custom four-button D-pad replaces this one in game menus
     if (i >= C_MUP && i <= C_MRIGHT) return true;  // one compact custom D-pad in hunts and game menus
     if (i == C_MPAD || of_mpad(i)) return false;   // no separate radial menu layout
@@ -3415,11 +3416,10 @@ extern "C" void touch_input(bool pad_connected, bool typing, uint64_t *buttons, 
     // The stick's locked run ends once a run can't go on: StickRun turned off, the port's menu or one of the game's open,
     // the controls hidden or in the editor, the weapon out, the hunter not played (a cutscene, a cart, the quest's end);
     // and as the stick or the lock circle is touched again (touch_event)
-    bool stick_run = false;  // reaching the rim never auto-runs; the explicit Run Lock remains available
-    bool stick_lock = config_live_touch_show(TB_STICK_RUN) != 0;
-    s.run_can = stick_lock && s.drawn != 1 && !s.menu && play && visible && !s.edit && !menu;
+    bool stick_run = config_live_touch_show(TB_STICK_RUN) != 0;
+    s.run_can = stick_run && s.drawn != 1 && !s.menu && play && visible && !s.edit && !menu;
     if (s.run_lock && !s.run_can)
-        run_end(s, !stick_lock ? "StickRun off" : menu ? "the settings menu" : !visible || s.edit ? "the controls hidden or edited"
+        run_end(s, !stick_run ? "StickRun off" : menu ? "the settings menu" : !visible || s.edit ? "the controls hidden or edited"
                  : s.menu ? "a menu of the game's" : s.drawn == 1 ? "the weapon out" : "the hunter not played");
     bool ran = s.run;  // (the run's R in the last update that got to the end: below)
     s.run = false;
@@ -3568,7 +3568,7 @@ extern "C" void touch_input(bool pad_connected, bool typing, uint64_t *buttons, 
     bool run_held = false;  // (the Run button)
     for (const Finger &f : s.f) run_held |= f.kind == F_BUTTON && !f.done && f.ctl == C_RUN;
     run_held |= (s.latched >> C_RUN & 1) != 0;  // (held by a tap)
-    bool want = s.run_lock || run_held;  // only an explicitly armed sprint lock or the Run control sends dash; stick tilt alone never does
+    bool want = s.run_lock || s.rim || (run_held && !stick_run && drawn != 1 && !s.menu);
     const uint64_t XA = B(BTN_X) | B(BTN_A);
     bool keep = ran && now - s.run_t0 >= RUN_X_WAIT && (*buttons & XA) == XA;
     if ((*buttons & B(BTN_X)) && !keep) s.run_x_until = now + RUN_X_WAIT;
@@ -5012,15 +5012,13 @@ void control_face(ImDrawList *dl, ImFont *font, const Layout &l, int i, float w,
             // the sprint lock's circle: faded in as the thumb pushes up past the rim while a lock could start; lit with
             // the thumb on it (armed) and locked
             // (toward the circle, wherever the editor put it: above the stick unless moved)
-            float v = s.run_lock || s.run_over ? 1.0f : s.run_can ? .48f : 0.0f;
+            float v = s.run_lock || s.run_over ? 1.0f : 0.0f;
             Geo lg = lock_geo(l, s, w, h);
             if (!s.run_lock && !s.run_over && s.run_can && s.stick_on) {
                 float ux = lg.c.x - s.bx, uy = lg.c.y - s.by, ud = std::max(1.0f, hypotf(ux, uy));
                 float dx = s.fx - s.bx, dy = s.fy - s.by, d = hypotf(dx, dy), up = d > 1.0f ? (dx * ux + dy * uy) / (d * ud) : 0.0f;
                 float reach = std::max(1.0f, ud - lg.r - .9f * g.r);
-                float progress = std::clamp((d - .9f * g.r) / reach, 0.0f, 1.0f) *
-                                 std::clamp((up - LOCK_UP) / .15f, 0.0f, 1.0f);
-                v = .48f + .52f * progress;
+                v = std::clamp((d - .9f * g.r) / reach, 0.0f, 1.0f) * std::clamp((up - LOCK_UP) / .15f, 0.0f, 1.0f);
             }
             lock_circle_of(dl, l, lg.c, lg.r, a * v, s.run_over, s.run_lock);
             if (s.run && !pic_texture(l.image[C_STICK])) {  // (running: a gold ring round the rim, and streaks behind the
@@ -5035,14 +5033,7 @@ void control_face(ImDrawList *dl, ImFont *font, const Layout &l, int i, float w,
                 }
             }
         }
-        else {
-            stick_of(dl, l, g.c, g.c, g.r, a * .8f, false);
-            // Keep the sprint-lock target discoverable above the stick whenever running is currently allowed.
-            if (s.run_can && !s.edit) {
-                Geo lg = lock_geo(l, s, w, h);
-                lock_circle_of(dl, l, lg.c, lg.r, a * .48f, false, false);
-            }
-        }
+        else stick_of(dl, l, g.c, g.c, g.r, a * .8f, false);
         return;
     }
     if (i >= C_MUP && i <= C_MRIGHT) {
