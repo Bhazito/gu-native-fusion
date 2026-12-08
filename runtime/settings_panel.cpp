@@ -1828,7 +1828,7 @@ void play_with_mhxx_row(std::vector<Row> &r) {
              xpia_server_refused_default()
                  ? xl("This hub server doesn't host crossplay hubs yet (it only lists MHGU's). Choose another server in Hub server.",
                       "Este servidor de salas todavía no aloja salas de juego cruzado (solo lista las de MHGU). Elige otro "
-                      "servidor en Servidor de salas.")))
+                      "servidor en Servidor de salas."))
                  : xl("This hub server doesn't host crossplay hubs (it answered: another version). Choose another server in Hub server.",
                       "Este servidor de salas no aloja salas de juego cruzado (respondió: otra versión). Elige otro servidor "
                       "en Servidor de salas."));

@@ -23,7 +23,6 @@
 #include "cache_clear.h"
 #include "diag.h"
 #include "romfs.h"
-#include "weapon_tree.h"
 #ifdef __ANDROID__
 static void game_lib_failed(const char *why);
 #endif
