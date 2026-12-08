@@ -1,5 +1,8 @@
 // Player settings: mhgurecomp.ini in the game folder (written with the defaults when it is missing).
 #pragma once
+#ifndef XPLAY_DEFAULT_SERVER
+#define XPLAY_DEFAULT_SERVER ""
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
