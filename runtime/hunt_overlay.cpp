@@ -270,6 +270,7 @@ constexpr ImU32 RISE_INK[] = {IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255
                               IM_COL32(128, 128, 128, 0), IM_COL32(110, 214, 196, 0)};
 
 void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t now) {
+    if (v.number_style == HUNT_STYLE_WILDS || v.number_style == HUNT_STYLE_RISE) { numbers_v2(dl, v, p, h, now); return; }
     if (v.number_style != HUNT_STYLE_WILDS && v.number_style != HUNT_STYLE_RISE) {
     ImFont *font = ImGui::GetFont();
     const int style = std::clamp(v.number_style, 0, 5);
