@@ -5,10 +5,10 @@
 ### Hunting aids: Wilds HUD pieces
 
 - Damage numbers now have three looks: Classic (the port's own, unchanged), Wilds and Rise (recreated from scratch; no art or code of those games or of any mod is used). Both use Inter SemiBold's figures (embedded, cut down to digits and signs; SIL OFL 1.1, see THIRD_PARTY_NOTICES), their own pop-in and fade, and, with the By hit colour, a critical flare (Wilds: a star just under the number; Rise: a slash behind it). The old Outlined, Compact and Burst styles are gone (saved settings naming them map to Wilds and Rise).
-- New settings: Damage number scale (50-200 %), Critical flare scale (50-200 %), Monster bar look (Classic plate or Wilds line) and Hunter HUD (off; the drawing comes once its memory places are confirmed).
+- New settings: Damage number scale (50-200 %), Critical flare scale (50-200 %), Monster bar look (Classic plate, Wilds line or Blue, a slanted blue bar with the numbers under the name) and Hunter HUD (off by default: Wilds-style health line with the loss animation; stamina, sharpness and the weapon gauge draw once their memory places are confirmed).
 - Monster health bars have a Wilds line look (emerald, gold and red by health, a tick at the fill's end, a chunk that shows the damage just dealt and shortens by itself, bone ornaments).
 - Gather everything in one press and the hunting aids are reachable in the menu again (Mods and cheats > Hunting and gathering; Graphics and audio > Screen and HUD).
-- Debug: MHGU_HUD_LOG=1 (2: also a whole-block dump every 5 s) logs the changes in the hunter's block and the quest clock, to find the HUD's memory places.
+- Debug: HudLog = 1 (2: also a whole-block dump every 5 s) in [Hunting Aids] of the ini (MHGU_HUD_LOG also works on desktop) logs the changes in the hunter's block and the quest clock, to find the HUD's memory places.
 
 ## 1.0.1.5 — 2026-12-04
 

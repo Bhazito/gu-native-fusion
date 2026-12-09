@@ -982,6 +982,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(monster_bars);
     SAME(bar_style);
     SAME(hunter_hud);
+    SAME(hud_log);
     SAME(ps1_filter);
     SAME(reshade_hud_protect);
     SAME(text_outline);
@@ -4688,14 +4689,16 @@ void hunt_aids_rows(std::vector<Row> &r) {
 #undef HUNT_BARS_EDITOR_EN
 #undef HUNT_BARS_EDITOR_ES
     add_choice(r, "hunt.bars.style", en_es("Monster bar look", "Aspecto de la barra de los monstruos"), s.draft.bar_style,
-               {en_es("Classic plate", "Placa clásica"), en_es("Wilds line", "Línea Wilds")},
-               [](int v) { s.draft.bar_style = std::clamp(v, 0, 1); }, ini("MonsterBarStyle"));
+               {en_es("Classic plate", "Placa clásica"), en_es("Wilds line", "Línea Wilds"), en_es("Blue (video)", "Azul (video)")},
+               [](int v) { s.draft.bar_style = std::clamp(v, 0, 2); }, ini("MonsterBarStyle"));
     r.back().help = en_es("Classic plate: the port's bar with its name and numbers. Wilds line: a thin line in the style of "
                           "Monster Hunter Wilds' HUD, green, gold and red by how much health is left, with a chunk for the "
-                          "damage just dealt.",
+                          "damage just dealt. Blue (video): the slanted blue bar with an orange line of the modded game's HUD, with the "
+                          "name, the health and the percent.",
                           "Placa clásica: la barra del port con su nombre y sus números. Línea Wilds: una línea fina al "
                           "estilo del HUD de Monster Hunter Wilds, verde, dorada y roja según la vida que queda, con un "
-                          "trozo para el daño recién hecho.");
+                          "trozo para el daño recién hecho. Azul (video): la barra azul inclinada con línea naranja del HUD del juego "
+                          "modificado, con el nombre, la vida y el porcentaje.");
     add_bool(r, "hunt.hud", en_es("Hunter HUD (Wilds style)", "HUD del cazador (estilo Wilds)"), &s.draft.hunter_hud,
              ini("HunterHud"));
     r.back().help = en_es("Draws your health, stamina and sharpness as Monster Hunter Wilds' HUD does, over the game's own. "

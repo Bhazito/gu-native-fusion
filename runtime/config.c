@@ -763,6 +763,11 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "HunterHud = Off\n"
     "\n"
+    "; Debug: 1 writes to the log what changes in the hunter's block (health, stamina, sharpness, the weapons' gauges) and\n"
+    "; the quest's clock; 2 also dumps the whole block every 5 seconds. For finding where the Wilds HUD reads from\n"
+    "; Default: 0\n"
+    "HudLog = 0\n"
+    "\n"
     "[Discord]\n"
     "; Show what you're doing in the game on your Discord profile (Discord must be running on this computer):\n"
     "; where you are, the quest's monsters and how many hunters are with you\n"
@@ -1166,8 +1171,9 @@ const ConfigSetting g_settings[] = {
     {"Hunting Aids", "DamageNumberScale", SET_INT, F(number_scale), 0, 50, 200, NULL, NULL, false, ERR_MISC},
     {"Hunting Aids", "FlareScale", SET_INT, F(flare_scale), 0, 50, 200, NULL, NULL, false, ERR_MISC},
     ON_OFF("Hunting Aids", "MonsterHealthBars", monster_bars, false),
-    {"Hunting Aids", "MonsterBarStyle", SET_CHOICE, F(bar_style), 0, 0, 0, "Classic,Wilds", NULL, false, ERR_MISC},
+    {"Hunting Aids", "MonsterBarStyle", SET_CHOICE, F(bar_style), 0, 0, 0, "Classic,Wilds,Video", NULL, false, ERR_MISC},
     ON_OFF("Hunting Aids", "HunterHud", hunter_hud, false),
+    {"Hunting Aids", "HudLog", SET_INT, F(hud_log), 0, 0, 2, NULL, NULL, false, ERR_MISC},
     ON_OFF("Multiplayer", "PlayWithMHXX", play_with_mhxx, true),  // (crossplay with MHXX: runtime/net/xpia.c, at the start)
     ON_OFF("Discord", "RichPresence", discord, false),
     ON_OFF("Discord", "ShowHunter", discord_hunter, false),

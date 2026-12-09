@@ -453,8 +453,9 @@ static bool project(const float v[16], const float pr[16], const float p[3], flo
 
 static void step(uint64_t now) {
     bool map = config_live_monsters_on_map(), numbers = config_live_damage_numbers(), bars = config_live_monster_bars();
+    const bool hud = config_live_hunter_hud() != 0;
     g_view_any = false;
-    if (!map && !numbers && !bars) {
+    if (!map && !numbers && !bars && !hud) {
         if (g_touched) {  // (all turned off: our marks back, the rest forgotten, once)
             unmark_all();
             forget();
@@ -474,6 +475,15 @@ static void step(uint64_t now) {
     uint32_t sen = LD32(G_SENEMY);
     HuntView *v = &g_view;
     v->nnum = v->nbar = 0;
+    memset(&v->hunter, 0, sizeof v->hunter);
+    v->hunter.sh_level = -1;
+    if (hud) {  // (the hunter's block: health known; stamina, sharpness and the weapon's gauge when their places are known)
+        uint32_t pw = LD32(0x2326f48u), obj = sane(pw) ? LD32(pw + 0x58) : 0;
+        if (sane(obj)) {
+            int hp = (int16_t)LD16(obj + 0x13DA), most = (int16_t)LD16(obj + 0x13D6);
+            if (most > 0 && most <= 400 && hp >= 0 && hp <= most) v->hunter.hp_ok = true, v->hunter.hp = hp, v->hunter.hp_max = most;
+        }
+    }
     if (numbers) hits_hook();
     static int trace_tick;  // (MHGU_HUNT_LOG=2: each monster's health and place once a second, as MHXX's hunt trace)
     trace_tick = (trace_tick + 1) % 60;
@@ -547,11 +557,11 @@ static void step(uint64_t now) {
     v->number_style = config_live_number_style();
     v->number_scale = config_live_number_scale(), v->flare_scale = config_live_flare_scale();
     v->bar_style = config_live_bar_style(), v->hunter_hud = config_live_hunter_hud();
-    g_view_any = v->nnum || v->nbar;
+    g_view_any = v->nnum || v->nbar || v->hunter.hp_ok;
 }
 
 
-// ---- (debug) MHGU_HUD_LOG=1: what the hunter's block holds, to find where the health, stamina, sharpness and the weapon's
+// ---- (debug) [Hunting Aids] HudLog = 1 (or the environment's MHGU_HUD_LOG=1): what the hunter's block holds, to find where the health, stamina, sharpness and the weapon's
 // gauge are (the Wilds HUD, [Hunting Aids] HunterHud). From the cheat codes for this version (their offsets are the
 // runtime's minus 0x200000): the hunter is [0x2326f48] + 0x58 (a pointer), in it +0x13d6 the most health, +0x13d8 its cap,
 // +0x13da the health (s16), +0x13e0 the most stamina, +0x13e4 its cap (floats), +0x2774 and +0x2778 the sharpness (s32), the
@@ -561,8 +571,10 @@ static void step(uint64_t now) {
 #define G_PLAYERWORK 0x2326f48u
 #define HUD_BLOCK    0x3360u
 static void hud_log(uint64_t now) {
-    static int mode = -1;
-    if (mode < 0) mode = getenv("MHGU_HUD_LOG") ? atoi(getenv("MHGU_HUD_LOG")) : 0;
+    static int shown = -1;
+    int mode = config_live_hud_log();  // ([Hunting Aids] HudLog in the ini, or the environment's MHGU_HUD_LOG)
+    if (mode <= 0 && getenv("MHGU_HUD_LOG")) mode = atoi(getenv("MHGU_HUD_LOG"));
+    if (mode != shown) shown = mode, LOG("[hud] log mode %d (%s)\n", mode, mode ? "on: it writes while in a quest" : "off");
     if (mode <= 0) return;
     static const struct { uint32_t lo, hi; } WIN[] = {{0x13c0, 0x1440}, {0x2740, 0x27c0}, {0x2b40, 0x2bc0}, {0x3300, 0x3360}};
     static uint32_t prev[HUD_BLOCK / 4], last_obj;

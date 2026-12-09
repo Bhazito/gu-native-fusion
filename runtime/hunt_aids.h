@@ -50,8 +50,18 @@ typedef struct {
     char name[48];     // its name in the game's own language ("" when the game's text has none the overlay can draw)
 } HuntBar;
 
+// The hunter's own figures (HunterHud): a part whose `_ok` is false has none yet and is not drawn
+typedef struct {
+    bool hp_ok, st_ok, sh_ok, wg_ok;
+    int hp, hp_max;            // health and its most (the line's length goes with it)
+    float st, st_max;          // stamina
+    int sh, sh_max, sh_level;  // sharpness left, its most, the level's colour (0 red .. 6 purple; -1 not known)
+    float wg, wg_max;          // the weapon's own gauge
+} HuntHunter;
+
 typedef struct {
     int nnum, nbar;
+    HuntHunter hunter;
     HuntNumber num[HUNT_NUMBERS];
     HuntBar bar[HUNT_BARS];
     int number_size, number_colour;  // [Hunting Aids] DamageNumberSize (0 Medium, 1 Small, 2 Large), DamageNumberColour
@@ -92,6 +102,7 @@ int config_live_number_scale(void);     // [Hunting Aids] DamageNumberScale (per
 int config_live_flare_scale(void);      // [Hunting Aids] FlareScale (percent)
 int config_live_bar_style(void);        // [Hunting Aids] MonsterBarStyle: 0 Classic, 1 Wilds
 int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
+int config_live_hud_log(void);          // [Hunting Aids] HudLog (debug): 0 off, 1 changes, 2 + dumps
 int config_live_monster_bars(void);     // [Hunting Aids] MonsterHealthBars
 
 #ifdef __cplusplus

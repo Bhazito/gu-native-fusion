@@ -508,6 +508,205 @@ void bar_wilds(ImDrawList *dl, ImFont *font, ImFont *digits, float x, float cy, 
     dl->AddText(digits, ds, at, rgba(214, 218, 204, .92f * a), t);
 }
 
+// ---- the third look of the monster bars (MonsterBarStyle = Video): the bar of the user's modded game, recreated: a blue
+// parallelogram leaning to the right with a lighter top half and faint segment marks, a thin orange line under it, the
+// name over the left end, "health / most" under the name and the percent over the right end
+void quad_grad(ImDrawList *dl, ImVec2 tl, ImVec2 tr, ImVec2 br, ImVec2 bl, ImU32 top, ImU32 bottom) {
+    tri(dl, tl, top, tr, top, br, bottom);
+    tri(dl, tl, top, br, bottom, bl, bottom);
+}
+
+void bar_video(ImDrawList *dl, ImFont *font, ImFont *digits, float x, float y, float bw, float u, const HuntBar &b) {
+    const float a = b.here ? 1.f : .5f, fr = b.max > 0 ? std::clamp((float)b.hp / (float)b.max, 0.f, 1.f) : 0.f;
+    const float x0 = x + 4 * u, x1 = x + bw - 8 * u, xe = x0 + (x1 - x0) * fr;
+    const float by = y + 23 * u, bh = 5.5f * u, lean = 2.2f * u;  // (the bar's top, its height, how far the top leans right)
+    // the track of what is lost: dark and faint
+    quad_grad(dl, ImVec2(xe + lean, by), ImVec2(x1 + lean, by), ImVec2(x1, by + bh), ImVec2(xe, by + bh), rgba(8, 18, 36, .55f * a),
+              rgba(8, 18, 36, .70f * a));
+    if (fr > 0) {  // the blue: lighter on top, deeper below, a fine light rim along the top
+        quad_grad(dl, ImVec2(x0 + lean, by), ImVec2(xe + lean, by), ImVec2(xe, by + bh), ImVec2(x0, by + bh), rgba(96, 188, 255, a),
+                  rgba(30, 112, 226, a));
+        dl->AddLine(ImVec2(x0 + lean, by + .4f * u), ImVec2(xe + lean, by + .4f * u), rgba(190, 228, 255, .55f * a), std::max(1.f, .8f * u));
+        for (int k = 1; k < 10; k++) {  // the segment marks, leaning the same way
+            const float tx = x0 + (x1 - x0) * (float)k / 10.f;
+            if (tx >= xe - 1) break;
+            dl->AddLine(ImVec2(tx + lean, by), ImVec2(tx, by + bh), rgba(10, 52, 140, .38f * a), std::max(1.f, .8f * u));
+        }
+    }
+    // the thin orange line under it, a little longer than the bar's track on both sides
+    const float oy = by + bh + 1.6f * u, oh = 2.0f * u;
+    quad_grad(dl, ImVec2(x0 + 2 * u + lean * .5f, oy), ImVec2(x1 + 4 * u + lean * .5f, oy), ImVec2(x1 + 4 * u, oy + oh), ImVec2(x0 + 2 * u, oy + oh),
+              rgba(244, 126, 56, a), rgba(206, 84, 28, a));
+    // the name, "health / most", and the percent
+    const float ns = std::max(7.f, std::floor(10.5f * u + .5f)), ds = std::max(7.f, std::floor(10.f * u + .5f));
+    char name[64];
+    if (fit_name(font, ns, b.name, (x1 - x0) * .6f, name, sizeof name) > 0) {
+        const ImVec2 at(x0 + 1 * u, y + 1 * u);
+        dl->AddText(font, ns, ImVec2(at.x + ns * .07f, at.y + ns * .07f), rgba(0, 0, 0, .75f * a), name);
+        dl->AddText(font, ns, at, rgba(222, 226, 230, a), name);
+    }
+    char cur[16], mx[24];
+    std::snprintf(cur, sizeof cur, "%d", b.hp);
+    std::snprintf(mx, sizeof mx, " / %d", b.max);
+    const float hy = y + 1 * u + ns + 1.5f * u;
+    const ImVec2 cs = digits->CalcTextSizeA(ds, 1e9f, 0, cur);
+    dl->AddText(digits, ds, ImVec2(x0 + 1 * u + ds * .07f, hy + ds * .07f), rgba(0, 0, 0, .7f * a), cur);
+    dl->AddText(digits, ds, ImVec2(x0 + 1 * u, hy), rgba(204, 208, 212, a), cur);
+    dl->AddText(digits, ds, ImVec2(x0 + 1 * u + cs.x, hy), rgba(128, 134, 140, a), mx);
+    char pc[8];
+    std::snprintf(pc, sizeof pc, "%d", (int)(fr * 100.f + .5f));
+    const ImVec2 ps = digits->CalcTextSizeA(ds, 1e9f, 0, pc), ss = digits->CalcTextSizeA(ds * .8f, 1e9f, 0, " %");
+    const float px = x1 - ps.x - ss.x;
+    dl->AddText(digits, ds, ImVec2(px + ds * .07f, hy + ds * .07f), rgba(0, 0, 0, .7f * a), pc);
+    dl->AddText(digits, ds, ImVec2(px, hy), rgba(214, 218, 222, a), pc);
+    dl->AddText(digits, ds * .8f, ImVec2(px + ps.x, hy + ds * .15f), rgba(128, 134, 140, a), " %");
+}
+
+// ---- the hunter's HUD as Monster Hunter Wilds draws it (HunterHud): a health line of two twisting green strands with a round
+// emblem at its left, a gold stamina line under it (a diamond emblem; while it is spent only a tapering streak with an
+// arrow head is lit), a knife-shaped sharpness gauge coloured by the sharpness level, and the weapon's own gauge under it.
+// When health drops, a thick salmon block holds the lost part for a moment, then collapses into a thin red line that
+// shortens toward the new end, and the strands' waves swell and settle. Drawn here; the figures come from huntaids.c
+// (HuntHunter: a part with no figure yet is not drawn)
+struct HudAnim {
+    int hp = -1;          // the health drawn last frame
+    float old_end = 0;    // where the lost part began, in health units
+    uint64_t hit_ns = 0;  // when it was lost
+    uint64_t last_ns = 0;
+};
+HudAnim g_hud;
+
+float smooth01(float t) { t = std::clamp(t, 0.f, 1.f); return t * t * (3 - 2 * t); }
+
+// A line of points with a width, as a polyline
+void strand(ImDrawList *dl, ImVec2 *pts, int n, ImU32 col, float w) { dl->AddPolyline(pts, n, col, 0, w); }
+
+void sharp_colour(int level, int *r, int *g, int *b) {
+    static const int C[7][3] = {{214, 62, 52}, {236, 134, 52}, {244, 214, 76}, {120, 200, 84}, {76, 140, 230}, {244, 244, 244}, {160, 100, 220}};
+    const int *c = C[std::clamp(level, 0, 6)];
+    *r = c[0], *g = c[1], *b = c[2];
+}
+
+// The whole HUD. (x, y) is the health line's left end (the emblem's middle), `len` its length at full health, `u` a canvas unit
+void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len, float u, uint64_t now) {
+    const double sec = (double)now / 1e9;
+    // ---- health
+    if (H.hp_ok) {
+        HudAnim &A = g_hud;
+        if (A.hp < 0 || now - A.last_ns > 1500000000ull) A.hp = H.hp, A.hit_ns = 0;
+        if (H.hp < A.hp) {
+            const float since = A.hit_ns ? (float)((double)(now - A.hit_ns) / 1e9) : 9.f;
+            A.old_end = (since < 1.3f) ? std::max(A.old_end, (float)A.hp) : (float)A.hp;
+            A.hit_ns = now;
+        } else if (H.hp > A.hp)
+            A.hit_ns = 0;
+        A.hp = H.hp, A.last_ns = now;
+        const float e = A.hit_ns ? (float)((double)(now - A.hit_ns) / 1e9) : 9.f;
+        const float fr = std::clamp((float)H.hp / (float)H.hp_max, 0.f, 1.f), full = len * std::clamp(H.hp_max / 150.f, .35f, 1.6f);
+        const float lx0 = x + 12 * u, lx1 = lx0 + full, xe = lx0 + full * fr;
+        const bool low = fr < .3f;
+        const int sr = low ? 255 : 80, sg = low ? 120 : 232, sb = low ? 84 : 118;
+        // the dark track beyond the fill
+        dl->AddLine(ImVec2(xe, y), ImVec2(lx1, y), rgba(10, 14, 14, .55f), 3.2f * u);
+        dl->AddLine(ImVec2(xe, y), ImVec2(lx1, y), rgba(30, 38, 36, .6f), 1.6f * u);
+        // the lost part: a thick salmon block, then a thin line that shortens and fades
+        if (A.hit_ns && e < 1.6f) {
+            const float old_x = lx0 + full * std::clamp(A.old_end / (float)H.hp_max, 0.f, 1.f);
+            const float thick = e < .25f ? 7.f : lerpf(7.f, 1.6f, smooth01((e - .25f) / .5f));
+            const float end_x = e < .45f ? old_x : lerpf(old_x, xe, smooth01((e - .45f) / .85f));
+            const float al = e < 1.2f ? 1.f : 1.f - (e - 1.2f) / .4f;
+            if (end_x > xe + .5f) {
+                dl->AddRectFilled(ImVec2(xe, y - (thick + 2.6f) * .5f * u), ImVec2(end_x, y + (thick + 2.6f) * .5f * u), rgba(255, 120, 90, .22f * al), 2 * u);
+                dl->AddRectFilled(ImVec2(xe, y - thick * .5f * u), ImVec2(end_x, y + thick * .5f * u), rgba(244, 128, 100, .92f * al), 1.5f * u);
+                dl->AddRectFilled(ImVec2(xe, y - thick * .5f * u), ImVec2(end_x, y - thick * .5f * u + std::max(1.f, thick * .22f * u)), rgba(255, 190, 160, .6f * al));
+                if (e > .45f) dl->AddLine(ImVec2(xe, y), ImVec2(end_x, y), rgba(236, 60, 50, .9f * al), std::max(1.2f, 1.6f * u));
+            }
+        }
+        // the strands: two that cross every so often; the waves swell after a hit and settle
+        const float amp = 3.4f * u * (1.f + (A.hit_ns ? 1.9f * std::exp(-e / .55f) : 0.f));
+        constexpr int N = 90;
+        static ImVec2 s1[N + 1], s2[N + 1];
+        const int n = std::clamp((int)((xe - lx0) / (3.f * u)), 2, N);
+        for (int i = 0; i <= n; i++) {
+            const float t = (float)i / n, xx = lx0 + (xe - lx0) * t, ph = (xx - lx0) / (62.f * u) * 3.14159265f + (float)sec * 1.3f;
+            const float edge = std::min(1.f, std::min(t * (xe - lx0) / (14.f * u), (1 - t) * (xe - lx0) / (8.f * u)));
+            const float w = amp * std::sin(ph) * std::max(.25f, edge);
+            s1[i] = ImVec2(xx, y + w), s2[i] = ImVec2(xx, y - w);
+        }
+        if (fr > 0) {
+            strand(dl, s1, n + 1, rgba(sr, sg, sb, .16f), 7.f * u);
+            strand(dl, s2, n + 1, rgba(sr, sg, sb, .12f), 6.f * u);
+            strand(dl, s2, n + 1, rgba(sr * .62f, sg * .72f, sb * .7f, .95f), 2.1f * u);
+            strand(dl, s1, n + 1, rgba(sr, sg, sb, 1.f), 2.6f * u);
+            strand(dl, s1, n + 1, rgba(190, 255, 205, .55f), std::max(1.f, .9f * u));
+        }
+        // the tick where the fill ends, and the knot at the line's far end
+        if (fr < 1.f) dl->AddLine(ImVec2(xe, y - 6 * u), ImVec2(xe, y + 6 * u), rgba(sr, sg, sb, 1.f), std::max(1.f, 1.6f * u));
+        dl->AddCircle(ImVec2(lx1 + 4 * u, y), 2.7f * u, rgba(214, 204, 170, .85f), 0, std::max(1.f, .9f * u));
+        dl->AddCircle(ImVec2(lx1 + 9 * u, y), 2.7f * u, rgba(214, 204, 170, .85f), 0, std::max(1.f, .9f * u));
+        // the emblem: a dark round plate with a bone ring and a small green mark
+        dl->AddCircleFilled(ImVec2(x, y), 8.2f * u, rgba(16, 22, 22, .92f));
+        dl->AddCircle(ImVec2(x, y), 8.2f * u, rgba(214, 204, 170, .95f), 0, std::max(1.f, 1.2f * u));
+        dl->AddCircle(ImVec2(x, y), 5.3f * u, rgba(80, 150, 100, .6f), 0, std::max(1.f, .8f * u));
+        dl->AddCircleFilled(ImVec2(x, y), 2.3f * u, rgba(sr, sg, sb, 1.f));
+        // ---- stamina
+        if (H.st_ok) {
+            const float sy = y + 20 * u, sf = std::clamp(H.st / std::max(1.f, H.st_max), 0.f, 1.f), sfull = full * .82f;
+            const float sx0 = x + 12 * u, sx1 = sx0 + sfull, se = sx0 + sfull * sf;
+            dl->AddLine(ImVec2(se, sy), ImVec2(sx1, sy), rgba(10, 14, 14, .5f), 2.4f * u);
+            constexpr int M = 24;
+            const bool spent = sf < .995f;
+            // gold, fading in from the left; spent: only a streak that tapers to its arrow head
+            static ImVec2 g[M + 1];
+            for (int i = 0; i <= M; i++) g[i] = ImVec2(sx0 + (se - sx0) * i / M, sy);
+            RibbonPt rp[M + 1];
+            for (int i = 0; i <= M; i++) {
+                const float t = (float)i / M, ramp = spent ? std::pow(t, 1.6f) : std::min(1.f, t * 5.f);
+                rp[i] = {g[i], (spent ? 1.0f + 1.4f * t : 2.0f) * u, ramp};
+            }
+            ribbon(dl, rp, M + 1, 255, 190, 60, .9f, 0.f, 1.f);
+            ribbon(dl, rp, M + 1, 255, 226, 130, .9f, 0.f, 1.f);
+            if (spent && sf > .01f) {
+                const ImVec2 ah[3] = {ImVec2(se + 4 * u, sy), ImVec2(se - 1 * u, sy - 3.6f * u), ImVec2(se - 1 * u, sy + 3.6f * u)};
+                dl->AddConvexPolyFilled(ah, 3, rgba(255, 214, 96, 1.f));
+            }
+            const ImVec2 dm[4] = {ImVec2(x, sy - 7 * u), ImVec2(x + 7 * u, sy), ImVec2(x, sy + 7 * u), ImVec2(x - 7 * u, sy)};
+            dl->AddConvexPolyFilled(dm, 4, rgba(150, 158, 150, .85f));
+            dl->AddQuad(dm[0], dm[1], dm[2], dm[3], rgba(214, 204, 170, .9f), std::max(1.f, 1.f * u));
+            dl->AddCircleFilled(ImVec2(x, sy), 1.8f * u, rgba(255, 210, 90, spent ? .9f : .4f));
+        }
+        // ---- sharpness: a knife (a blade whose tip slants, a guard at its left), filled to the sharpness left in the
+        // level's colour, a blue mark where the fill ends
+        if (H.sh_ok && H.sh_level >= 0) {
+            const float kx0 = x + 24 * u, kw = 170 * u, kh = 15 * u, ky = y + 36 * u;
+            const float kf = std::clamp((float)H.sh / std::max(1, H.sh_max), 0.f, 1.f);
+            int cr, cg, cb;
+            sharp_colour(H.sh_level, &cr, &cg, &cb);
+            const ImVec2 bl[4] = {ImVec2(kx0, ky), ImVec2(kx0 + kw, ky), ImVec2(kx0 + kw - 9 * u, ky + kh), ImVec2(kx0, ky + kh)};
+            dl->AddConvexPolyFilled(bl, 4, rgba(24, 28, 30, .78f));
+            const float fe = kx0 + kw * kf;
+            const ImVec2 fl[4] = {ImVec2(kx0, ky), ImVec2(std::min(fe, kx0 + kw), ky), ImVec2(std::min(fe, kx0 + kw) - 9 * u * std::clamp((fe - (kx0 + kw - 9 * u)) / (9 * u), 0.f, 1.f), ky + kh), ImVec2(kx0, ky + kh)};
+            quad_grad(dl, fl[0], fl[1], fl[2], fl[3], rgba(std::min(255, cr + 30), std::min(255, cg + 30), std::min(255, cb + 30), 1.f), rgba(cr * .86f, cg * .86f, cb * .86f, 1.f));
+            for (int k = 0; k < 26; k++) {  // the blade's fine grain: short marks
+                const float gx = kx0 + 6 * u + k * (kw - 20 * u) / 26.f;
+                if (gx > fe - 2 * u) break;
+                dl->AddLine(ImVec2(gx, ky + kh * (.34f + .3f * ((k * 37) % 7) / 7.f)), ImVec2(gx + 2.2f * u, ky + kh * (.36f + .3f * ((k * 37) % 7) / 7.f)), rgba(60, 66, 70, .35f), std::max(1.f, .7f * u));
+            }
+            dl->AddPolyline(bl, 4, rgba(150, 156, 160, .9f), ImDrawFlags_Closed, std::max(1.f, 1.3f * u));
+            dl->AddLine(ImVec2(fe, ky - 1 * u), ImVec2(fe, ky + kh + 1 * u), rgba(60, 120, 240, 1.f), std::max(1.5f, 1.8f * u));
+            dl->AddRectFilled(ImVec2(kx0 - 9 * u, ky + kh * .3f), ImVec2(kx0, ky + kh * .7f), rgba(110, 116, 120, .9f), 1.2f * u);  // the guard
+        }
+        // ---- the weapon's own gauge: a dark red rounded bar, filled from the left
+        if (H.wg_ok) {
+            const float gx0 = x + 24 * u, gw = 88 * u, gh = 11 * u, gy = y + 66 * u, gf = std::clamp(H.wg / std::max(1.f, H.wg_max), 0.f, 1.f);
+            dl->AddRectFilled(ImVec2(gx0, gy), ImVec2(gx0 + gw, gy + gh), rgba(52, 12, 16, .92f), gh * .5f, ImDrawFlags_RoundCornersRight);
+            if (gf > 0)
+                dl->AddRectFilled(ImVec2(gx0 + 1.2f * u, gy + 1.4f * u), ImVec2(gx0 + 1.2f * u + (gw - 2.4f * u) * gf, gy + gh - 1.4f * u), rgba(196, 30, 40, .96f), gh * .4f, ImDrawFlags_RoundCornersRight);
+            dl->AddRect(ImVec2(gx0, gy), ImVec2(gx0 + gw, gy + gh), rgba(150, 70, 72, .85f), gh * .5f, ImDrawFlags_RoundCornersRight, std::max(1.f, 1.2f * u));
+        }
+    }
+}
+
 // The bars (MH4U's hunt_bars_layout and hunt_bars_draw): at their own place, from the top, the right end left of the
 // target camera, as long as they fit after the hunter's bars (under them at full length when that leaves less than
 // kShortest), under the FPS plate if it is over them; placed in an editor (touch_bars_place: their top middle, the
@@ -516,10 +715,10 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
     float px, py, k;
     touch_bars_place(&px, &py, &k);
     k = std::clamp(k, .5f, 2.f);
-    const bool wilds = v.bar_style == 1;
+    const bool wilds = v.bar_style == 1, video = v.bar_style == 2;
     const float u = k * p.h / 720.f;  // (the Wilds look's unit: a pixel of a 720 p picture, by the editors' size)
-    const float bh = wilds ? 30.f * u : std::max(5.f, std::floor(kHeight * k * p.h + .5f)), m = kMargin * p.h;
-    const float gap = wilds ? 12.f * u : std::max(2.f, std::floor(kGap * bh + .5f)), length = kLength * k * p.h;
+    const float bh = wilds ? 30.f * u : video ? 36.f * u : std::max(5.f, std::floor(kHeight * k * p.h + .5f)), m = kMargin * p.h;
+    const float gap = wilds ? 12.f * u : video ? 8.f * u : std::max(2.f, std::floor(kGap * bh + .5f)), length = kLength * k * p.h;
     const float n = (float)v.nbar, block = n * bh + std::max(0.f, n - 1) * gap;
     float x, y, bw;
     if (px < 0 || py < 0) {
@@ -549,6 +748,10 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
         const HuntBar &b = v.bar[i];
         if (wilds) {
             bar_wilds(dl, font, digit_font(), x, y + 19.f * u, bw, u, i, b, now);
+            continue;
+        }
+        if (video) {
+            bar_video(dl, font, digit_font(), x, y, bw, u, b);
             continue;
         }
         const float a = b.here ? 1.f : kAway, fill = b.max > 0 ? std::clamp((float)b.hp / (float)b.max, 0.f, 1.f) : 0.f;
@@ -610,7 +813,7 @@ bool what(HuntView *v, bool *editing) {
 uint64_t g_drawn;
 uint64_t key_of(bool any, bool editing, const HuntView &v, float w, float h) {
     if (!any || w <= 0 || h <= 0 || (!editing && touch_game_menu())) return 0;
-    if (v.nnum || editing || (v.nbar && v.bar_style == 1)) return ~0ull;  // (the Wilds line's waves move)
+    if (v.nnum || editing || v.hunter.hp_ok || (v.nbar && v.bar_style == 1)) return ~0ull;  // (the Wilds line's waves move)
     uint64_t k = 1469598103934665603ull;  // (FNV-1a)
     auto mix = [&k](const void *p, size_t n) {
         for (size_t i = 0; i < n; i++) k = (k ^ ((const unsigned char *)p)[i]) * 1099511628211ull;
@@ -642,6 +845,11 @@ extern "C" void hunt_overlay_draw(float w, float h) {
     const uint64_t now = plat_now_ns();
     ImDrawList *dl = ImGui::GetBackgroundDrawList();  // (under the touch controls and the menus, as the FPS plate)
     if (v.nbar) bars(dl, v, p, w, h, now);
+    if (v.hunter.hp_ok && v.hunter_hud) {
+        float z[4];
+        const float u = p.h / 720.f;
+        if (part_box(HP_BARS, p, w, h, z)) hunter_hud(dl, v.hunter, z[0] + 14 * u, z[1] + 16 * u, 300 * u, u, now);
+    }
     if (v.nnum) numbers(dl, v, p, h, now);
     static int cost = -1;  // ((debug) MHGU_HUNT_COST=1: this drawing's time too, every 10 s, as huntaids.c's step)
     if (cost < 0) cost = getenv("MHGU_HUNT_COST") && atoi(getenv("MHGU_HUNT_COST")) > 0;

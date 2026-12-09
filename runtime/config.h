@@ -223,6 +223,7 @@ typedef struct {
     int flare_scale;          // [Hunting Aids] FlareScale: the critical hit flare's size, percent (50..200; 100)
     int monster_bars;         // [Hunting Aids] MonsterHealthBars: a health bar a large monster at the top in a quest
     int bar_style;            // [Hunting Aids] MonsterBarStyle: 0 Classic (MH4U's plate), 1 Wilds (the default)
+    int hud_log;              // [Hunting Aids] HudLog: 0 off, 1 logs the hunter block's changes, 2 also dumps it (debug)
     int hunter_hud;           // [Hunting Aids] HunterHud: the hunter's health, stamina and sharpness drawn as Wilds' (off)
     int ps1_filter;           // [Graphics] PS1Filter (1.0.1.1, the owner's after a suggestion; off by default, 0: nothing in
                               // CONFIG_DEFAULT_VALUES; live): the look of the 3D games of the late 90s, style only (no
