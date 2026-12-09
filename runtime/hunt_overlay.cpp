@@ -280,6 +280,7 @@ void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t 
     const float big = step(style == HUNT_STYLE_BURST ? 1.3f : 1.25f), second = step(style == HUNT_STYLE_COMPACT ? .5f : .6f),
                 count = step(.45f);
     const ImU32 colour = COLOURS[std::clamp(v.number_colour, 0, 4)];
+    static constexpr double COMPACT_NS = 1.5e9;
     const double life = style == HUNT_STYLE_COMPACT ? COMPACT_NS : (double)HUNT_NUMBER_NS;
     const float rise_k = style == HUNT_STYLE_COMPACT  ? .5f
                          : style == HUNT_STYLE_OUTLINED ? .8f
