@@ -4647,8 +4647,8 @@ void hunt_aids_rows(std::vector<Row> &r) {
         "color (fuego, agua, trueno, hielo, dragón). El daño que el juego no calcula de tu lado (veneno, los golpes de "
         "los otros cazadores) queda blanco.");
     add_choice(r, "hunt.numbers.style", en_es("Damage number style", "Estilo de los números de daño"),
-               s.draft.number_style, {en_es("Classic", "Clásico"), en_es("Outlined", "Con contorno"), en_es("Compact", "Compacto"), en_es("Burst", "Ráfaga"), "Wilds", "Rise"},
-               [](int v) { s.draft.number_style = std::clamp(v, 0, 5); }, ini("DamageNumberStyle"));
+               s.draft.number_style, {en_es("Classic", "Clásico"), "Wilds", "Rise"},
+               [](int v) { s.draft.number_style = std::clamp(v, 0, 2); }, ini("DamageNumberStyle"));
     r.back().help = en_es(
         "How the damage numbers look. Classic: the port's own, rising and fading. Wilds and Rise: recreations of those "
         "games' numbers, with a cleaner figure, their pop-in and fade, and, with the By hit colour, a critical hit's "

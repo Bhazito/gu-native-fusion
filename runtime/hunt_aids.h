@@ -26,7 +26,7 @@ extern "C" {
 // hunter's hit in a party, a bomb the step doesn't go through)
 enum { HUNT_HIT_PLAIN, HUNT_HIT_NORMAL, HUNT_HIT_WEAK, HUNT_HIT_HARD, HUNT_HIT_FIXED };
 // [Hunting Aids] DamageNumberStyle: the numbers' own looks (none of another game's)
-enum { HUNT_STYLE_CLASSIC, HUNT_STYLE_OUTLINED, HUNT_STYLE_COMPACT, HUNT_STYLE_BURST, HUNT_STYLE_WILDS, HUNT_STYLE_RISE };
+enum { HUNT_STYLE_CLASSIC, HUNT_STYLE_WILDS, HUNT_STYLE_RISE };
 #define HUNT_COLOUR_BY_HIT 5  // [Hunting Aids] DamageNumberColour = ByHit
 #define HUNT_BURST_NS 1200000000ull  // (Burst) a hit within this of the last one adds to its number
 

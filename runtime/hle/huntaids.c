@@ -220,20 +220,9 @@ static void body_middle(uint32_t en, uint32_t info, float out[3]) {
     }
 }
 
-// A number: a new one, or (Burst) added to its monster's number of a run of hits still going
+// A number: a new one
 static void add_number(uint32_t en, int value, int elem, uint8_t kind, int8_t crit, uint8_t element, const float p[3],
                        uint64_t now) {
-    static const uint8_t RANK[] = {0, 1, 3, 0, 2};  // (Burst: what the run shows: a weak point over fixed over normal)
-    if (config_live_number_style() == HUNT_STYLE_BURST)
-        for (int i = g_nnum - 1; i >= 0; i--) {
-            Num *n = &g_num[i];
-            if (n->en != en || now >= n->last + HUNT_BURST_NS) continue;
-            n->value += value, n->elem += elem, n->hits++, n->last = now;
-            if (RANK[kind] > RANK[n->kind]) n->kind = kind;
-            if (crit > 0 || (crit < 0 && n->crit == 0)) n->crit = crit;
-            if (element) n->element = element;
-            return;
-        }
     if (g_nnum == HUNT_NUMBERS) memmove(g_num, g_num + 1, sizeof g_num[0] * (HUNT_NUMBERS - 1)), g_nnum--;
     Num *n = &g_num[g_nnum++];
     memset(n, 0, sizeof *n);

@@ -237,7 +237,6 @@ typedef struct {
     int jit;                  // [Performance] JIT: use the Android ARM64 interpreter JIT for Forge/mod code
     int lag_compensation;      // [Multiplayer] LagCompensation: native Local Play hit reports and integrity checks
     int reshade_hud_protect;   // [Graphics] ReShadeHUDProtect: apply color-only ReShade before the first HUD draw
-                               // 2 Compact, 3 Burst; zero by default, so no value in CONFIG_DEFAULT_VALUES
     int play_with_mhxx;        // [Multiplayer] PlayWithMHXX (from gu-native 1.0.2.6): with Crossplay Off, this app's hubs are crossplay hubs; Off (0) by default
 } Config;
 // The crossplay settings as the network threads read them (config_live_crossplay)

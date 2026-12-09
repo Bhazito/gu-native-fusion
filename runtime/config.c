@@ -1161,7 +1161,7 @@ const ConfigSetting g_settings[] = {
      false, ERR_MISC},
     {"Hunting Aids", "DamageNumberColour", SET_CHOICE, F(number_colour), 0, 0, 0,
      "White,Yellow,Red,LightBlue|light blue|blue,Green,ByHit|by hit|hit", NULL, false, ERR_MISC},
-    {"Hunting Aids", "DamageNumberStyle", SET_CHOICE, F(number_style), 0, 0, 0, "Classic,Outlined,Compact,Burst,Wilds,Rise", NULL,
+    {"Hunting Aids", "DamageNumberStyle", SET_CHOICE, F(number_style), 0, 0, 0, "Classic,Wilds|Outlined,Rise|Compact|Burst", NULL,
      false, ERR_MISC},
     {"Hunting Aids", "DamageNumberScale", SET_INT, F(number_scale), 0, 50, 200, NULL, NULL, false, ERR_MISC},
     {"Hunting Aids", "FlareScale", SET_INT, F(flare_scale), 0, 50, 200, NULL, NULL, false, ERR_MISC},
