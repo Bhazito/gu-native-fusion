@@ -976,7 +976,11 @@ bool equal(const Config &a, const Config &b) {
     SAME(number_size);
     SAME(number_colour);
     SAME(number_style);
+    SAME(number_scale);
+    SAME(flare_scale);
     SAME(monster_bars);
+    SAME(bar_style);
+    SAME(hunter_hud);
     SAME(ps1_filter);
     SAME(reshade_hud_protect);
     SAME(text_outline);
