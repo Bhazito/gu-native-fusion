@@ -269,6 +269,7 @@ constexpr ImU32 WILDS_INK[] = {IM_COL32(244, 241, 236, 0), IM_COL32(244, 241, 23
 constexpr ImU32 RISE_INK[] = {IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 0), IM_COL32(240, 180, 30, 0),
                               IM_COL32(128, 128, 128, 0), IM_COL32(110, 214, 196, 0)};
 
+void numbers_v2(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t now);
 void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t now) {
     if (v.number_style == HUNT_STYLE_WILDS || v.number_style == HUNT_STYLE_RISE) { numbers_v2(dl, v, p, h, now); return; }
     if (v.number_style != HUNT_STYLE_WILDS && v.number_style != HUNT_STYLE_RISE) {
