@@ -343,6 +343,7 @@ void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t 
                      a, k, std::max(1.f, count * .08f));
     return;
     }
+}
 void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t now) {
     const int style = v.number_style;
     const bool by_hit = v.number_colour == HUNT_COLOUR_BY_HIT;
