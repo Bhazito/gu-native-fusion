@@ -3716,7 +3716,7 @@ void gather_rows(std::vector<Row> &r) {
 void reset_gather() { s.draft.gather_all = config_defaults().gather_all; }
 // The qol group's places (MENU.md 3.3, 3.5, 3.6): Send all under After a quest on Gameplay; the import on DLC and event
 // quests and the shortcut on System (Android: a desktop's has no such screens, its README says where the files go)
-MENU_ENTRY("internal/gameplay", 65, gather_rows, reset_gather);
+MENU_ENTRY("mods/hunting", 10, gather_rows, reset_gather);  // (the fork: its page is visible, "internal/gameplay" is hidden)
 MENU_ENTRY("internal/gameplay", 70, rewards_rows, reset_rewards);
 #ifdef __ANDROID__
 MENU_ENTRY("mods/dlc", 10, extra_import_row);
@@ -3776,6 +3776,7 @@ MENU_PAGE("mods/cheats", "Cheats", "mods", 20, {}, [](Row &r) {
     r.value = cheat_tab.draft.empty() ? std::string(tr("No cheats")) : fmt("%d on", on);
     r.help = tr("Cheats turn on and off when you press Save, no restart needed. Turning one off undoes its changes to the game's code; values it already changed (money, items) stay. New cheat files show up after a restart.");
 });
+MENU_PAGE("mods/hunting", "Hunting and gathering", "mods", 25);
 MENU_PAGE("mods/dlc", "DLC and event quests", "mods", 30);  // (1.0: the qol group's, S37)
 MENU_PAGE("mods/forge", "Forge", "mods", 40);               // (1.0: the mods group's, S44)
 MENU_PAGE("mods/textures", "Texture packs", "mods", 50);    // (1.0: S26)
@@ -4650,7 +4651,7 @@ void reset_hunt_aids() {
     c.number_style = f.number_style;
     c.monster_bars = f.monster_bars;
 }
-MENU_ENTRY("internal/hunting", 95, hunt_aids_rows, reset_hunt_aids);
+MENU_ENTRY("graphics/screen", 95, hunt_aids_rows, reset_hunt_aids);
 // Graphics & Audio > Advanced
 #ifdef __ANDROID__
 void rows_graphics_advanced_20(std::vector<Row> &r) {  // (an Adreno on a Vulkan 1.1 driver: device.c msaa_floor)

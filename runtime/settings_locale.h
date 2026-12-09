@@ -63,6 +63,7 @@ static inline const char *settings_text(int language, const char *english) {
         {"Play with emulators", "Jugar con emuladores"},
         {"How to play online", "Cómo jugar en línea"},
         {"DLC and event quests", "DLC y misiones de evento"},
+        {"Hunting and gathering", "Caza y recolección"},
         {"Texture packs", "Packs de texturas"},
         {"This menu", "Este menú"},
         {"Game code", "Código del juego"},
