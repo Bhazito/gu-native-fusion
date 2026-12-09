@@ -247,6 +247,7 @@ typedef struct {
     int item_radial;           // [Hunting Aids] ItemRadial: a long press on the item bar opens a radial menu of the bag (0 off, the default)
     int radial_size;           // [Hunting Aids] ItemRadialSize: its size, percent (50..200); 0 is the default, 100
     int item_bar_hud;          // [Hunting Aids] ItemBarHud: the item bar drawn as Wilds' (0 off, the default; not for a bow or a bowgun)
+    int near_leaves;           // [Performance] NearLeaves: the see-through plants right at the camera fade away (nvn/vulkan/exec.c near_fs); 0 default
     int keep_weapon_hud;       // [Hunting Aids] KeepWeaponHud: the game's own sharpness and weapon gauges stay (a mod's weapon HUD shows); off by default
     int map_hud;               // [Hunting Aids] MapHud: the quest's map drawn as Wilds' round minimap, in the game's map place (0 off, the default)
 } Config;
@@ -414,6 +415,8 @@ int config_live_frame_gen(void);        // [Graphics] FrameGen (nvn/vulkan/frame
 int config_live_upscale_sharp(void);    // [Display] UpscaleFilter: 1 Sharp (nvn/vulkan/fsr.c, exec.c)
 void config_upscale_test(int sharp);    // (tests: MHGU_CONTROL "upscale 0|1") as if saved, until the next save
 int config_live_grass(void);            // [Performance] Grass
+int config_live_near_leaves(void);      // [Performance] NearLeaves (nvn/vulkan/exec.c)
+void config_near_leaves_test(int on);   // (tests: MHGU_CONTROL "nearleaves 0|1")
 int config_live_effects(void);          // [Performance] Effects
 int config_live_reverb(void);           // [Audio] Reverb
 int config_live_send_all_rewards(void); // [Quest Rewards] SendAllRewards (runtime/hle/rewards.c)

@@ -347,6 +347,10 @@ static void control_poll(void) {
                 config_ps1_test(atoi(arg));  // the same scene both ways)
                 continue;
             }
+            if (!strcmp(cmd, "nearleaves")) {  // nearleaves 0|1: [Performance] NearLeaves from the next frame, as if saved
+                config_near_leaves_test(atoi(arg));  // (tests: the same scene both ways)
+                continue;
+            }
             if (!strcmp(cmd, "fgeval")) {  // fgeval <n> [frames]: n quality samples of frame generation (nvn/vulkan/framegen.c)
                 extern void vk_framegen_eval(int n, int every);
                 vk_framegen_eval(atoi(arg), atoi(arg2));
