@@ -4612,18 +4612,25 @@ void hunt_aids_rows(std::vector<Row> &r) {
         "color (fuego, agua, trueno, hielo, dragón). El daño que el juego no calcula de tu lado (veneno, los golpes de "
         "los otros cazadores) queda blanco.");
     add_choice(r, "hunt.numbers.style", en_es("Damage number style", "Estilo de los números de daño"),
-               s.draft.number_style,
-               {en_es("Classic", "Clásico"), en_es("Outlined", "Con contorno"), en_es("Compact", "Compacto"),
-                en_es("Burst", "Ráfaga")},
-               [](int v) { s.draft.number_style = v; }, ini("DamageNumberStyle"));
+               s.draft.number_style, {en_es("Classic", "Clásico"), "Wilds", "Rise"},
+               [](int v) { s.draft.number_style = std::clamp(v, 0, 2); }, ini("DamageNumberStyle"));
     r.back().help = en_es(
-        "How the damage numbers look. Classic: as they came, rising and fading. Outlined: a thicker outline, and each "
-        "number pops in. Compact: smaller and shorter, the element's damage beside it. Burst: a run of hits on one "
-        "monster adds up in one number that grows with each hit, with how many hits it holds.",
-        "Cómo se ven los números de daño. Clásico: como venían, suben y se desvanecen. Con contorno: un borde más "
-        "grueso, y cada número aparece con un salto. Compacto: más chicos y cortos, el daño del elemento al lado. "
-        "Ráfaga: una seguidilla de golpes a un monstruo se suma en un solo número que crece con cada golpe, con "
-        "cuántos golpes lleva.");
+        "How the damage numbers look. Classic: the port's own, rising and fading. Wilds and Rise: recreations of those "
+        "games' numbers, with a cleaner figure, their pop-in and fade, and, with the By hit colour, a critical hit's "
+        "flare (Wilds: a star under the number; Rise: a slash behind it).",
+        "Cómo se ven los números de daño. Clásico: los del port, suben y se desvanecen. Wilds y Rise: recreaciones de "
+        "los números de esos juegos, con una cifra más limpia, su entrada y su desvanecido y, con el color Por golpe, "
+        "el destello de un golpe crítico (Wilds: una estrella bajo el número; Rise: un tajo detrás).");
+    add_number(r, "hunt.numbers.scale", en_es("Damage number scale (%)", "Escala de los números de daño (%)"),
+               [] { return (double)s.draft.number_scale; }, [](double v) { s.draft.number_scale = (int)v; }, 50, 200, 10, true,
+               ini("DamageNumberScale"));
+    r.back().help = en_es("Makes the damage numbers bigger or smaller, on top of the size above. 100 is as it comes.",
+                          "Hace los números de daño más grandes o más chicos, además del tamaño de arriba. 100 es como viene.");
+    add_number(r, "hunt.numbers.flare", en_es("Critical flare scale (%)", "Escala del destello de críticos (%)"),
+               [] { return (double)s.draft.flare_scale; }, [](double v) { s.draft.flare_scale = (int)v; }, 50, 200, 10, true,
+               ini("FlareScale"));
+    r.back().help = en_es("The size of the critical hit flare (the star or the slash, with the By hit colour). 100 is as it comes.",
+                          "El tamaño del destello de los golpes críticos (la estrella o el tajo, con el color Por golpe). 100 es como viene.");
     add_bool(r, "hunt.bars", en_es("Monster health bars", "Barra de vida de los monstruos"), &s.draft.monster_bars,
              ini("MonsterHealthBars"));
 #ifdef __ANDROID__  // (where the bars are moved and sized: a phone has the touch layout editor alone)
@@ -4645,6 +4652,21 @@ void hunt_aids_rows(std::vector<Row> &r) {
         "el juego.");
 #undef HUNT_BARS_EDITOR_EN
 #undef HUNT_BARS_EDITOR_ES
+    add_choice(r, "hunt.bars.style", en_es("Monster bar look", "Aspecto de la barra de los monstruos"), s.draft.bar_style,
+               {en_es("Classic plate", "Placa clásica"), en_es("Wilds line", "Línea Wilds")},
+               [](int v) { s.draft.bar_style = std::clamp(v, 0, 1); }, ini("MonsterBarStyle"));
+    r.back().help = en_es("Classic plate: the port's bar with its name and numbers. Wilds line: a thin line in the style of "
+                          "Monster Hunter Wilds' HUD, green, gold and red by how much health is left, with a chunk for the "
+                          "damage just dealt.",
+                          "Placa clásica: la barra del port con su nombre y sus números. Línea Wilds: una línea fina al "
+                          "estilo del HUD de Monster Hunter Wilds, verde, dorada y roja según la vida que queda, con un "
+                          "trozo para el daño recién hecho.");
+    add_bool(r, "hunt.hud", en_es("Hunter HUD (Wilds style)", "HUD del cazador (estilo Wilds)"), &s.draft.hunter_hud,
+             ini("HunterHud"));
+    r.back().help = en_es("Draws your health, stamina and sharpness as Monster Hunter Wilds' HUD does, over the game's own. "
+                          "Off: the game's HUD, as it comes.",
+                          "Dibuja tu vida, tu aguante y tu filo como lo hace el HUD de Monster Hunter Wilds, sobre el del "
+                          "juego. Apagado: el HUD del juego, como viene.");
 }
 void reset_hunt_aids() {
     Config f = config_defaults(), &c = s.draft;
@@ -4653,7 +4675,11 @@ void reset_hunt_aids() {
     c.number_size = f.number_size;
     c.number_colour = f.number_colour;
     c.number_style = f.number_style;
+    c.number_scale = f.number_scale;
+    c.flare_scale = f.flare_scale;
     c.monster_bars = f.monster_bars;
+    c.bar_style = f.bar_style;
+    c.hunter_hud = f.hunter_hud;
 }
 MENU_ENTRY("graphics/screen", 95, hunt_aids_rows, reset_hunt_aids);
 // Graphics & Audio > Advanced
