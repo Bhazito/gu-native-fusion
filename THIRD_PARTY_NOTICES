@@ -17,6 +17,10 @@ what only one of them contains is marked "Android only" or "PC only".
 - Dear ImGui (third_party/cimgui/imgui): MIT License. It embeds the fonts the overlay and the menus use when no other
   is found, ProggyClean, by Tristan Grimmer, and ProggyForever, by Disco Hello and Tristan Grimmer, both under the MIT
   License, and Sean Barrett's stb_truetype, stb_rect_pack and stb_textedit, public domain (or MIT License).
+- Inter (rsms.me/inter), by The Inter Project Authors: runtime/font_inter_digits.h is Inter SemiBold cut down to the
+  digits and a few signs (tools/mk_inter_digits.py) for the damage numbers and the HUD's figures. SIL Open Font License
+  1.1, Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter); the font's name is kept and the
+  font is not sold on its own. The licence text is at https://openfontlicense.org.
 - VulkanMemoryAllocator 3.4.0 (third_party/vk_mem_alloc, header-only, compiled into the program): MIT License.
 - volk (third_party/volk): MIT License.
 - bcdec (third_party/bcdec.h), by Sergii Kudlai: BC texture decoding. MIT License or the Unlicense, whichever you

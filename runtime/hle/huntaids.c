@@ -556,10 +556,86 @@ static void step(uint64_t now) {
     }
     v->number_size = config_live_number_size(), v->number_colour = config_live_number_colour();
     v->number_style = config_live_number_style();
+    v->number_scale = config_live_number_scale(), v->flare_scale = config_live_flare_scale();
+    v->bar_style = config_live_bar_style(), v->hunter_hud = config_live_hunter_hud();
     g_view_any = v->nnum || v->nbar;
 }
 
+
+// ---- (debug) MHGU_HUD_LOG=1: what the hunter's block holds, to find where the health, stamina, sharpness and the weapon's
+// gauge are (the Wilds HUD, [Hunting Aids] HunterHud). From the cheat codes for this version (their offsets are the
+// runtime's minus 0x200000): the hunter is [0x2326f48] + 0x58 (a pointer), in it +0x13d6 the most health, +0x13d8 its cap,
+// +0x13da the health (s16), +0x13e0 the most stamina, +0x13e4 its cap (floats), +0x2774 and +0x2778 the sharpness (s32), the
+// weapons' gauges at +0x2780, +0x2b74, +0x2b82, +0x3328, +0x332c, +0x3340; the quest's clock sQuest + 0x1c (a float).
+// Each frame in a quest the words of those places that changed are logged (seconds into the quest, offset, old -> new, as
+// two s16 and as a float); MHGU_HUD_LOG=2 also dumps the whole block every 5 s. Nothing is written to the game.
+#define G_PLAYERWORK 0x2326f48u
+#define HUD_BLOCK    0x3360u
+static void hud_log(uint64_t now) {
+    static int mode = -1;
+    if (mode < 0) mode = getenv("MHGU_HUD_LOG") ? atoi(getenv("MHGU_HUD_LOG")) : 0;
+    if (mode <= 0) return;
+    static const struct { uint32_t lo, hi; } WIN[] = {{0x13c0, 0x1440}, {0x2740, 0x27c0}, {0x2b40, 0x2bc0}, {0x3300, 0x3360}};
+    static uint32_t prev[HUD_BLOCK / 4], last_obj;
+    static uint64_t t0, next_dump, next_clock, sec_start;
+    static int lines;
+    if (!in_quest()) {
+        last_obj = 0, t0 = 0;
+        return;
+    }
+    uint32_t pw = LD32(G_PLAYERWORK), obj = sane(pw) ? LD32(pw + 0x58) : 0;
+    uint32_t sp = LD32(G_SPLAYER), gc = LD32(G_GAMECONTROL);
+    uint32_t slot = sane(gc) ? LD32(gc + 0x30) : 9, pl = sane(sp) && slot < 4 ? LD32(sp + 0x1c + 4u * slot) : 0;
+    if (!t0) t0 = now, next_dump = now, next_clock = now;
+    if (obj != last_obj) {
+        LOG("[hud] hunter block %08x (via %08x + 0x58); sPlayer slot %u: %08x%s\n", obj, G_PLAYERWORK, slot, pl,
+            obj == pl ? " (the same)" : "");
+        memset(prev, 0, sizeof prev);
+        last_obj = obj;
+        if (!sane(obj)) return;
+        for (uint32_t o = 0; o < HUD_BLOCK; o += 4) prev[o / 4] = LD32(obj + o);
+    }
+    if (!sane(obj)) return;
+    const double t = (double)(now - t0) / 1e9;
+    if (now - sec_start >= 1000000000ull) sec_start = now, lines = 0;
+    for (unsigned w = 0; w < sizeof WIN / sizeof WIN[0]; w++)
+        for (uint32_t o = WIN[w].lo; o < WIN[w].hi; o += 4) {
+            uint32_t v = LD32(obj + o);
+            if (v == prev[o / 4]) continue;
+            if (lines++ < 60) {
+                float f;
+                uint32_t pv = prev[o / 4];
+                memcpy(&f, &v, 4);
+                LOG("[hud] t=%.2f +%04x %08x -> %08x  (s16 %d,%d | s32 %d | float %g)\n", t, o, pv, v, (int)(int16_t)(v & 0xffff),
+                    (int)(int16_t)(v >> 16), (int)v, (double)f);
+            }
+            prev[o / 4] = v;
+        }
+    uint32_t sq = LD32(G_SQUEST);
+    if (sane(sq) && now >= next_clock) {  // (the quest's clock and its neighbours, every 2 s)
+        next_clock = now + 2000000000ull;
+        float f[4];
+        for (int i = 0; i < 4; i++) {
+            uint32_t v = LD32(sq + 0x18 + 4u * (uint32_t)i);
+            memcpy(&f[i], &v, 4);
+        }
+        LOG("[hud] t=%.2f quest +0x18..0x24: %g %g %g %g (0x1c is the clock)\n", t, (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
+    }
+    if (mode >= 2 && now >= next_dump) {
+        next_dump = now + 5000000000ull;
+        LOG("[hud] t=%.2f dump of the block %08x:\n", t, obj);
+        for (uint32_t o = 0; o < HUD_BLOCK; o += 32) {
+            uint32_t v[8];
+            bool any = false;
+            for (int i = 0; i < 8; i++) any |= (v[i] = LD32(obj + o + 4u * (uint32_t)i)) != 0;
+            if (any)
+                LOG("[hud] %04x: %08x %08x %08x %08x %08x %08x %08x %08x\n", o, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+        }
+    }
+}
+
 void huntaids_frame(void) {
+    hud_log(plat_now_ns());
     static int cost = -1;
     if (cost < 0) cost = getenv("MHGU_HUNT_COST") && atoi(getenv("MHGU_HUNT_COST")) > 0;
     uint64_t t0 = plat_now_ns();

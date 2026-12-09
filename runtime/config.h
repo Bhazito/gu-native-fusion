@@ -217,8 +217,13 @@ typedef struct {
     int damage_numbers;       // [Hunting Aids] DamageNumbers: each hit's damage as a number over the monster
     int number_size;          // [Hunting Aids] DamageNumberSize: 0 Medium (the default), 1 Small, 2 Large
     int number_colour;        // [Hunting Aids] DamageNumberColour: 0 White, 1 Yellow, 2 Red, 3 Light blue, 4 Green, 5 By
-                              // hit (weak point, critical, element, fixed damage: runtime/hunt_overlay.cpp)
+                              // hit (1.0.2: weak point, critical, element, fixed damage: runtime/hunt_overlay.cpp)
+    int number_style;         // [Hunting Aids] DamageNumberStyle (1.0.2): 0 Classic (the default), 1 Wilds, 2 Rise
+    int number_scale;         // [Hunting Aids] DamageNumberScale: the numbers' size, percent of the size chosen (50..200; 100)
+    int flare_scale;          // [Hunting Aids] FlareScale: the critical hit flare's size, percent (50..200; 100)
     int monster_bars;         // [Hunting Aids] MonsterHealthBars: a health bar a large monster at the top in a quest
+    int bar_style;            // [Hunting Aids] MonsterBarStyle: 0 Classic (MH4U's plate), 1 Wilds (the default)
+    int hunter_hud;           // [Hunting Aids] HunterHud: the hunter's health, stamina and sharpness drawn as Wilds' (off)
     int ps1_filter;           // [Graphics] PS1Filter (1.0.1.1, the owner's after a suggestion; off by default, 0: nothing in
                               // CONFIG_DEFAULT_VALUES; live): the look of the 3D games of the late 90s, style only (no
                               // setting changes): the 3D world's textures by their nearest texels, a mip level or two

@@ -739,14 +739,29 @@ static const char DEFAULT_INI[] =
     "; Default: White\n"
     "DamageNumberColour = White\n"
     "\n"
-    "; How the damage numbers look: Classic, Outlined, Compact or Burst (a run of hits on one monster adds up in one\n"
-    "; number)\n"
+    "; How the damage numbers look: Classic (the port's own), Wilds or Rise (recreations of those games' looks)\n"
     "; Default: Classic\n"
     "DamageNumberStyle = Classic\n"
+    "\n"
+    "; The damage numbers' size, in percent of the size chosen above (50 to 200)\n"
+    "; Default: 100\n"
+    "DamageNumberScale = 100\n"
+    "\n"
+    "; The critical hit flare's size, in percent (50 to 200)\n"
+    "; Default: 100\n"
+    "FlareScale = 100\n"
     "\n"
     "; In a quest, a thin bar at the top of the screen for each large monster, with its name and its health\n"
     "; Default: Off\n"
     "MonsterHealthBars = Off\n"
+    "\n"
+    "; The monster health bars' look: Classic (a plate, as MH4U's) or Wilds (a thin line)\n"
+    "; Default: Wilds\n"
+    "MonsterBarStyle = Wilds\n"
+    "\n"
+    "; The hunter's health, stamina and sharpness drawn as Monster Hunter Wilds' HUD, over the game's own\n"
+    "; Default: Off\n"
+    "HunterHud = Off\n"
     "\n"
     "[Discord]\n"
     "; Show what you're doing in the game on your Discord profile (Discord must be running on this computer):\n"
@@ -1146,9 +1161,13 @@ const ConfigSetting g_settings[] = {
      false, ERR_MISC},
     {"Hunting Aids", "DamageNumberColour", SET_CHOICE, F(number_colour), 0, 0, 0,
      "White,Yellow,Red,LightBlue|light blue|blue,Green,ByHit|by hit|hit", NULL, false, ERR_MISC},
-    {"Hunting Aids", "DamageNumberStyle", SET_CHOICE, F(number_style), 0, 0, 0, "Classic,Outlined,Compact,Burst", NULL,
+    {"Hunting Aids", "DamageNumberStyle", SET_CHOICE, F(number_style), 0, 0, 0, "Classic,Outlined,Compact,Burst,Wilds,Rise", NULL,
      false, ERR_MISC},
+    {"Hunting Aids", "DamageNumberScale", SET_INT, F(number_scale), 0, 50, 200, NULL, NULL, false, ERR_MISC},
+    {"Hunting Aids", "FlareScale", SET_INT, F(flare_scale), 0, 50, 200, NULL, NULL, false, ERR_MISC},
     ON_OFF("Hunting Aids", "MonsterHealthBars", monster_bars, false),
+    {"Hunting Aids", "MonsterBarStyle", SET_CHOICE, F(bar_style), 0, 0, 0, "Classic,Wilds", NULL, false, ERR_MISC},
+    ON_OFF("Hunting Aids", "HunterHud", hunter_hud, false),
     ON_OFF("Multiplayer", "PlayWithMHXX", play_with_mhxx, true),  // (crossplay with MHXX: runtime/net/xpia.c, at the start)
     ON_OFF("Discord", "RichPresence", discord, false),
     ON_OFF("Discord", "ShowHunter", discord_hunter, false),

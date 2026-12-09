@@ -11,6 +11,7 @@
 
 #include "hud_parts.h"
 #include "config.h"
+#include "font_inter_digits.h"
 #include "hunt_aids.h"
 #include "imgui.h"
 #include "logwriter.h"
@@ -109,18 +110,171 @@ constexpr ImU32 KIND_COLOURS[] = {IM_COL32(255, 255, 255, 0), IM_COL32(255, 255,
 constexpr ImU32 ELEMENT_COLOURS[] = {IM_COL32(220, 220, 220, 0), IM_COL32(255, 104, 56, 0), IM_COL32(72, 156, 255, 0),
                                      IM_COL32(255, 224, 64, 0), IM_COL32(170, 236, 255, 0), IM_COL32(196, 104, 240, 0)};
 constexpr ImU32 kSpark = IM_COL32(236, 40, 36, 0), kFeeble = IM_COL32(72, 128, 255, 0);
-constexpr double COMPACT_NS = .7e9;  // (Compact: its numbers last this long, and rise half as far)
+// ---- the damage numbers' looks (DamageNumberStyle): Classic as the port had them; Wilds and Rise recreate those games'
+// looks (the shapes' measures taken from the games' own numbers; all of it drawn here, nothing of their art or code).
+// The figures are Inter SemiBold's (runtime/font_inter_digits.h), baked once at one size: a number's pop and fade scale
+// its vertices, never the font's size (Dear ImGui would bake every size it is asked for).
 
-// The styles (1.0.2, [Hunting Aids] DamageNumberStyle, the port's own looks): Classic as they came; Outlined, a thick
-// outline and a jump in (larger for its first moment); Compact, smaller and shorter, the element's part beside it;
-// Burst, a run of hits on one monster added up in one number (runtime/hle/huntaids.c) that jumps at each hit, stays
-// put and shows how many hits it holds. Sizes are a handful of fixed steps of the player's size, never a size that
-// changes every frame (each one is baked once).
+// The figures' font (added the first time, inside a frame: the atlas builds it as it is asked for); the overlay's own when
+// that can't be done
+ImFont *digit_font() {
+    static ImFont *font = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        ImFontConfig cfg;
+        cfg.FontDataOwnedByAtlas = false;
+        cfg.SizePixels = 32.f;
+        font = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<unsigned char *>(kInterDigits), (int)kInterDigitsSize, 0.f,
+                                                          &cfg);
+    }
+    return font ? font : ImGui::GetFont();
+}
+
+float ease_out(float t) { t = std::clamp(t, 0.f, 1.f); return 1 - (1 - t) * (1 - t); }
+float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+ImU32 rgba(int r, int g, int b, float a) {
+    return IM_COL32(r, g, b, (int)std::clamp(a * 255.f + .5f, 0.f, 255.f));
+}
+
+// One triangle with a colour at each corner (the colours blend: the soft edges of the glows)
+void tri(ImDrawList *dl, ImVec2 a, ImU32 ca, ImVec2 b, ImU32 cb, ImVec2 c, ImU32 cc) {
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve(3, 3);
+    const ImDrawIdx i = (ImDrawIdx)dl->_VtxCurrentIdx;
+    dl->PrimWriteVtx(a, uv, ca), dl->PrimWriteVtx(b, uv, cb), dl->PrimWriteVtx(c, uv, cc);
+    dl->PrimWriteIdx(i), dl->PrimWriteIdx((ImDrawIdx)(i + 1)), dl->PrimWriteIdx((ImDrawIdx)(i + 2));
+}
+
+// A soft ellipse: `a` at its middle to nothing at its rim, through a middle ring (a Gaussian's shoulder)
+void glow(ImDrawList *dl, ImVec2 c, float rx, float ry, int r, int g, int b, float a) {
+    if (a <= .003f || rx < .5f || ry < .5f) return;
+    constexpr int N = 20;
+    const ImU32 mid = rgba(r, g, b, a), shoulder = rgba(r, g, b, a * .36f), none = rgba(r, g, b, 0.f);
+    for (int k = 0; k < N; k++) {
+        const float a0 = 6.2831853f * k / N, a1 = 6.2831853f * (k + 1) / N;
+        const ImVec2 p0(c.x + std::cos(a0) * rx * .5f, c.y + std::sin(a0) * ry * .5f),
+            p1(c.x + std::cos(a1) * rx * .5f, c.y + std::sin(a1) * ry * .5f),
+            q0(c.x + std::cos(a0) * rx, c.y + std::sin(a0) * ry), q1(c.x + std::cos(a1) * rx, c.y + std::sin(a1) * ry);
+        tri(dl, c, mid, p0, shoulder, p1, shoulder);
+        tri(dl, p0, shoulder, q0, none, q1, none);
+        tri(dl, p0, shoulder, q1, none, p1, shoulder);
+    }
+}
+
+// A ribbon along a line of points: at each point a half-width and a strength (the middle's colour at that strength, the
+// edges clear), for the streaks and slashes
+struct RibbonPt {
+    ImVec2 at;
+    float half, alpha;
+};
+void ribbon(ImDrawList *dl, const RibbonPt *p, int n, int r, int g, int b, float amount, float nx, float ny) {
+    for (int i = 0; i + 1 < n; i++) {
+        const ImU32 c0 = rgba(r, g, b, p[i].alpha * amount), c1 = rgba(r, g, b, p[i + 1].alpha * amount),
+                    e0 = rgba(r, g, b, 0.f), e1 = rgba(r, g, b, 0.f);
+        const ImVec2 l0(p[i].at.x - nx * p[i].half, p[i].at.y - ny * p[i].half),
+            r0(p[i].at.x + nx * p[i].half, p[i].at.y + ny * p[i].half),
+            l1(p[i + 1].at.x - nx * p[i + 1].half, p[i + 1].at.y - ny * p[i + 1].half),
+            r1(p[i + 1].at.x + nx * p[i + 1].half, p[i + 1].at.y + ny * p[i + 1].half);
+        tri(dl, l0, e0, p[i].at, c0, p[i + 1].at, c1), tri(dl, l0, e0, p[i + 1].at, c1, l1, e1);
+        tri(dl, p[i].at, c0, r0, e0, r1, e1), tri(dl, p[i].at, c0, r1, e1, p[i + 1].at, c1);
+    }
+}
+
+// Text at (x, y) = its left top as it would be drawn, then scaled by (sx, sy) about `pivot` (its vertices moved: the font
+// is not baked at a new size), with an optional shear (x moves by `shear` of the distance above the pivot)
+void text_xf(ImDrawList *dl, ImFont *font, float size, ImVec2 at, ImU32 col, const char *text, ImVec2 pivot, float sx,
+             float sy) {
+    const int v0 = dl->VtxBuffer.Size;
+    dl->AddText(font, size, at, col, text);
+    for (int i = v0; i < dl->VtxBuffer.Size; i++) {
+        ImVec2 &q = dl->VtxBuffer[i].pos;
+        q.x = pivot.x + (q.x - pivot.x) * sx, q.y = pivot.y + (q.y - pivot.y) * sy;
+    }
+}
+
+// The figures with the look both games share: a soft dark glow round them (a ring of faint copies), a thin dark edge, then
+// the figures. `glowk` the glow's strength, `edge` the edge's width in pixels, `sx` the widening (Rise's 1.08)
+void figures(ImDrawList *dl, ImFont *font, float size, ImVec2 at, ImVec2 pivot, ImU32 ink, float alpha, const char *text,
+             float scale, float sx, float glowk, float edge) {
+    constexpr int N = 16, M = 12;
+    static float C[N], S[N];
+    static bool init = false;
+    if (!init) {
+        for (int k = 0; k < N; k++) C[k] = std::cos(6.2831853f * k / N), S[k] = std::sin(6.2831853f * k / N);
+        init = true;
+    }
+    const float s = scale;
+    if (glowk > 0) {  // (two rings of faint copies: a soft dark halo, round and not boxy)
+        for (int ring = 2; ring >= 1; ring--) {
+            const float r = size * .08f * (float)ring, a = glowk * (ring == 2 ? .055f : .085f) * alpha;
+            for (int k = 0; k < N; k++)
+                text_xf(dl, font, size, ImVec2(at.x + C[k] * r, at.y + S[k] * r), rgba(0, 0, 0, a), text, pivot, s * sx, s);
+        }
+    }
+    for (int k = 0; k < M; k++) {
+        const int j = k * N / M;
+        text_xf(dl, font, size, ImVec2(at.x + C[j] * edge, at.y + S[j] * edge), rgba(10, 8, 6, .9f * alpha), text, pivot, s * sx, s);
+    }
+    text_xf(dl, font, size, at, (ink & 0x00ffffffu) | ((ImU32)std::clamp(alpha * 255.f, 0.f, 255.f) << 24), text, pivot, s * sx, s);
+}
+
+// Wilds' critical flare, under the figures: a crisp pale diamond, a thin streak fading to both ends and a faint halo in
+// the hit's colour (pink, blue for a negative one). `px` the figures' size reference, `k` the player's flare size
+void wilds_flare(ImDrawList *dl, ImVec2 c, float px, float k, float alpha, bool negative) {
+    const int r = negative ? 116 : 255, g = negative ? 156 : 120, b = negative ? 255 : 180;
+    const float Ht = 1.8f * px * k, Wd = 3.3f * px * k;
+    glow(dl, c, Wd * .56f, Ht * .8f, r, g, b, .5f * alpha);
+    glow(dl, c, Wd * .5f, Ht * .2f, r, g, b, .55f * alpha);
+    RibbonPt line[9];  // the streak: thin, strongest in the middle
+    for (int i = 0; i < 9; i++) {
+        const float u = (i - 4) / 4.f, f = std::pow(std::max(0.f, 1 - std::fabs(u)), .8f);
+        line[i] = {ImVec2(c.x + u * Wd * .5f, c.y), std::max(.7f, .035f * Ht * (.25f + f)), f};
+    }
+    ribbon(dl, line, 9, 255, 255, 255, .85f * alpha, 0.f, 1.f);
+    ribbon(dl, line, 9, r, g, b, .9f * alpha, 0.f, 1.f);
+    const ImVec2 pts[4] = {ImVec2(c.x, c.y - .5f * Ht), ImVec2(c.x + .12f * Ht, c.y), ImVec2(c.x, c.y + .5f * Ht),
+                           ImVec2(c.x - .12f * Ht, c.y)};
+    dl->AddConvexPolyFilled(pts, 4, rgba(255, 255, 255, alpha));
+}
+
+// Rise's critical slash, behind the figures: a tall lens, a halo, a body and a bright core (red; purple for a negative one),
+// leaning a little ("/" for a critical hit, "\" for a negative one)
+void rise_slash(ImDrawList *dl, ImVec2 c, float px, float k, float alpha, bool negative) {
+    const float length = 4.2f * px * k, half = length * .5f, lean = .14f * (negative ? -1.f : 1.f);
+    const int hr = negative ? 165 : 255, hg = negative ? 55 : 35, hb = negative ? 255 : 30;
+    const int cr = negative ? 246 : 255, cg = negative ? 233 : 240, cb = negative ? 255 : 233;
+    constexpr int N = 24;
+    RibbonPt halo[N + 1], body[N + 1], core[N + 1];
+    for (int i = 0; i <= N; i++) {
+        const float t = -1.f + 2.f * i / N, u = std::fabs(t);
+        float env = std::clamp((1 - u) / .25f, 0.f, 1.f);
+        env = 1 - (1 - env) * (1 - env) * (1 - env) * .87f;  // (about 1 - (1 - env)^1.9)
+        const float ws = (2 + 16 * std::pow(std::clamp(1 - u, 0.f, 1.f), 2.15f)) / 18.f;
+        const float sig = (2.6f * px * k / 64.f) * 7.f * std::max(ws, .12f);
+        const ImVec2 at(c.x - lean * (t * half), c.y + t * half);
+        halo[i] = {at, sig * 3.6f, env * .26f};
+        body[i] = {at, sig * 2.1f, env * .95f};
+        core[i] = {at, sig * .85f, env};
+    }
+    const float nx = 1.f, ny = 0.f;
+    ribbon(dl, halo, N + 1, hr, hg, hb, alpha, nx, ny);
+    ribbon(dl, body, N + 1, hr, hg, hb, alpha, nx, ny);
+    ribbon(dl, core, N + 1, cr, cg, cb, alpha, nx, ny);
+}
+
+// Colours of a hit's kind in each look (the paper's whites a little warm in Wilds')
+constexpr ImU32 WILDS_INK[] = {IM_COL32(244, 241, 236, 0), IM_COL32(244, 241, 236, 0), IM_COL32(242, 196, 91, 0),
+                               IM_COL32(154, 154, 154, 0), IM_COL32(110, 214, 196, 0)};
+constexpr ImU32 RISE_INK[] = {IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 0), IM_COL32(240, 180, 30, 0),
+                              IM_COL32(128, 128, 128, 0), IM_COL32(110, 214, 196, 0)};
+
 void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t now) {
+    if (v.number_style != HUNT_STYLE_WILDS && v.number_style != HUNT_STYLE_RISE) {
     ImFont *font = ImGui::GetFont();
-    const int style = std::clamp(v.number_style, 0, 3);
+    const int style = std::clamp(v.number_style, 0, 5);
     const bool by_hit = v.number_colour == HUNT_COLOUR_BY_HIT;
-    const float base = std::max(8.0f, std::floor(SIZES[std::clamp(v.number_size, 0, 2)] * h + .5f));
+    const float base = std::max(8.0f, std::floor(SIZES[std::clamp(v.number_size, 0, 2)] * h * (std::clamp(v.number_scale, 50, 200) / 100.f) + .5f));
     auto step = [&](float k) { return std::max(8.0f, std::floor(base * k + .5f)); };
     const float main_size = style == HUNT_STYLE_COMPACT ? step(.72f) : style == HUNT_STYLE_BURST ? step(1.1f) : base;
     const float big = step(style == HUNT_STYLE_BURST ? 1.3f : 1.25f), second = step(style == HUNT_STYLE_COMPACT ? .5f : .6f),
@@ -166,7 +320,7 @@ void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t 
             if (style == HUNT_STYLE_COMPACT) right = ea.x + es.x;
         }
         if (by_hit && n.crit > 0) {  // a critical hit: a red spark at the top right
-            const float r = size * .2f, cx = at.x + sz.x + r * .6f, cy = at.y + r * .9f, w = std::max(1.5f, size * .07f);
+            const float r = size * .2f * (std::clamp(v.flare_scale, 50, 200) / 100.f), cx = at.x + sz.x + r * .6f, cy = at.y + r * .9f, w = std::max(1.5f, size * .07f);
             const ImU32 c = (kSpark & 0x00ffffffu) | IM_COL32(0, 0, 0, a), s = IM_COL32(0, 0, 0, a * 3 / 4);
             for (int pass = 0; pass < 2; pass++) {  // (its dark edge first, then the spark)
                 const float k = pass ? 1.f : 1.3f, ww = pass ? w : w + 2;
@@ -186,6 +340,110 @@ void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t 
             std::snprintf(k, sizeof k, "x%d", n.hits);
             outlined(dl, font, count, ImVec2(right + count * .25f, at.y + sz.y - count * 1.05f), IM_COL32(244, 232, 200, 0),
                      a, k, std::max(1.f, count * .08f));
+    return;
+    }
+ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t now) {
+    const int style = v.number_style;
+    const bool by_hit = v.number_colour == HUNT_COLOUR_BY_HIT;
+    const float scale = std::clamp(v.number_scale, 50, 200) / 100.f, fscale = std::clamp(v.flare_scale, 50, 200) / 100.f;
+    static const float SIZE_K[] = {1.f, .72f, 1.4f};  // (Medium, Small, Large)
+    const float kind_size = SIZE_K[std::clamp(v.number_size, 0, 2)];
+    ImFont *classic_font = ImGui::GetFont();
+    ImFont *digits = style == HUNT_STYLE_CLASSIC ? classic_font : digit_font();
+    // the sizes: Classic's as it was; the others a figure size 1.12 of the reference `px` (the games' own proportions)
+    const float px = std::max(7.f, h * .0555f * kind_size * scale);
+    const float base = style == HUNT_STYLE_CLASSIC
+                           ? std::max(8.0f, std::floor(SIZES[std::clamp(v.number_size, 0, 2)] * h * scale + .5f))
+                           : std::max(8.0f, std::floor(px * 1.12f + .5f));
+    auto step = [&](float k) { return std::max(8.0f, std::floor(base * k + .5f)); };
+    const float second = step(.6f);
+    const ImU32 colour = COLOURS[std::clamp(v.number_colour, 0, 4)];
+    const double life = (double)HUNT_NUMBER_NS;
+    dl->PushClipRect(ImVec2(p.x0, p.y0), ImVec2(p.x0 + p.w, p.y0 + p.h), true);
+    for (int i = 0; i < v.nnum; i++) {
+        const HuntNumber &n = v.num[i];
+        const float t = (float)((double)(now - n.born_ns) / life), secs = t * (float)(life / 1e9);
+        if (!n.shown || t > 1 || now < n.born_ns) continue;
+        const float jitter = (float)((int)(n.id * 37u % 9u) - 4) * JITTER * p.w * (style == HUNT_STYLE_CLASSIC ? 1.f : .6f);
+        const int value = by_hit ? n.value : n.value + n.elem;  // (one colour: the whole damage, as it came)
+        char text[16];
+        std::snprintf(text, sizeof text, "%d", value);
+        ImU32 ink = by_hit ? KIND_COLOURS[std::min<int>(n.kind, 4)] : colour;
+        if (by_hit && style == HUNT_STYLE_WILDS) ink = WILDS_INK[std::min<int>(n.kind, 4)];
+        if (by_hit && style == HUNT_STYLE_RISE) ink = RISE_INK[std::min<int>(n.kind, 4)];
+        const bool crit = by_hit && n.crit != 0;
+        const float cx = p.x0 + n.x * p.w + jitter;
+
+        if (style == HUNT_STYLE_CLASSIC) {
+            // (as the port had them: rising and fading, a dark outline)
+            const float age = std::min(t, 1.f), rise = RISE * h * (1 - (1 - age) * (1 - age));
+            const ImVec2 sz = classic_font->CalcTextSizeA(base, 1e9f, 0, text);
+            const ImVec2 at(cx - sz.x * .5f, p.y0 + n.y * p.h - rise - sz.y * .5f);
+            const int a = (int)(255 * std::clamp(t < FADE ? 1 : 1 - (t - FADE) / (1 - FADE), 0.f, 1.f));
+            const float o = std::max(1.f, base * .07f);
+            outlined(dl, classic_font, base, at, ink, a, text, o);
+            if (by_hit && n.elem > 0) {  // the element's part: smaller, in its colour
+                char e[16];
+                std::snprintf(e, sizeof e, "%d", n.elem);
+                const ImVec2 es = classic_font->CalcTextSizeA(second, 1e9f, 0, e);
+                outlined(dl, classic_font, second, ImVec2(at.x + sz.x - es.x * .3f, at.y + sz.y * .78f),
+                         ELEMENT_COLOURS[std::min<int>(n.element, 5)], a, e, std::max(1.f, second * .08f));
+            }
+            if (by_hit && n.crit > 0) {  // a critical hit: a red spark at the top right
+                const float r = base * .2f * fscale, sx = at.x + sz.x + r * .6f, sy = at.y + r * .9f,
+                            w = std::max(1.5f, base * .07f);
+                const ImU32 c = (kSpark & 0x00ffffffu) | IM_COL32(0, 0, 0, a), s = IM_COL32(0, 0, 0, a * 3 / 4);
+                for (int pass = 0; pass < 2; pass++) {
+                    const float k = pass ? 1.f : 1.3f, ww = pass ? w : w + 2;
+                    const ImU32 cc = pass ? c : s;
+                    dl->AddLine(ImVec2(sx - r * k, sy), ImVec2(sx + r * k, sy), cc, ww);
+                    dl->AddLine(ImVec2(sx, sy - r * k), ImVec2(sx, sy + r * k), cc, ww);
+                    dl->AddLine(ImVec2(sx - r * .6f * k, sy - r * .6f * k), ImVec2(sx + r * .6f * k, sy + r * .6f * k), cc, ww * .7f);
+                    dl->AddLine(ImVec2(sx - r * .6f * k, sy + r * .6f * k), ImVec2(sx + r * .6f * k, sy - r * .6f * k), cc, ww * .7f);
+                }
+            } else if (by_hit && n.crit < 0) {  // a negative one: a blue line under it
+                const float y = at.y + sz.y * .98f, w = std::max(2.f, base * .08f);
+                dl->AddLine(ImVec2(at.x - 1, y + 1), ImVec2(at.x + sz.x + 1, y + 1), IM_COL32(0, 0, 0, a * 3 / 4), w + 2);
+                dl->AddLine(ImVec2(at.x, y), ImVec2(at.x + sz.x, y), (kFeeble & 0x00ffffffu) | IM_COL32(0, 0, 0, a), w);
+            }
+            continue;
+        }
+
+        // Wilds: the figures start 1.2 times their size and settle to 1 in 0.2 s, stay, and in the last 0.2 s fade while
+        // rising 30 px (of a 720 p picture). Rise: 0.64 -> 1.2 -> 0.88 -> 1 in a quarter second, fading in the last quarter.
+        float pop, alpha = 1.f, lift = 0.f;
+        const float k720 = h / 720.f;
+        if (style == HUNT_STYLE_WILDS) {
+            pop = lerpf(1.2f, 1.f, ease_out(secs / .2f));
+            const float f = std::clamp((secs - .8f) / .2f, 0.f, 1.f);
+            alpha = 1 - f, lift = 30.f * k720 * ease_out(f);
+        } else {
+            pop = secs < .08f ? lerpf(.64f, 1.2f, ease_out(secs / .08f))
+                  : secs < .16f ? lerpf(1.2f, .88f, ease_out((secs - .08f) / .08f))
+                                : lerpf(.88f, 1.f, ease_out((secs - .16f) / .1f));
+            const float f = std::clamp((secs - .75f) / .25f, 0.f, 1.f);
+            alpha = 1 - f, lift = 18.f * k720 * ease_out(f);
+        }
+        const float widen = style == HUNT_STYLE_RISE ? 1.08f : 1.f;
+        const ImVec2 sz = digits->CalcTextSizeA(base, 1e9f, 0, text);
+        const ImVec2 mid(cx, p.y0 + n.y * p.h - lift);  // (the figures' middle)
+        const ImVec2 at(mid.x - sz.x * .5f, mid.y - sz.y * .5f);
+        const float baseline = mid.y + px * .38f;
+        if (crit) {  // the flare goes under the figures
+            if (style == HUNT_STYLE_WILDS)
+                wilds_flare(dl, ImVec2(mid.x, baseline + px * .30f * pop), px * pop, fscale, alpha, n.crit < 0);
+            else
+                rise_slash(dl, mid, px * pop, fscale, alpha, n.crit < 0);
+        }
+        const float edge = std::max(1.f, base * (style == HUNT_STYLE_WILDS ? .028f : .06f));
+        figures(dl, digits, base, at, mid, ink, alpha, text, pop, widen, style == HUNT_STYLE_WILDS ? .8f : 1.4f, edge);
+        if (by_hit && n.elem > 0) {  // the element's part: smaller, in its colour, under the right end
+            char e[16];
+            std::snprintf(e, sizeof e, "%d", n.elem);
+            const ImVec2 es = digits->CalcTextSizeA(second, 1e9f, 0, e);
+            const ImVec2 ea(mid.x + (sz.x * .5f * widen - es.x * .3f) * pop, mid.y + sz.y * .28f * pop);
+            figures(dl, digits, second, ImVec2(ea.x, ea.y), ImVec2(ea.x, ea.y), ELEMENT_COLOURS[std::min<int>(n.element, 5)], alpha,
+                    e, 1.f, 1.f, 0.f, std::max(1.f, second * .04f));
         }
     }
     dl->PopClipRect();
@@ -226,6 +484,103 @@ Room room_of(const Pic &p, float w, float h) {
     return r;
 }
 
+// ---- the Wilds look of the monster bars (MonsterBarStyle = Wilds): a line like the hunter's, not a plate: an emerald line
+// with a pale twist (gold below half, red below a quarter), a tick where the fill ends, a salmon chunk for the damage just
+// dealt that shortens by itself, a dark track, bone ornaments at both ends; the name over the line's left end and the
+// figures over its right (all of it drawn here)
+struct BarTrail {
+    char name[48];
+    float fill, trail;     // the fill drawn last frame, the chunk's far end (fractions)
+    uint64_t hold_until, last_ns;
+};
+BarTrail g_trail[HUNT_BARS];
+
+// the chunk of recent damage: stays at the old end for 0.7 s after a drop, then shortens
+float trail_of(int slot, const char *name, float fill, uint64_t now) {
+    BarTrail &t = g_trail[slot];
+    if (std::strcmp(t.name, name) != 0 || now - t.last_ns > 1500000000ull) {  // (another monster here, or not drawn for a while)
+        std::snprintf(t.name, sizeof t.name, "%s", name);
+        t.fill = t.trail = fill, t.hold_until = 0;
+    }
+    const float dt = t.last_ns && now > t.last_ns ? (float)((double)(now - t.last_ns) / 1e9) : 0.f;
+    if (fill < t.fill - 1e-4f) t.trail = std::max(t.trail, t.fill), t.hold_until = now + 700000000ull;
+    if (fill >= t.trail) t.trail = fill;
+    else if (now > t.hold_until) t.trail = std::max(fill, t.trail - dt * .30f);
+    t.fill = fill, t.last_ns = now;
+    return t.trail;
+}
+
+void bone_line(ImDrawList *dl, const ImVec2 *pts, int n, float a, float w) {
+    dl->AddPolyline(pts, n, rgba(214, 204, 170, a), 0, w);
+}
+
+// A monster in another zone is drawn fainter (`a`)
+void bar_wilds(ImDrawList *dl, ImFont *font, ImFont *digits, float x, float cy, float bw, float u, int slot, const HuntBar &b,
+               uint64_t now) {
+    const float a = b.here ? 1.f : .5f, fr = b.max > 0 ? std::clamp((float)b.hp / (float)b.max, 0.f, 1.f) : 0.f;
+    const float x0 = x + 14 * u, x1 = x + bw - 12 * u, xe = x0 + (x1 - x0) * fr;
+    const float trail = std::min(1.f, trail_of(slot, b.name, fr, now));
+    const int cr = fr > .5f ? 60 : fr > .25f ? 255 : 236, cg = fr > .5f ? 220 : fr > .25f ? 208 : 72, cb = fr > .5f ? 84 : fr > .25f ? 70 : 58;
+    const int hr = fr > .5f ? 186 : fr > .25f ? 255 : 255, hg = fr > .5f ? 255 : fr > .25f ? 240 : 190, hb = fr > .5f ? 190 : fr > .25f ? 170 : 170;
+    // the track: dark, from the fill's end to the right
+    dl->AddLine(ImVec2(xe, cy), ImVec2(x1, cy), rgba(6, 10, 10, .78f * a), 5.6f * u);
+    dl->AddLine(ImVec2(xe, cy), ImVec2(x1, cy), rgba(24, 30, 30, .67f * a), 3.4f * u);
+    if (trail > fr + .002f) {  // the salmon chunk
+        const float xt = x0 + (x1 - x0) * trail;
+        dl->AddRectFilled(ImVec2(xe, cy - 4 * u), ImVec2(xt, cy + 4 * u), rgba(236, 122, 98, .80f * a));
+        dl->AddRectFilled(ImVec2(xe, cy - 4 * u), ImVec2(xt, cy - 2.4f * u), rgba(255, 170, 140, .59f * a));
+    }
+    // the line: two strands with a twist (slow waves), a glow round them and a pale highlight
+    const double sec = (double)now / 1e9;
+    constexpr int N = 72;
+    static ImVec2 s1[N + 1], s2[N + 1], hl[N + 1];
+    const int n = std::clamp((int)((xe - x0) / (3.f * u)), 2, N);
+    for (int i = 0; i <= n; i++) {
+        const float t = (float)i / n, xx = x0 + (xe - x0) * t, env = std::sqrt(std::max(0.f, std::sin(3.14159265f * t)));
+        const float w1 = 1.4f * env * std::sin(t * 14.f + (float)sec * 2.0f), w2 = 1.2f * env * std::sin(t * 11.f + 2.4f - (float)sec * 1.6f);
+        s1[i] = ImVec2(xx, cy + w1 * u), s2[i] = ImVec2(xx, cy + w2 * u), hl[i] = ImVec2(xx, cy + w1 * u - .6f * u);
+    }
+    if (fr > 0) {
+        dl->AddPolyline(s1, n + 1, rgba(cr, cg, cb, .20f * a), 0, 8.f * u);
+        dl->AddPolyline(s1, n + 1, rgba(cr, cg, cb, .30f * a), 0, 5.6f * u);
+        dl->AddPolyline(s1, n + 1, rgba(cr, cg, cb, a), 0, 3.6f * u);
+        dl->AddPolyline(s2, n + 1, rgba(cr, cg, cb, .94f * a), 0, 3.0f * u);
+        dl->AddPolyline(hl, n + 1, rgba(hr, hg, hb, .75f * a), 0, std::max(1.f, 1.0f * u));
+    }
+    // the tick where the fill ends: a thin bar and a small diamond
+    dl->AddLine(ImVec2(xe, cy - 7 * u), ImVec2(xe, cy + 7 * u), rgba(cr, cg, cb, a), std::max(1.f, 1.6f * u));
+    const ImVec2 dm[4] = {ImVec2(xe, cy - 8 * u), ImVec2(xe + 1.3f * u, cy), ImVec2(xe, cy + 8 * u), ImVec2(xe - 1.3f * u, cy)};
+    dl->AddConvexPolyFilled(dm, 4, rgba(hr, hg, hb, .9f * a));
+    // the bone ornaments: an arrow head with curls at the left, a three-pronged fan at the right
+    const float ow = std::max(1.f, .9f * u), ax = x0 - 3 * u;
+    const ImVec2 l1[3] = {ImVec2(ax, cy), ImVec2(ax - 6 * u, cy - 3.5f * u), ImVec2(ax - 9 * u, cy - 2.2f * u)};
+    const ImVec2 l2[3] = {ImVec2(ax, cy), ImVec2(ax - 6 * u, cy + 3.5f * u), ImVec2(ax - 9 * u, cy + 2.2f * u)};
+    const ImVec2 l3[2] = {ImVec2(ax - 11 * u, cy), ImVec2(ax - 1 * u, cy)};
+    bone_line(dl, l1, 3, .78f * a, ow), bone_line(dl, l2, 3, .78f * a, ow), bone_line(dl, l3, 2, .62f * a, std::max(1.f, .7f * u));
+    const float fx = x1 + 1 * u;
+    for (int sgn = -1; sgn <= 1; sgn += 2) {
+        const ImVec2 r[3] = {ImVec2(fx, cy), ImVec2(fx + 6 * u, cy + sgn * 4.5f * u), ImVec2(fx + 10 * u, cy + sgn * 3 * u)};
+        bone_line(dl, r, 3, .86f * a, ow);
+    }
+    const ImVec2 r3[2] = {ImVec2(fx - 5 * u, cy), ImVec2(fx + 9 * u, cy)};
+    bone_line(dl, r3, 2, .86f * a, ow);
+    // the name over the line's left end, the figures over its right
+    const float ns = std::max(7.f, std::floor(13.f * u + .5f)), ds = std::max(7.f, std::floor(11.5f * u + .5f));
+    char name[64];
+    const float nw = fit_name(font, ns, b.name, (x1 - x0) * .5f, name, sizeof name);
+    if (nw > 0) {
+        const ImVec2 at(x0 + 2 * u, cy - 7 * u - ns * .86f);
+        dl->AddText(font, ns, ImVec2(at.x + ns * .06f, at.y + ns * .07f), rgba(0, 0, 0, .8f * a), name);
+        dl->AddText(font, ns, at, rgba(238, 232, 214, a), name);
+    }
+    char t[40];
+    std::snprintf(t, sizeof t, "%d / %d", b.hp, b.max);
+    const ImVec2 ts = digits->CalcTextSizeA(ds, 1e9f, 0, t);
+    const ImVec2 at(x1 - 2 * u - ts.x, cy - 7 * u - ds * .86f);
+    dl->AddText(digits, ds, ImVec2(at.x + ds * .06f, at.y + ds * .07f), rgba(0, 0, 0, .8f * a), t);
+    dl->AddText(digits, ds, at, rgba(214, 218, 204, .92f * a), t);
+}
+
 // The bars (MH4U's hunt_bars_layout and hunt_bars_draw): at their own place, from the top, the right end left of the
 // target camera, as long as they fit after the hunter's bars (under them at full length when that leaves less than
 // kShortest), under the FPS plate if it is over them; placed in an editor (touch_bars_place: their top middle, the
@@ -234,8 +589,10 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
     float px, py, k;
     touch_bars_place(&px, &py, &k);
     k = std::clamp(k, .5f, 2.f);
-    const float bh = std::max(5.f, std::floor(kHeight * k * p.h + .5f)), m = kMargin * p.h;
-    const float gap = std::max(2.f, std::floor(kGap * bh + .5f)), length = kLength * k * p.h;
+    const bool wilds = v.bar_style == 1;
+    const float u = k * p.h / 720.f;  // (the Wilds look's unit: a pixel of a 720 p picture, by the editors' size)
+    const float bh = wilds ? 30.f * u : std::max(5.f, std::floor(kHeight * k * p.h + .5f)), m = kMargin * p.h;
+    const float gap = wilds ? 12.f * u : std::max(2.f, std::floor(kGap * bh + .5f)), length = kLength * k * p.h;
     const float n = (float)v.nbar, block = n * bh + std::max(0.f, n - 1) * gap;
     float x, y, bw;
     if (px < 0 || py < 0) {
@@ -263,6 +620,10 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
     dl->PushClipRect(ImVec2(p.x0, p.y0), ImVec2(p.x0 + p.w, p.y0 + p.h), true);
     for (int i = 0; i < v.nbar; i++, y += bh + gap) {
         const HuntBar &b = v.bar[i];
+        if (wilds) {
+            bar_wilds(dl, font, digit_font(), x, y + 19.f * u, bw, u, i, b, now);
+            continue;
+        }
         const float a = b.here ? 1.f : kAway, fill = b.max > 0 ? std::clamp((float)b.hp / (float)b.max, 0.f, 1.f) : 0.f;
         const ImU32 colour = fill > .5f ? kGood : fill > .25f ? kGold : kBad;
         const ImVec2 p0(x, y), p1(x + bw, y + bh);
@@ -309,7 +670,7 @@ bool what(HuntView *v, bool *editing) {
     bool any = huntaids_view(v);
     *editing = config_live_monster_bars() && touch_editor_open();
     if (!*editing) return any;
-    if (!any) v->nnum = 0, v->nbar = 0;
+    if (!any) *v = HuntView{}, v->bar_style = config_live_bar_style();  // (the game side has nothing: the stand-in alone)
     if (!v->nbar) {
         v->bar[0].hp = 1900, v->bar[0].max = 2546, v->bar[0].here = true, v->nbar = 1;
         std::snprintf(v->bar[0].name, sizeof v->bar[0].name, "%s", config_language() == 1 ? "Monstruo" : "Monster");
@@ -322,7 +683,7 @@ bool what(HuntView *v, bool *editing) {
 uint64_t g_drawn;
 uint64_t key_of(bool any, bool editing, const HuntView &v, float w, float h) {
     if (!any || w <= 0 || h <= 0 || (!editing && touch_game_menu())) return 0;
-    if (v.nnum || editing) return ~0ull;
+    if (v.nnum || editing || (v.nbar && v.bar_style == 1)) return ~0ull;  // (the Wilds line's waves move)
     uint64_t k = 1469598103934665603ull;  // (FNV-1a)
     auto mix = [&k](const void *p, size_t n) {
         for (size_t i = 0; i < n; i++) k = (k ^ ((const unsigned char *)p)[i]) * 1099511628211ull;

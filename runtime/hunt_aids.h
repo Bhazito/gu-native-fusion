@@ -26,7 +26,7 @@ extern "C" {
 // hunter's hit in a party, a bomb the step doesn't go through)
 enum { HUNT_HIT_PLAIN, HUNT_HIT_NORMAL, HUNT_HIT_WEAK, HUNT_HIT_HARD, HUNT_HIT_FIXED };
 // [Hunting Aids] DamageNumberStyle: the numbers' own looks (none of another game's)
-enum { HUNT_STYLE_CLASSIC, HUNT_STYLE_OUTLINED, HUNT_STYLE_COMPACT, HUNT_STYLE_BURST };
+enum { HUNT_STYLE_CLASSIC, HUNT_STYLE_OUTLINED, HUNT_STYLE_COMPACT, HUNT_STYLE_BURST, HUNT_STYLE_WILDS, HUNT_STYLE_RISE };
 #define HUNT_COLOUR_BY_HIT 5  // [Hunting Aids] DamageNumberColour = ByHit
 #define HUNT_BURST_NS 1200000000ull  // (Burst) a hit within this of the last one adds to its number
 
@@ -56,6 +56,9 @@ typedef struct {
     HuntBar bar[HUNT_BARS];
     int number_size, number_colour;  // [Hunting Aids] DamageNumberSize (0 Medium, 1 Small, 2 Large), DamageNumberColour
     int number_style;                // [Hunting Aids] DamageNumberStyle (HUNT_STYLE_*)
+    int number_scale, flare_scale;   // [Hunting Aids] DamageNumberScale, FlareScale (percent)
+    int bar_style;                   // [Hunting Aids] MonsterBarStyle (0 Classic, 1 Wilds)
+    int hunter_hud;                  // [Hunting Aids] HunterHud
 } HuntView;
 
 // (game's update thread, once a frame, after the game's update: runtime/overlay.cpp overlay_frame) both sides' step:
@@ -85,6 +88,10 @@ int config_live_number_size(void);      // [Hunting Aids] DamageNumberSize: 0 Me
 int config_live_number_colour(void);    // [Hunting Aids] DamageNumberColour: 0 White, 1 Yellow, 2 Red, 3 Light blue, 4 Green,
                                         // 5 By hit
 int config_live_number_style(void);     // [Hunting Aids] DamageNumberStyle: 0 Classic, 1 Outlined, 2 Compact, 3 Burst
+int config_live_number_scale(void);     // [Hunting Aids] DamageNumberScale (percent)
+int config_live_flare_scale(void);      // [Hunting Aids] FlareScale (percent)
+int config_live_bar_style(void);        // [Hunting Aids] MonsterBarStyle: 0 Classic, 1 Wilds
+int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
 int config_live_monster_bars(void);     // [Hunting Aids] MonsterHealthBars
 
 #ifdef __cplusplus
