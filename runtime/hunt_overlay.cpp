@@ -651,7 +651,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddCircleFilled(ImVec2(x, y), 2.3f * u, rgba(sr, sg, sb, 1.f));
         // ---- stamina
         if (H.st_ok) {
-            const float sy = y + 20 * u, sf = std::clamp(H.st / std::max(1.f, H.st_max), 0.f, 1.f), sfull = full * .82f;
+            const float sy = y + 15 * u, sf = std::clamp(H.st / std::max(1.f, H.st_max), 0.f, 1.f), sfull = full;
             const float sx0 = x + 12 * u, sx1 = sx0 + sfull, se = sx0 + sfull * sf;
             dl->AddLine(ImVec2(se, sy), ImVec2(sx1, sy), rgba(10, 14, 14, .5f), 2.4f * u);
             constexpr int M = 24;
@@ -664,8 +664,18 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
                 const float t = (float)i / M, ramp = spent ? std::pow(t, 1.6f) : std::min(1.f, t * 5.f);
                 rp[i] = {g[i], (spent ? 1.0f + 1.4f * t : 2.0f) * u, ramp};
             }
+            if (!spent) {  // whole: a gold line as long as the health's, two strands close together
+                dl->AddLine(ImVec2(sx0, sy), ImVec2(se, sy), rgba(255, 190, 60, .18f), 7.f * u);
+                dl->AddLine(ImVec2(sx0, sy - .8f * u), ImVec2(se, sy - .8f * u), rgba(214, 140, 30, 1.f), 2.2f * u);
+                dl->AddLine(ImVec2(sx0, sy + .6f * u), ImVec2(se, sy + .6f * u), rgba(255, 200, 70, 1.f), 2.4f * u);
+                dl->AddLine(ImVec2(sx0, sy - .3f * u), ImVec2(se, sy - .3f * u), rgba(255, 236, 160, .7f), std::max(1.f, .8f * u));
+                dl->AddLine(ImVec2(se, sy - 5 * u), ImVec2(se, sy + 5 * u), rgba(255, 210, 90, 1.f), std::max(1.f, 1.6f * u));
+                dl->AddCircle(ImVec2(sx1 + 4 * u, sy), 2.7f * u, rgba(214, 204, 170, .85f), 0, std::max(1.f, .9f * u));
+                dl->AddCircle(ImVec2(sx1 + 9 * u, sy), 2.7f * u, rgba(214, 204, 170, .85f), 0, std::max(1.f, .9f * u));
+            } else {
             ribbon(dl, rp, M + 1, 255, 190, 60, .9f, 0.f, 1.f);
             ribbon(dl, rp, M + 1, 255, 226, 130, .9f, 0.f, 1.f);
+            }
             if (spent && sf > .01f) {
                 const ImVec2 ah[3] = {ImVec2(se + 4 * u, sy), ImVec2(se - 1 * u, sy - 3.6f * u), ImVec2(se - 1 * u, sy + 3.6f * u)};
                 dl->AddConvexPolyFilled(ah, 3, rgba(255, 214, 96, 1.f));
@@ -678,14 +688,14 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         // ---- sharpness: a knife (a blade whose tip slants, a guard at its left), filled to the sharpness left in the
         // level's colour, a blue mark where the fill ends
         if (H.sh_ok && H.sh_level >= 0) {
-            const float kx0 = x + 24 * u, kw = 170 * u, kh = 15 * u, ky = y + 36 * u;
+            const float kx0 = x + 30 * u, kw = 112 * u, kh = 9 * u, ky = y + 33 * u;
             const float kf = std::clamp((float)H.sh / std::max(1, H.sh_max), 0.f, 1.f);
             int cr, cg, cb;
             sharp_colour(H.sh_level, &cr, &cg, &cb);
-            const ImVec2 bl[4] = {ImVec2(kx0, ky), ImVec2(kx0 + kw, ky), ImVec2(kx0 + kw - 9 * u, ky + kh), ImVec2(kx0, ky + kh)};
+            const ImVec2 bl[4] = {ImVec2(kx0, ky), ImVec2(kx0 + kw, ky), ImVec2(kx0 + kw - 6 * u, ky + kh), ImVec2(kx0, ky + kh)};
             dl->AddConvexPolyFilled(bl, 4, rgba(24, 28, 30, .78f));
             const float fe = kx0 + kw * kf;
-            const ImVec2 fl[4] = {ImVec2(kx0, ky), ImVec2(std::min(fe, kx0 + kw), ky), ImVec2(std::min(fe, kx0 + kw) - 9 * u * std::clamp((fe - (kx0 + kw - 9 * u)) / (9 * u), 0.f, 1.f), ky + kh), ImVec2(kx0, ky + kh)};
+            const ImVec2 fl[4] = {ImVec2(kx0, ky), ImVec2(std::min(fe, kx0 + kw), ky), ImVec2(std::min(fe, kx0 + kw) - 6 * u * std::clamp((fe - (kx0 + kw - 6 * u)) / (6 * u), 0.f, 1.f), ky + kh), ImVec2(kx0, ky + kh)};
             quad_grad(dl, fl[0], fl[1], fl[2], fl[3], rgba(std::min(255, cr + 30), std::min(255, cg + 30), std::min(255, cb + 30), 1.f), rgba(cr * .86f, cg * .86f, cb * .86f, 1.f));
             for (int k = 0; k < 26; k++) {  // the blade's fine grain: short marks
                 const float gx = kx0 + 6 * u + k * (kw - 20 * u) / 26.f;
@@ -694,11 +704,12 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
             }
             dl->AddPolyline(bl, 4, rgba(150, 156, 160, .9f), ImDrawFlags_Closed, std::max(1.f, 1.3f * u));
             dl->AddLine(ImVec2(fe, ky - 1 * u), ImVec2(fe, ky + kh + 1 * u), rgba(60, 120, 240, 1.f), std::max(1.5f, 1.8f * u));
-            dl->AddRectFilled(ImVec2(kx0 - 9 * u, ky + kh * .3f), ImVec2(kx0, ky + kh * .7f), rgba(110, 116, 120, .9f), 1.2f * u);  // the guard
+            dl->AddLine(ImVec2(kx0 - 16 * u, ky + kh * .5f), ImVec2(kx0, ky + kh * .5f), rgba(170, 176, 180, .9f), std::max(1.f, 1.1f * u));  // the guard: a ring on a rod
+            dl->AddCircle(ImVec2(kx0 - 16 * u, ky + kh * .5f), 2.6f * u, rgba(214, 220, 224, .95f), 0, std::max(1.f, 1.f * u));
         }
         // ---- the weapon's own gauge: a dark red rounded bar, filled from the left
         if (H.wg_ok) {
-            const float gx0 = x + 24 * u, gw = 88 * u, gh = 11 * u, gy = y + 66 * u, gf = std::clamp(H.wg / std::max(1.f, H.wg_max), 0.f, 1.f);
+            const float gx0 = x + 30 * u, gw = 80 * u, gh = 9 * u, gy = y + 52 * u, gf = std::clamp(H.wg / std::max(1.f, H.wg_max), 0.f, 1.f);
             dl->AddRectFilled(ImVec2(gx0, gy), ImVec2(gx0 + gw, gy + gh), rgba(52, 12, 16, .92f), gh * .5f, ImDrawFlags_RoundCornersRight);
             if (gf > 0)
                 dl->AddRectFilled(ImVec2(gx0 + 1.2f * u, gy + 1.4f * u), ImVec2(gx0 + 1.2f * u + (gw - 2.4f * u) * gf, gy + gh - 1.4f * u), rgba(196, 30, 40, .96f), gh * .4f, ImDrawFlags_RoundCornersRight);
