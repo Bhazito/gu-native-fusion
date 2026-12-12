@@ -210,6 +210,7 @@ final class Notices {
         String mine = version(a);
         SharedPreferences p = prefs(a);
         forkLog(a, "beforeGame reached; mine=" + mine);
+        forkLog(a, "beforeGame -> updateThen call");
         if (false && !official(a) && !mine.equals(p.getString("unofficial_seen", null))) {
             p.edit().putString("unofficial_seen", mine).apply();
             Look.notice(a, es ? "ESTA NO ES LA VERSIÓN OFICIAL" : "THIS IS NOT THE OFFICIAL VERSION",
@@ -229,11 +230,13 @@ final class Notices {
         String latest = p.getString(LATEST_KEY, null), mine = version(a);
         long now = System.currentTimeMillis(), shown = p.getLong("shown_at", 0);
         if (latest == null || !updatesOn(a) || !newer(latest, mine) || (now - shown < DAY_MS && now >= shown)) {
+            forkLog(a, "updateThen skip notice -> then.run()");
             then.run();
             return;
         }
         p.edit().putLong("shown_at", now).apply();
         String v = latest.startsWith("v") || latest.startsWith("V") ? latest.substring(1) : latest;
+        forkLog(a, "updateThen showing notice latest=" + latest);
         Look.notice(a, es ? "HAY UNA VERSIÓN NUEVA" : "A NEW VERSION IS OUT",
                 es ? "La versión " + v + " ya está disponible (tienes la " + mine + "). "
                      + "Abre Ajustes → Sistema → Tu juego → Versión y actualizaciones para descargarla. "
