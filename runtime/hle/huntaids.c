@@ -574,12 +574,14 @@ static void hud_log(uint64_t now) {
     static int shown = -1;
     int mode = config_live_hud_log();  // ([Hunting Aids] HudLog in the ini, or the environment's MHGU_HUD_LOG)
     if (mode <= 0 && getenv("MHGU_HUD_LOG")) mode = atoi(getenv("MHGU_HUD_LOG"));
-    if (mode != shown) shown = mode, LOG("[hud] log mode %d (%s)\n", mode, mode ? "on: it writes while in a quest" : "off");
+    const bool auto_on = mode <= 0 && config_live_hunter_hud();  // (the Hunter HUD on: the log runs by itself, so one ordinary play leaves what is needed)
+    if (auto_on) mode = 1;
+    if (mode + (auto_on ? 10 : 0) != shown) shown = mode + (auto_on ? 10 : 0), LOG("[hud] log mode %d (%s)\n", mode, auto_on ? "automatic with the Hunter HUD: changes in the hunter's block, and a dump every 30 s" : mode ? "on: it writes while in a quest" : "off");
     if (mode <= 0) return;
     static const struct { uint32_t lo, hi; } WIN[] = {{0x13c0, 0x1440}, {0x2740, 0x27c0}, {0x2b40, 0x2bc0}, {0x3300, 0x3360}};
     static uint32_t prev[HUD_BLOCK / 4], last_obj;
     static uint64_t t0, next_dump, next_clock, sec_start;
-    static int lines;
+    static int lines, dumps;
     if (!in_quest()) {
         last_obj = 0, t0 = 0;
         return;
@@ -587,7 +589,7 @@ static void hud_log(uint64_t now) {
     uint32_t pw = LD32(G_PLAYERWORK), obj = sane(pw) ? LD32(pw + 0x58) : 0;
     uint32_t sp = LD32(G_SPLAYER), gc = LD32(G_GAMECONTROL);
     uint32_t slot = sane(gc) ? LD32(gc + 0x30) : 9, pl = sane(sp) && slot < 4 ? LD32(sp + 0x1c + 4u * slot) : 0;
-    if (!t0) t0 = now, next_dump = now, next_clock = now;
+    if (!t0) t0 = now, next_dump = now + 4000000000ull, next_clock = now, dumps = 0;
     if (obj != last_obj) {
         LOG("[hud] hunter block %08x (via %08x + 0x58); sPlayer slot %u: %08x%s\n", obj, G_PLAYERWORK, slot, pl,
             obj == pl ? " (the same)" : "");
@@ -622,8 +624,8 @@ static void hud_log(uint64_t now) {
         }
         LOG("[hud] t=%.2f quest +0x18..0x24: %g %g %g %g (0x1c is the clock)\n", t, (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
     }
-    if (mode >= 2 && now >= next_dump) {
-        next_dump = now + 5000000000ull;
+    if ((mode >= 2 || (auto_on && dumps < 8)) && now >= next_dump) {
+        next_dump = now + (mode >= 2 ? 5000000000ull : 30000000000ull), dumps++;
         LOG("[hud] t=%.2f dump of the block %08x:\n", t, obj);
         for (uint32_t o = 0; o < HUD_BLOCK; o += 32) {
             uint32_t v[8];
