@@ -694,10 +694,50 @@ void weapon_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float u, 
         ticks(dl, x, y, W, h, at, 1, ha * .6f, u);
         break;
     }
-    case 10: {  // Charge Blade: the phials as diamonds, the sword's energy bar (red when full), the shield's thin bar under it
-        for (int i = 0; i < std::max(1, H.pips_max); i++) pip(dl, x + (4 + 10 * i) * u, y + 3 * u, 3.6f * u, 0, i < H.pips, 120, 214, 255, ha, u, pulse);
-        pill(dl, x, y + 11 * u, W, 8 * u, f, f > .98f ? 240 : 230, f > .98f ? 50 : 150, f > .98f ? 50 : 60, ha, u, f > .98f ? pulse : 0.f);
-        if (H.wg2_max > 0) pill(dl, x, y + 22 * u, W * .8f, 3.5f * u, std::clamp(H.wg2 / H.wg2_max, 0.f, 1.f), 90, 180, 255, ha, u, 0.f);
+    case 10: {  // Charge Blade, as Wilds shows it: the sword's energy bar (yellow, then red), five phials as vials that fill with the
+                // colour the shield was charged with, and the shield's icon (it lights in that colour while it lasts, with a ring that runs out)
+        const int lvl = std::clamp(H.wlevel, 0, 2), sc = std::clamp((int)H.ex[0], 0, 2);
+        static const int EC[3][3] = {{206, 202, 190}, {255, 206, 64}, {244, 52, 46}};   // the energy: none, yellow, red
+        static const int SC[3][3] = {{120, 128, 134}, {255, 206, 64}, {244, 60, 50}};   // the shield / vials: none, yellow, red
+        pill(dl, x, y, W, h, f, EC[lvl][0], EC[lvl][1], EC[lvl][2], ha, u, lvl == 2 ? .5f + .5f * pulse : 0.f);
+        const float at[2] = {.5f, 1.f};
+        ticks(dl, x, y, W, h, at, 1, ha * .6f, u);
+        const int vr = SC[sc ? sc : 1][0], vg = SC[sc ? sc : 1][1], vb = SC[sc ? sc : 1][2];
+        for (int i = 0; i < 5; i++) {  // a vial: a rounded tube with a liquid inside and a glint
+            const float vx = x + (5 + 14 * i) * u, vy = y + 12 * u, vw = 7.5f * u, vh = 16 * u;
+            const bool on = i < H.pips;
+            if (on) glow(dl, ImVec2(vx, vy + vh * .5f), 8 * u, 9 * u, vr, vg, vb, (.3f + .2f * pulse) * ha);
+            dl->AddRectFilled(ImVec2(vx - vw * .5f, vy), ImVec2(vx + vw * .5f, vy + vh), rgba(14, 12, 14, .9f * ha), vw * .5f);
+            if (on) {
+                dl->AddRectFilled(ImVec2(vx - vw * .5f + 1.1f * u, vy + 2.6f * u), ImVec2(vx + vw * .5f - 1.1f * u, vy + vh - 1.1f * u), rgba(vr, vg, vb, ha), vw * .4f);
+                dl->AddRectFilled(ImVec2(vx - vw * .5f + 1.1f * u, vy + 2.6f * u), ImVec2(vx - .2f * u, vy + vh - 2 * u), rgba(std::min(255, vr + 80), std::min(255, vg + 80), std::min(255, vb + 80), .55f * ha), vw * .3f);
+            }
+            dl->AddRect(ImVec2(vx - vw * .5f, vy), ImVec2(vx + vw * .5f, vy + vh), rgba(0, 0, 0, .8f * ha), vw * .5f, 0, 2.4f * u);
+            dl->AddRect(ImVec2(vx - vw * .5f, vy), ImVec2(vx + vw * .5f, vy + vh), rgba(on ? 235 : 150, on ? 232 : 146, on ? 220 : 146, .95f * ha), vw * .5f, 0, std::max(1.f, 1.f * u));
+            dl->AddRectFilled(ImVec2(vx - vw * .5f - .6f * u, vy - 1.2f * u), ImVec2(vx + vw * .5f + .6f * u, vy + .6f * u), rgba(176, 172, 160, .95f * ha), .5f * u);  // the cap
+        }
+        {  // the shield: a heater shape; charged it takes the charge's colour, and a ring around it runs out with the time left
+            const float cx = x + W + 14 * u, cy = y + 16 * u, sw = 8.5f * u, sh = 10.5f * u;
+            const float tl = H.wg2_max > 0 ? std::clamp(H.wg2 / H.wg2_max, 0.f, 1.f) : 0.f;
+            const bool on = tl > 0.002f;
+            const int rr = SC[on ? (sc ? sc : 1) : 0][0], gg = SC[on ? (sc ? sc : 1) : 0][1], bb = SC[on ? (sc ? sc : 1) : 0][2];
+            if (on) glow(dl, ImVec2(cx, cy), 13 * u, 13 * u, rr, gg, bb, (.28f + (tl < .2f ? .25f * pulse : .1f)) * ha);
+            const ImVec2 sp[6] = {ImVec2(cx - sw, cy - sh * .8f), ImVec2(cx + sw, cy - sh * .8f), ImVec2(cx + sw, cy + sh * .1f), ImVec2(cx + sw * .55f, cy + sh * .62f), ImVec2(cx, cy + sh), ImVec2(cx - sw * .55f, cy + sh * .62f)};
+            ImVec2 sq[7];
+            for (int i = 0; i < 6; i++) sq[i] = sp[i];
+            sq[6] = ImVec2(cx - sw, cy + sh * .1f);
+            dl->AddConvexPolyFilled(sq, 7, rgba(16, 16, 18, .92f * ha));
+            if (on) {
+                const ImVec2 in[7] = {ImVec2(cx - sw * .72f, cy - sh * .6f), ImVec2(cx + sw * .72f, cy - sh * .6f), ImVec2(cx + sw * .72f, cy + sh * .05f), ImVec2(cx + sw * .4f, cy + sh * .5f), ImVec2(cx, cy + sh * .78f), ImVec2(cx - sw * .4f, cy + sh * .5f), ImVec2(cx - sw * .72f, cy + sh * .05f)};
+                fan_v(dl, in, 7, cy - sh * .6f, cy + sh * .8f, rgba(std::min(255, rr + 60), std::min(255, gg + 60), std::min(255, bb + 60), ha), rgba(rr * .75f, gg * .75f, bb * .75f, ha));
+            }
+            dl->AddPolyline(sq, 7, rgba(0, 0, 0, .85f * ha), ImDrawFlags_Closed, 2.8f * u);
+            dl->AddPolyline(sq, 7, rgba(on ? std::min(255, rr + 50) : 150, on ? std::min(255, gg + 50) : 150, on ? std::min(255, bb + 50) : 150, .95f * ha), ImDrawFlags_Closed, std::max(1.f, 1.2f * u));
+            if (on) {  // the ring: from the top, clockwise, the time that is left
+                dl->PathArcTo(ImVec2(cx, cy), 14.5f * u, -1.5707963f, -1.5707963f + 6.2831853f * tl, 40);
+                dl->PathStroke(rgba(rr, gg, bb, .95f * ha), 0, std::max(1.2f, 1.6f * u));
+            }
+        }
         break;
     }
     case 11: {  // Insect Glaive: the kinsect's bar in green and its three extracts (red, white, orange) as chips
@@ -732,6 +772,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     const float lx0 = x + 12 * u, lx1 = lx0 + full, xe = lx0 + full * fr;
     const bool low = fr < .3f;
     const float beat = low ? std::pow((float)std::sin(sec * 5.2) * .5f + .5f, 3.f) : 0.f;
+    const float vib = low ? 1.f - fr / .3f : 0.f;  // (low health: the line trembles and the emblem shudders, harder the lower it is)
     const int sr = low ? 255 : 34, sg = low ? 118 : 226, sb = low ? 86 : 84;
     const float lw = std::max(1.f, u);
     // a soft shade behind the whole cluster so it reads over any scene
@@ -768,7 +809,8 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         const float t = (float)i / n, xx = lx0 + (xe - lx0) * t, ph = (xx - lx0) / (70 * u) * 3.14159265f + (float)sec * 1.15f;
         const float edge = std::min(1.f, std::min(t * (xe - lx0) / (16 * u), (1 - t) * (xe - lx0) / (9 * u)));
         const float w = amp * std::sin(ph) * std::max(.2f, edge), w2 = .55f * amp * std::sin(ph * .5f + 1.1f + (float)sec * .4f) * std::max(.2f, edge);
-        s1[i] = ImVec2(xx, y + w + w2), s2[i] = ImVec2(xx, y - w * .9f + w2);
+        const float tr = vib * (1.1f + 1.3f * beat) * u * (float)std::sin(sec * 58 + i * 1.7);
+        s1[i] = ImVec2(xx, y + w + w2 + tr), s2[i] = ImVec2(xx, y - w * .9f + w2 - tr);
     }
     if (fr > 0) {
         const float pulse = .1f + .22f * beat + (eh < .8f ? .25f * (1 - eh / .8f) : 0.f);
@@ -804,6 +846,8 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         const ImVec2 fl[4] = {ImVec2(ex + 7 * u, y - 2.4f * u), ImVec2(ex + 10 * u, y), ImVec2(ex + 7 * u, y + 2.4f * u), ImVec2(ex + 5.4f * u, y)};
         dl->AddConvexPolyFilled(fl, 4, C(214, 208, 184, .9f));
     }
+    const float xs_ = x, ys_ = y;
+    x += vib * 1.4f * u * (float)std::sin(sec * 53), y += vib * 1.2f * u * (float)std::cos(sec * 61);  // (the shudder, for the emblem only)
     // ---- the emblem: a dark disc, a pale ring with points around it, the health's mark in the middle (flashes red when hit)
     {
         const float fl = A.hit_ns && e < .35f ? 1.f - e / .35f : 0.f;
@@ -827,6 +871,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
           dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y - 1.6f * u), C(180, 176, 156, .8f), std::max(1.f, .8f * u));
           dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y + 1.6f * u), C(180, 176, 156, .8f), std::max(1.f, .8f * u)); }
     }
+    x = xs_, y = ys_;
     // ---- stamina
     if (H.st_ok) {
         const float sy = y + 17 * u, sf = std::clamp(H.st / std::max(1.f, H.st_max), 0.f, 1.f);

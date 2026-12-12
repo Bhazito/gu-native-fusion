@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Hunter HUD: low health now makes the health line and the emblem tremble (harder the lower it is), as in Wilds.
+- Hunter HUD, Charge Blade: sword energy bar coloured by level (yellow, red), five phial vials, and a shield icon tinted by the charge used with a ring for the time left. Reads the CB values decoded from the logs.
+- Log: `[hunt] hit hooks` lines say whether the damage hooks are running.
+
 ### Hunting aids: Wilds HUD pieces
 
 - Damage numbers now have three looks: Classic (the port's own, unchanged), Wilds and Rise (recreated from scratch; no art or code of those games or of any mod is used). Both use Inter SemiBold's figures (embedded, cut down to digits and signs; SIL OFL 1.1, see THIRD_PARTY_NOTICES), their own pop-in and fade, and, with the By hit colour, a critical flare (Wilds: a star just under the number; Rise: a slash behind it). The old Outlined, Compact and Burst styles are gone (saved settings naming them map to Wilds and Rise).

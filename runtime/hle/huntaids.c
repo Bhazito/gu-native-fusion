@@ -300,7 +300,9 @@ static uint8_t element_of(uint32_t e) {
     return e & 0x10u ? 1 : e & 0x20u ? 2 : e & 0x200u ? 3 : e & 0x40u ? 4 : e & 0x80u ? 5 : 0;
 }
 
+static unsigned g_n_disp, g_n_part;  // (calls seen: [hunt] hooks lines tell whether the hit hooks fire at all)
 static void hit_part(Cpu *c) {
+    g_n_part++;
     uint32_t en = c->r[0], lr = c->r[14];
     int total = (int32_t)c->r[2];
     int p = -1;
@@ -348,6 +350,7 @@ static void hit_part(Cpu *c) {
 }
 
 static void hit_dispatch(Cpu *c) {
+    g_n_disp++;
     __typeof__(g_cur) before = g_cur;
     uint32_t atk = c->r[1], en = c->r[2], at = c->r[3];
     g_cur.on = config_live_damage_numbers() && sane(atk) && sane(en);
@@ -415,6 +418,7 @@ static void hits_age(uint64_t now) {
 static void hits_hook(void) {
     if (g_hooked) return;
     g_hooked = true;
+    LOG("[hunt] hit hooks set: dispatch %08x, part damage %08x\n", FN_HIT_DISPATCH, FN_PART_DAMAGE);
     fnhook_set(FN_HIT_DISPATCH, hle_register("huntaids:hit", hit_dispatch));
     fnhook_set(FN_PART_DAMAGE, hle_register("huntaids:part", hit_part));
 }
@@ -526,7 +530,19 @@ static void step(uint64_t now) {
             case 5: H->wg = hud_f(obj + 0x2B74), H->wg_max = 160.f, H->wg_ok = H->wg >= 0 && H->wg <= 400; break;         // Hammer charge
             case 8: H->pips = hud_b(obj + 0x2B84), H->pips_max = 7, H->wg = hud_f(obj + 0x3328), H->wg_max = 100.f, H->wg_ok = H->pips <= 7; break;  // Gunlance shells
             case 9: H->wg = (float)hud_b(obj + 0x332C), H->wg_max = 100.f, H->wg_ok = H->wg <= 100; break;                // Switch Axe
-            case 10: H->wg = (float)hud_b(obj + 0x2780), H->wg_max = 50.f, H->pips = hud_b(obj + 0x2B82), H->pips_max = 5, H->wg2 = hud_f(obj + 0x332C), H->wg2_max = 10000.f, H->wg_ok = H->wg <= 50 && H->pips <= 10; break;  // Charge Blade
+            case 10: {  // Charge Blade (the places found in a play's log): the sword's energy +0x2780 (its colour level +0x3338: 0 none, 1 yellow,
+                        // 2 red), the phials loaded +0x2B82 of 5, the shield's charged-time float +0x332C counting down from 9000. The shield's
+                        // colour is the energy's level at the moment the phials were filled (the charge it was made with)
+                static int last_level, prev_pips, shield_col;
+                const int lvl = hud_b(obj + 0x3338), ph = hud_b(obj + 0x2B82);
+                if (lvl > 0 && lvl <= 2) last_level = lvl;
+                if (ph > prev_pips && last_level > 0) shield_col = last_level;
+                prev_pips = ph;
+                H->wg = (float)hud_b(obj + 0x2780), H->wg_max = 100.f, H->wlevel = lvl <= 2 ? lvl : 0;
+                H->pips = ph, H->pips_max = 5, H->wg2 = hud_f(obj + 0x332C), H->wg2_max = 9000.f, H->ex[0] = (float)shield_col;
+                H->wg_ok = H->wg <= 100 && ph <= 10;
+                break;
+            }
             case 11: H->wg = (float)hud_b(obj + 0x3340), H->wg_max = 150.f, H->wg_ok = H->wg <= 150; for (int k = 0; k < 3; k++) H->ex[k] = hud_f(obj + 0x3328 + 4u * (uint32_t)k) / 5000.f; break;  // Insect Glaive
             case 12: H->wg = hud_f(obj + 0x2B74), H->wg_max = 300.f, H->wg_ok = H->wg >= 0 && H->wg <= 400; break;        // Bow charge
             default: H->wg_ok = false; break;  // (Sword and Shield, Hunting Horn, Lance, bowguns: no gauge of ours)
@@ -534,7 +550,14 @@ static void step(uint64_t now) {
             if (H->wg_ok && H->wg < 0) H->wg = 0;
         }
     }
-    if (numbers) hits_hook();
+    if (numbers) {
+        hits_hook();
+        static uint64_t next_say;
+        if (now >= next_say) {
+            next_say = now + 30000000000ull;
+            LOG("[hunt] hit hooks so far: %u dispatches, %u part damages\n", g_n_disp, g_n_part);
+        }
+    }
     static int trace_tick;  // (MHGU_HUNT_LOG=2: each monster's health and place once a second, as MHXX's hunt trace)
     trace_tick = (trace_tick + 1) % 60;
     for (int k = 0; sane(sen) && k < SLOTS; k++) {
