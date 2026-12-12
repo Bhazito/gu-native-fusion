@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- env.txt (MHGU_ lines, in the app's files folder) is now read in every build, to test driver workarounds on a phone.
+
 - Hunter HUD: low health now makes the health line and the emblem tremble (harder the lower it is), as in Wilds.
 - Hunter HUD, Charge Blade: sword energy bar coloured by level (yellow, red), five phial vials, and a shield icon tinted by the charge used with a ring for the time left. Reads the CB values decoded from the logs.
 - Log: `[hunt] hit hooks` lines say whether the damage hooks are running.

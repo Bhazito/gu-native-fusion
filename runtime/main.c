@@ -204,17 +204,20 @@ static void android_env(void) {
         struct stat sb;
         snprintf(ctl, sizeof ctl, "%s/control.txt", ext);
         if (!getenv("MHGU_CONTROL") && stat(ctl, &sb) == 0) setenv("MHGU_CONTROL", ctl, 0);
-        // (testing) env.txt there: NAME=value lines, the environment a desktop run would be given (MHGU_QUICKHUNT...)
-        snprintf(ctl, sizeof ctl, "%s/env.txt", ext);
-        FILE *f = fopen(ctl, "r");
-        char line[1024];
-        while (f && fgets(line, sizeof line, f)) {
-            line[strcspn(line, "\r\n")] = 0;
-            char *eq = strchr(line, '=');
-            if (line[0] != '#' && eq && eq != line) *eq = 0, setenv(line, eq + 1, 1);
-        }
-        if (f) fclose(f);
 #endif
+        // env.txt there, in every build (a fork's change: a phone has no other way to set one): NAME=value lines, MHGU_ names only
+        {
+            char envp[1100];
+            snprintf(envp, sizeof envp, "%s/env.txt", ext);
+            FILE *f = fopen(envp, "r");
+            char line[1024];
+            while (f && fgets(line, sizeof line, f)) {
+                line[strcspn(line, "\r\n")] = 0;
+                char *eq = strchr(line, '=');
+                if (line[0] != '#' && eq && eq != line && !strncmp(line, "MHGU_", 5)) *eq = 0, setenv(line, eq + 1, 1);
+            }
+            if (f) fclose(f);
+        }
     }
     Dl_info di;
     if (!getenv("MHGU_GAME_LIB") && dladdr((void *)android_env, &di) && di.dli_fname) {
