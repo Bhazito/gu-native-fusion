@@ -104,6 +104,7 @@ static_assert(HP_COUNT == 8, "HUD_ONES: one 1 for each part");
 volatile float g_hud_dx[HUD_PROFILES][HP_COUNT], g_hud_dy[HUD_PROFILES][HP_COUNT];
 volatile float g_hud_k[HUD_PROFILES][HP_COUNT] = {HUD_ONES, HUD_ONES}, g_hud_alpha[HUD_PROFILES][HP_COUNT] = {HUD_ONES, HUD_ONES};
 volatile int g_hud_hidden[HUD_PROFILES][HP_COUNT];
+volatile int g_hunter_hud_replace;
 volatile float g_hud_shift_dx[HP_COUNT], g_hud_shift_dy[HP_COUNT];
 volatile int g_hud_edit_prof = -1;
 volatile int g_hud_prof_now;

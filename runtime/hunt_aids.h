@@ -47,16 +47,24 @@ typedef struct {
 typedef struct {
     int hp, max;
     bool here;         // in the hunter's zone of the map (else drawn fainter, as MH4U's)
+    unsigned state;    // dots over its name (HUNT_ST_*; none read yet)
     char name[48];     // its name in the game's own language ("" when the game's text has none the overlay can draw)
 } HuntBar;
 
 // The hunter's own figures (HunterHud): a part whose `_ok` is false has none yet and is not drawn
+// What shows as a dot over a monster's name (HuntBar.state)
+enum { HUNT_ST_POISON = 1, HUNT_ST_PARALYSIS = 2, HUNT_ST_SLEEP = 4, HUNT_ST_STUN = 8, HUNT_ST_BLAST = 16, HUNT_ST_RAGE = 32, HUNT_ST_TIRED = 64 };
+
 typedef struct {
     bool hp_ok, st_ok, sh_ok, wg_ok;
-    int hp, hp_max;            // health and its most (the line's length goes with it)
+    int hp, hp_max, hp_red;    // health, its most, and the red part above it (what is still recoverable)
     float st, st_max;          // stamina
     int sh, sh_max, sh_level;  // sharpness left, its most, the level's colour (0 red .. 6 purple; -1 not known)
-    float wg, wg_max;          // the weapon's own gauge
+    int weapon;                // 1 Great Sword .. 14 Heavy Bowgun (the setting, or the Long Sword's when Auto)
+    float wg, wg_max;          // the weapon's own main gauge
+    float wg2, wg2_max;        // its second one (the Charge Blade's shield, the Insect Glaive's kinsect)
+    int wlevel, pips, pips_max;  // a level (charge, spirit), a count (shells, phials)
+    float ex[3];               // the Insect Glaive's three extracts, 0..1
 } HuntHunter;
 
 typedef struct {
@@ -102,6 +110,7 @@ int config_live_number_scale(void);     // [Hunting Aids] DamageNumberScale (per
 int config_live_flare_scale(void);      // [Hunting Aids] FlareScale (percent)
 int config_live_bar_style(void);        // [Hunting Aids] MonsterBarStyle: 0 Classic, 1 Wilds
 int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
+int config_live_hunter_weapon(void);    // [Hunting Aids] HunterHudWeapon (0 Auto, 1 Great Sword .. 14 Heavy Bowgun)
 int config_live_hud_log(void);          // [Hunting Aids] HudLog (debug): 0 off, 1 changes, 2 + dumps
 int config_live_monster_bars(void);     // [Hunting Aids] MonsterHealthBars
 

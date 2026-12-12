@@ -763,6 +763,10 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "HunterHud = Off\n"
     "\n"
+    "; Whose weapon gauge the Hunter HUD draws: Auto (the Long Sword until the weapon is read from the game) or a weapon type\n"
+    "; Default: Auto\n"
+    "HunterHudWeapon = Auto\n"
+    "\n"
     "; Debug: 1 writes to the log what changes in the hunter's block (health, stamina, sharpness, the weapons' gauges) and\n"
     "; the quest's clock; 2 also dumps the whole block every 5 seconds. For finding where the Wilds HUD reads from\n"
     "; Default: 0\n"
@@ -1173,6 +1177,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Hunting Aids", "MonsterHealthBars", monster_bars, false),
     {"Hunting Aids", "MonsterBarStyle", SET_CHOICE, F(bar_style), 0, 0, 0, "Classic,Wilds,Video", NULL, false, ERR_MISC},
     ON_OFF("Hunting Aids", "HunterHud", hunter_hud, false),
+    {"Hunting Aids", "HunterHudWeapon", SET_CHOICE, F(hunter_weapon), 0, 0, 0, "Auto,Great Sword,Long Sword,Sword and Shield,Dual Blades,Hammer,Hunting Horn,Lance,Gunlance,Switch Axe,Charge Blade,Insect Glaive,Bow,Light Bowgun,Heavy Bowgun", NULL, false, ERR_MISC},
     {"Hunting Aids", "HudLog", SET_INT, F(hud_log), 0, 0, 2, NULL, NULL, false, ERR_MISC},
     ON_OFF("Multiplayer", "PlayWithMHXX", play_with_mhxx, true),  // (crossplay with MHXX: runtime/net/xpia.c, at the start)
     ON_OFF("Discord", "RichPresence", discord, false),

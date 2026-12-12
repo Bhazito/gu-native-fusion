@@ -25,6 +25,7 @@ enum { HUD_TOUCH, HUD_PLAIN, HUD_PROFILES };
 extern volatile float g_hud_dx[HUD_PROFILES][HP_COUNT], g_hud_dy[HUD_PROFILES][HP_COUNT], g_hud_k[HUD_PROFILES][HP_COUNT];
 extern volatile float g_hud_alpha[HUD_PROFILES][HP_COUNT];
 extern volatile int g_hud_hidden[HUD_PROFILES][HP_COUNT];
+extern volatile int g_hunter_hud_replace;  // (bit n: the Hunter HUD draws part n in its place now: the game's is not drawn)
 // how far the render thread moved each part to keep its middle on the picture (an offset saved on another shape of
 // picture, or with another HUD anchor), in the offset's units: an editor takes it in as the part is picked up
 extern volatile float g_hud_shift_dx[HP_COUNT], g_hud_shift_dy[HP_COUNT];

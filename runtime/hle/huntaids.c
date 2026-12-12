@@ -451,6 +451,19 @@ static bool project(const float v[16], const float pr[16], const float p[3], flo
     return isfinite(*x) && isfinite(*y);
 }
 
+static float hud_f(uint32_t a) {  // (a float of the hunter's block, -1 when it is not a number)
+    float f;
+    uint32_t u = LD32(a);
+    memcpy(&f, &u, 4);
+    return isfinite(f) ? f : -1.f;
+}
+static int hud_b(uint32_t a) { return (int)LD8(a); }
+static float hud_f2(uint32_t u) {
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+
 static void step(uint64_t now) {
     bool map = config_live_monsters_on_map(), numbers = config_live_damage_numbers(), bars = config_live_monster_bars();
     const bool hud = config_live_hunter_hud() != 0;
@@ -477,11 +490,38 @@ static void step(uint64_t now) {
     v->nnum = v->nbar = 0;
     memset(&v->hunter, 0, sizeof v->hunter);
     v->hunter.sh_level = -1;
-    if (hud) {  // (the hunter's block: health known; stamina, sharpness and the weapon's gauge when their places are known)
+    if (hud) {  // (the hunter's block: the places were found in a play's log, see hud_log)
         uint32_t pw = LD32(0x2326f48u), obj = sane(pw) ? LD32(pw + 0x58) : 0;
+        HuntHunter *H = &v->hunter;
         if (sane(obj)) {
-            int hp = (int16_t)LD16(obj + 0x13DA), most = (int16_t)LD16(obj + 0x13D6);
-            if (most > 0 && most <= 400 && hp >= 0 && hp <= most) v->hunter.hp_ok = true, v->hunter.hp = hp, v->hunter.hp_max = most;
+            const int hp = (int16_t)LD16(obj + 0x13D6), most = (int16_t)LD16(obj + 0x13D8), red = (int16_t)LD16(obj + 0x13DA);
+            if (most > 0 && most <= 400 && hp >= 0 && hp <= most) H->hp_ok = true, H->hp = hp, H->hp_max = most, H->hp_red = red >= hp && red <= most ? red : hp;
+            float st, stm;
+            uint32_t w = LD32(obj + 0x13E0), wm = LD32(obj + 0x13E4);
+            memcpy(&st, &w, 4), memcpy(&stm, &wm, 4);
+            if (stm >= 100.f && stm <= 3000.f && st >= 0.f && st <= stm * 1.01f) H->st_ok = true, H->st = st, H->st_max = stm;
+            const int sh = (int32_t)LD32(obj + 0x2774), shm = (int32_t)LD32(obj + 0x2778);
+            if (shm > 0 && shm <= 800 && sh >= 0 && sh <= shm) {  // (the level from the colours' usual 50 a piece: red .. blue .. white)
+                H->sh_ok = true, H->sh = sh, H->sh_max = shm;
+                H->sh_level = sh <= 0 ? 0 : (sh - 1) / 50 > 6 ? 6 : (sh - 1) / 50;
+            }
+            int wt = config_live_hunter_weapon();
+            if (wt <= 0) wt = 2;  // (Auto: the Long Sword's, until the weapon is read)
+            H->weapon = wt;
+            // each weapon's gauge: the places are the cheat codes' for this version (a byte or a float at these offsets)
+            switch (wt) {
+            case 1: H->wg = hud_f(obj + 0x2B74), H->wg_max = 154.f, H->wg_ok = H->wg >= 0 && H->wg <= 400; break;           // Great Sword charge
+            case 2: H->wg = (float)hud_b(obj + 0x2780), H->wg_max = 100.f, H->wlevel = hud_b(obj + 0xBB0), H->wg_ok = H->wg <= 100; break;  // Long Sword spirit
+            case 4: H->wg = (float)hud_b(obj + 0x2780), H->wg_max = 100.f, H->wg_ok = H->wg <= 100; break;                // Dual Blades demon
+            case 5: H->wg = hud_f(obj + 0x2B74), H->wg_max = 160.f, H->wg_ok = H->wg >= 0 && H->wg <= 400; break;         // Hammer charge
+            case 8: H->pips = hud_b(obj + 0x2B84), H->pips_max = 7, H->wg = hud_f(obj + 0x3328), H->wg_max = 100.f, H->wg_ok = H->pips <= 7; break;  // Gunlance shells
+            case 9: H->wg = (float)hud_b(obj + 0x332C), H->wg_max = 100.f, H->wg_ok = H->wg <= 100; break;                // Switch Axe
+            case 10: H->wg = (float)hud_b(obj + 0x2780), H->wg_max = 50.f, H->pips = hud_b(obj + 0x2B82), H->pips_max = 5, H->wg2 = hud_f(obj + 0x332C), H->wg2_max = 10000.f, H->wg_ok = H->wg <= 50 && H->pips <= 10; break;  // Charge Blade
+            case 11: H->wg = (float)hud_b(obj + 0x3340), H->wg_max = 150.f, H->wg_ok = H->wg <= 150; for (int k = 0; k < 3; k++) H->ex[k] = hud_f(obj + 0x3328 + 4u * (uint32_t)k) / 5000.f; break;  // Insect Glaive
+            case 12: H->wg = hud_f(obj + 0x2B74), H->wg_max = 300.f, H->wg_ok = H->wg >= 0 && H->wg <= 400; break;        // Bow charge
+            default: H->wg_ok = false; break;  // (Sword and Shield, Hunting Horn, Lance, bowguns: no gauge of ours)
+            }
+            if (H->wg_ok && H->wg < 0) H->wg = 0;
         }
     }
     if (numbers) hits_hook();
@@ -637,8 +677,71 @@ static void hud_log(uint64_t now) {
     }
 }
 
+// The monster's block too, to find where its state (poison, paralysis, sleep, stun, rage, tiredness) is: of the biggest monster
+// in the quest the words that change in the places its state lives are logged as the hunter's are, but a word that changes
+// more than 40 times is left out from then on (what moves with every frame), "[mon]" lines
+static void mon_log(uint64_t now) {
+    if (!config_live_hunter_hud() && config_live_hud_log() <= 0) return;
+    static uint32_t last_en, prev[0x2000 / 4], prevn[0x800 / 4];
+    static uint16_t cnt[0x2000 / 4 + 0x800 / 4];
+    static uint64_t t0, sec_start, next_dump;
+    static int lines, dumps;
+    if (!in_quest()) {
+        last_en = 0, t0 = 0;
+        return;
+    }
+    uint32_t sen = LD32(G_SENEMY), best = 0, binfo = 0;
+    int bmax = 0;
+    for (int k = 0; sane(sen) && k < SLOTS; k++) {
+        uint32_t en = LD32(sen + 0x1c + 4u * (uint32_t)k), info = sane(en) ? LD32(en + EN_INFO) : 0;
+        if (!sane(info)) continue;
+        int most = (int32_t)LD32(info + ST_HP_MAX);
+        if (most > bmax) bmax = most, best = en, binfo = info;
+    }
+    if (!best || bmax < 600) return;
+    if (!t0) t0 = now, next_dump = now + 5000000000ull;
+    const double t = (double)(now - t0) / 1e9;
+    if (best != last_en) {
+        LOG("[mon] monster block %08x, info %08x, most health %d\n", best, binfo, bmax);
+        last_en = best, memset(cnt, 0, sizeof cnt);
+        for (uint32_t o = 0; o < 0x2000; o += 4) prev[o / 4] = LD32(binfo + o);  // (info: its 0x2000 first bytes)
+        for (uint32_t o = 0; o < 0x800; o += 4) prevn[o / 4] = LD32(best + 0x7000 + o);
+        return;
+    }
+    if (now - sec_start >= 1000000000ull) sec_start = now, lines = 0;
+    for (uint32_t o = 0; o < 0x2000; o += 4) {
+        uint32_t v = LD32(binfo + o);
+        if (v == prev[o / 4]) continue;
+        prev[o / 4] = v;
+        if (cnt[o / 4]++ < 40 && lines++ < 40) LOG("[mon] t=%.2f info+%04x -> %08x (s16 %d,%d | float %g)\n", t, o, v, (int)(int16_t)(v & 0xffff), (int)(int16_t)(v >> 16), (double)hud_f2(v));
+    }
+    for (uint32_t o = 0; o < 0x800; o += 4) {
+        uint32_t v = LD32(best + 0x7000 + o);
+        if (v == prevn[o / 4]) continue;
+        prevn[o / 4] = v;
+        if (cnt[0x2000 / 4 + o / 4]++ < 40 && lines++ < 40) LOG("[mon] t=%.2f en+%04x -> %08x (s16 %d,%d | float %g)\n", t, 0x7000 + o, v, (int)(int16_t)(v & 0xffff), (int)(int16_t)(v >> 16), (double)hud_f2(v));
+    }
+    if (now >= next_dump && dumps < 6) {
+        next_dump = now + 30000000000ull, dumps++;
+        LOG("[mon] t=%.2f dump of the monster %08x (info %08x), what is not zero:\n", t, best, binfo);
+        for (uint32_t o = 0x300; o < 0x700; o += 32) {
+            uint32_t w[8];
+            bool any = false;
+            for (int i = 0; i < 8; i++) any |= (w[i] = LD32(binfo + o + 4u * (uint32_t)i)) != 0;
+            if (any) LOG("[mon] info+%04x: %08x %08x %08x %08x %08x %08x %08x %08x\n", o, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        }
+        for (uint32_t o = 0x73c0; o < 0x7500; o += 32) {
+            uint32_t w[8];
+            bool any = false;
+            for (int i = 0; i < 8; i++) any |= (w[i] = LD32(best + o + 4u * (uint32_t)i)) != 0;
+            if (any) LOG("[mon] en+%04x: %08x %08x %08x %08x %08x %08x %08x %08x\n", o, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        }
+    }
+}
+
 void huntaids_frame(void) {
     hud_log(plat_now_ns());
+    mon_log(plat_now_ns());
     static int cost = -1;
     if (cost < 0) cost = getenv("MHGU_HUNT_COST") && atoi(getenv("MHGU_HUNT_COST")) > 0;
     uint64_t t0 = plat_now_ns();

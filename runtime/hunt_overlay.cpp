@@ -442,6 +442,23 @@ void bone_line(ImDrawList *dl, const ImVec2 *pts, int n, float a, float w) {
 }
 
 // A monster in another zone is drawn fainter (`a`)
+// Coloured dots over a monster's name for what it suffers (poison purple, paralysis yellow, sleep blue, stun orange, blast
+// pink, tired teal) and a red pulsing one for its rage
+void status_dots(ImDrawList *dl, float x, float y, float u, unsigned st, uint64_t now) {
+    static const struct { unsigned bit; int r, g, b; } D[] = {{HUNT_ST_RAGE, 236, 48, 44}, {HUNT_ST_POISON, 176, 84, 230}, {HUNT_ST_PARALYSIS, 246, 220, 70},
+                                                              {HUNT_ST_SLEEP, 90, 160, 255}, {HUNT_ST_STUN, 255, 150, 50}, {HUNT_ST_BLAST, 255, 120, 190}, {HUNT_ST_TIRED, 70, 214, 200}};
+    const float pulse = (float)std::sin((double)now / 1e9 * 6) * .5f + .5f;
+    int n = 0;
+    for (const auto &d : D) {
+        if (!(st & d.bit)) continue;
+        const float cx = x + (3.2f + 7.f * n++) * u, r = (d.bit == HUNT_ST_RAGE ? 2.9f + .5f * pulse : 2.8f) * u;
+        glow(dl, ImVec2(cx, y), r * 2.8f, r * 2.8f, d.r, d.g, d.b, d.bit == HUNT_ST_RAGE ? .35f + .25f * pulse : .22f);
+        dl->AddCircleFilled(ImVec2(cx, y), r + .9f * u, rgba(0, 0, 0, .7f));
+        dl->AddCircleFilled(ImVec2(cx, y), r, rgba(d.r, d.g, d.b, 1.f));
+        dl->AddCircleFilled(ImVec2(cx - r * .3f, y - r * .35f), r * .35f, rgba(255, 255, 255, .6f));
+    }
+}
+
 void bar_wilds(ImDrawList *dl, ImFont *font, ImFont *digits, float x, float cy, float bw, float u, int slot, const HuntBar &b,
                uint64_t now) {
     const float a = b.here ? 1.f : .5f, fr = b.max > 0 ? std::clamp((float)b.hp / (float)b.max, 0.f, 1.f) : 0.f;
@@ -597,7 +614,99 @@ void fan_v(ImDrawList *dl, const ImVec2 *p, int n, float y0, float y1, ImU32 top
     for (int i = 1; i + 1 < n; i++) tri(dl, p[0], col(p[0].y), p[i], col(p[i].y), p[i + 1], col(p[i + 1].y));
 }
 
-void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len, float u, uint64_t now) {
+// ---- the weapons' own gauges (HunterHud), one design for each, drawn in Wilds' manner: a dark body with a bright edge, the
+// fill from the left, a pulse when full. Weapons whose HUD has no gauge of this port's (Sword and Shield, Hunting Horn, Lance,
+// the bowguns) draw nothing here
+// A rounded bar of `w` by `h` filled `f` of the way in a colour (the fill darker below, lit above), a glow behind it when `lit`
+void pill(ImDrawList *dl, float x, float y, float w, float h, float f, int r, int g, int b, float ha, float u, float lit) {
+    f = std::clamp(f, 0.f, 1.f);
+    if (lit > .01f) glow(dl, ImVec2(x + w * .5f, y + h * .5f), w * .62f, h * 1.7f, r, g, b, .3f * lit * ha);
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), rgba(14, 10, 12, .9f * ha), h * .5f);
+    if (f > 0) {
+        dl->PushClipRect(ImVec2(x, y - 1), ImVec2(x + w * f + .5f, y + h + 1), true);
+        dl->AddRectFilled(ImVec2(x + 1.2f * u, y + 1.2f * u), ImVec2(x + w - 1.2f * u, y + h - 1.2f * u), rgba((int)(r * .78f), (int)(g * .78f), (int)(b * .78f), ha), h * .42f);
+        dl->AddRectFilled(ImVec2(x + 1.2f * u, y + 1.2f * u), ImVec2(x + w - 1.2f * u, y + h * .5f), rgba(std::min(255, r + 70), std::min(255, g + 70), std::min(255, b + 70), .5f * ha), h * .3f);
+        dl->PopClipRect();
+    }
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), rgba(0, 0, 0, .8f * ha), h * .5f, 0, 2.6f * u);
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), rgba(std::min(255, r + 40), std::min(255, g + 40), std::min(255, b + 40), .95f * ha), h * .5f, 0, std::max(1.f, 1.1f * u));
+}
+// Marks across a bar at the given fractions
+void ticks(ImDrawList *dl, float x, float y, float w, float h, const float *at, int n, float ha, float u) {
+    for (int i = 0; i < n; i++) dl->AddLine(ImVec2(x + w * at[i], y - .6f * u), ImVec2(x + w * at[i], y + h + .6f * u), rgba(235, 235, 225, .75f * ha), std::max(1.f, .9f * u));
+}
+// A pip: shape 0 a diamond, 1 a disc, 2 a small rounded block
+void pip(ImDrawList *dl, float cx, float cy, float rad, int shape, bool lit, int r, int g, int b, float ha, float u, float pulse) {
+    if (lit) glow(dl, ImVec2(cx, cy), rad * 3.2f, rad * 3.2f, r, g, b, (.28f + .2f * pulse) * ha);
+    const ImU32 body = lit ? rgba(r, g, b, ha) : rgba(30, 26, 28, .85f * ha), edge = lit ? rgba(std::min(255, r + 80), std::min(255, g + 80), std::min(255, b + 80), ha) : rgba(120, 112, 112, .8f * ha);
+    if (shape == 0) {
+        const ImVec2 d[4] = {ImVec2(cx, cy - rad), ImVec2(cx + rad * .8f, cy), ImVec2(cx, cy + rad), ImVec2(cx - rad * .8f, cy)};
+        dl->AddConvexPolyFilled(d, 4, body), dl->AddQuad(d[0], d[1], d[2], d[3], edge, std::max(1.f, u));
+    } else if (shape == 1)
+        dl->AddCircleFilled(ImVec2(cx, cy), rad, body), dl->AddCircle(ImVec2(cx, cy), rad, edge, 0, std::max(1.f, u));
+    else
+        dl->AddRectFilled(ImVec2(cx - rad, cy - rad * .8f), ImVec2(cx + rad, cy + rad * .8f), body, rad * .35f), dl->AddRect(ImVec2(cx - rad, cy - rad * .8f), ImVec2(cx + rad, cy + rad * .8f), edge, rad * .35f, 0, std::max(1.f, u));
+}
+
+void weapon_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float u, uint64_t now, float ha) {
+    const double sec = (double)now / 1e9;
+    const float pulse = (float)std::sin(sec * 5) * .5f + .5f, f = H.wg_max > 0 ? std::clamp(H.wg / H.wg_max, 0.f, 1.f) : 0.f;
+    const float W = 96 * u, h = 9 * u;
+    switch (H.weapon) {
+    case 1: case 12: case 5: {  // Great Sword, Bow, Hammer: a charge in three levels (the marks), the level lit
+        const float lv1 = H.weapon == 1 ? .33f : H.weapon == 5 ? .30f : .34f, lv2 = H.weapon == 1 ? .66f : H.weapon == 5 ? .59f : .67f;
+        const int lvl = f >= .99f ? 3 : f >= lv2 ? 2 : f >= lv1 ? 1 : 0;
+        const int cr[4][3] = {{210, 200, 190}, {240, 190, 70}, {244, 130, 50}, {240, 60, 50}};
+        const float at[2] = {lv1, lv2};
+        pill(dl, x, y, W, h, f, cr[lvl][0], cr[lvl][1], cr[lvl][2], ha, u, lvl == 3 ? .6f + .4f * pulse : 0.f);
+        ticks(dl, x, y, W, h, at, 2, ha, u);
+        for (int i = 0; i < 3; i++) pip(dl, x + W + (8 + 8 * i) * u, y + h * .5f, 2.6f * u, H.weapon == 5 ? 2 : 0, lvl > i, cr[i + 1][0], cr[i + 1][1], cr[i + 1][2], ha, u, pulse);
+        break;
+    }
+    case 2: {  // Long Sword: the spirit gauge, white, then gold, then red with the level's three pips
+        const int lvl = std::clamp(H.wlevel, 0, 3);
+        const int cr[4][3] = {{236, 236, 230}, {255, 214, 90}, {255, 150, 60}, {236, 50, 48}};
+        pill(dl, x, y, W, h, f, cr[lvl][0], cr[lvl][1], cr[lvl][2], ha, u, f > .98f ? .5f + .5f * pulse : 0.f);
+        const float at[3] = {.25f, .5f, .75f};
+        ticks(dl, x, y, W, h, at, 3, ha * .5f, u);
+        for (int i = 0; i < 3; i++) pip(dl, x + W + (8 + 8 * i) * u, y + h * .5f, 2.6f * u, 0, lvl > i, cr[i + 1][0], cr[i + 1][1], cr[i + 1][2], ha, u, pulse);
+        break;
+    }
+    case 4: {  // Dual Blades: the demon gauge, a crimson bar with a flame mark at its end; full, the archdemon's flame burns
+        pill(dl, x, y, W, h, f, 214, 38, 48, ha, u, f > .98f ? .6f + .4f * pulse : 0.f);
+        const ImVec2 fl[3] = {ImVec2(x + W + 6 * u, y + h), ImVec2(x + W + 9 * u, y - 4 * u * (1 + .3f * pulse)), ImVec2(x + W + 12 * u, y + h)};
+        dl->AddConvexPolyFilled(fl, 3, rgba(f > .98f ? 255 : 120, f > .98f ? 120 : 40, 40, ha * (f > .98f ? 1.f : .55f)));
+        break;
+    }
+    case 8: {  // Gunlance: the shells as rounded blocks, and the barrel's heat as a thin bar that reddens
+        for (int i = 0; i < std::max(1, H.pips_max); i++) pip(dl, x + (4 + 9 * i) * u, y + h * .5f, 3.4f * u, 2, i < H.pips, 255, 196, 70, ha, u, pulse);
+        if (H.wg_max > 0) pill(dl, x, y + h + 3 * u, W, 4 * u, f, 255, (int)(190 - 150 * f), 60, ha, u, f > .9f ? pulse : 0.f);
+        break;
+    }
+    case 9: {  // Switch Axe: the phial gauge, teal; amped it burns bright
+        pill(dl, x, y, W, h, f, f > .98f ? 90 : 56, f > .98f ? 240 : 190, f > .98f ? 220 : 200, ha, u, f > .98f ? .5f + .5f * pulse : 0.f);
+        const float at[1] = {.5f};
+        ticks(dl, x, y, W, h, at, 1, ha * .6f, u);
+        break;
+    }
+    case 10: {  // Charge Blade: the phials as diamonds, the sword's energy bar (red when full), the shield's thin bar under it
+        for (int i = 0; i < std::max(1, H.pips_max); i++) pip(dl, x + (4 + 10 * i) * u, y + 3 * u, 3.6f * u, 0, i < H.pips, 120, 214, 255, ha, u, pulse);
+        pill(dl, x, y + 11 * u, W, 8 * u, f, f > .98f ? 240 : 230, f > .98f ? 50 : 150, f > .98f ? 50 : 60, ha, u, f > .98f ? pulse : 0.f);
+        if (H.wg2_max > 0) pill(dl, x, y + 22 * u, W * .8f, 3.5f * u, std::clamp(H.wg2 / H.wg2_max, 0.f, 1.f), 90, 180, 255, ha, u, 0.f);
+        break;
+    }
+    case 11: {  // Insect Glaive: the kinsect's bar in green and its three extracts (red, white, orange) as chips
+        pill(dl, x, y, W, h, f, 120, 214, 90, ha, u, f > .98f ? .5f + .5f * pulse : 0.f);
+        static const int ex[3][3] = {{236, 70, 60}, {240, 240, 236}, {250, 150, 50}};
+        for (int i = 0; i < 3; i++) pip(dl, x + (5 + 11 * i) * u, y + h + 7 * u, 3.6f * u, 2, H.ex[i] > .02f, ex[i][0], ex[i][1], ex[i][2], ha, u, pulse);
+        break;
+    }
+    default: break;
+    }
+}
+
+// (x, y): the emblem's middle; len: the health line's length; (kgx, kgy): the top left of the gauges' part (the sharpness's place)
+void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len, float kgx, float kgy, float u, uint64_t now) {
     if (!H.hp_ok) return;
     const double sec = (double)now / 1e9;
     HudAnim &A = g_hud;
@@ -614,7 +723,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     const float in = ease_out((float)((double)(now - A.first_ns) / 1e9) / .55f), ha = in;  // (slides in and fades in)
     x -= (1.f - in) * 22 * u;
     auto C = [&](int r, int g, int b, float a) { return rgba(r, g, b, a * ha); };
-    const float fr = std::clamp((float)H.hp / (float)H.hp_max, 0.f, 1.f), full = len * std::clamp(H.hp_max / 150.f, .35f, 1.6f);
+    const float fr = std::clamp((float)H.hp / (float)H.hp_max, 0.f, 1.f), full = len;
     const float lx0 = x + 12 * u, lx1 = lx0 + full, xe = lx0 + full * fr;
     const bool low = fr < .3f;
     const float beat = low ? std::pow((float)std::sin(sec * 5.2) * .5f + .5f, 3.f) : 0.f;
@@ -636,6 +745,12 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
             dl->AddRectFilled(ImVec2(xe, y - thick * .5f * u), ImVec2(end_x, y - thick * .5f * u + std::max(1.f, thick * .25f * u)), C(255, 198, 170, .65f * al));
             if (e > .5f) dl->AddLine(ImVec2(xe, y), ImVec2(end_x, y), C(238, 58, 48, .95f * al), std::max(1.2f, 1.5f * u));
         }
+    }
+    // the red part above the health: what the natural recovery gives back
+    if (H.hp_red > H.hp) {
+        const float rx = lx0 + full * std::clamp((float)H.hp_red / (float)H.hp_max, 0.f, 1.f);
+        dl->AddLine(ImVec2(xe, y), ImVec2(rx, y), C(0, 0, 0, .55f), 3.2f * u);
+        dl->AddLine(ImVec2(xe, y), ImVec2(rx, y), C(226, 52, 46, .95f), std::max(1.2f, 1.6f * u));
     }
     // ---- the strands (thin, over a dark edge); the waves swell after a hit and settle; low health beats
     const float amp = 2.5f * u * (1.f + (A.hit_ns ? 2.1f * std::exp(-e / .6f) : 0.f) + .35f * beat);
@@ -681,21 +796,21 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     // ---- the emblem: a dark disc, a pale ring with points around it, the health's mark in the middle (flashes red when hit)
     {
         const float fl = A.hit_ns && e < .35f ? 1.f - e / .35f : 0.f;
-        glow(dl, ImVec2(x, y), 14 * u, 14 * u, 255, 80, 60, .35f * fl * ha);
-        dl->AddCircleFilled(ImVec2(x, y), 8.4f * u, C(10, 14, 14, .95f));
+        glow(dl, ImVec2(x, y), 12 * u, 12 * u, 255, 80, 60, .35f * fl * ha);
+        dl->AddCircleFilled(ImVec2(x, y), 6.9f * u, C(10, 14, 14, .95f));
         for (int k = 0; k < 8; k++) {
             const float a0 = k * .7853982f + .39f, c = std::cos(a0), s = std::sin(a0);
-            dl->AddTriangleFilled(ImVec2(x + c * 10.6f * u, y + s * 10.6f * u), ImVec2(x + std::cos(a0 - .16f) * 8.2f * u, y + std::sin(a0 - .16f) * 8.2f * u),
-                                  ImVec2(x + std::cos(a0 + .16f) * 8.2f * u, y + std::sin(a0 + .16f) * 8.2f * u), C(200, 196, 176, .85f));
+            dl->AddTriangleFilled(ImVec2(x + c * 8.7f * u, y + s * 8.7f * u), ImVec2(x + std::cos(a0 - .16f) * 6.7f * u, y + std::sin(a0 - .16f) * 6.7f * u),
+                                  ImVec2(x + std::cos(a0 + .16f) * 6.7f * u, y + std::sin(a0 + .16f) * 6.7f * u), C(200, 196, 176, .85f));
         }
-        dl->AddCircle(ImVec2(x, y), 8.4f * u, C(220, 214, 190, .95f), 0, std::max(1.f, 1.2f * u));
-        dl->AddCircle(ImVec2(x, y), 5.2f * u, C(sr * .7f, sg * .9f, sb * .8f, .7f), 0, std::max(1.f, .8f * u));
-        dl->AddCircleFilled(ImVec2(x, y), 2.6f * u, C(sr, sg, sb, 1.f));
+        dl->AddCircle(ImVec2(x, y), 6.9f * u, C(220, 214, 190, .95f), 0, std::max(1.f, 1.2f * u));
+        dl->AddCircle(ImVec2(x, y), 4.3f * u, C(sr * .7f, sg * .9f, sb * .8f, .7f), 0, std::max(1.f, .8f * u));
+        dl->AddCircleFilled(ImVec2(x, y), 2.2f * u, C(sr, sg, sb, 1.f));
         dl->AddCircleFilled(ImVec2(x - .7f * u, y - .8f * u), .9f * u, C(255, 255, 255, .6f));
     }
     // ---- stamina
     if (H.st_ok) {
-        const float sy = y + 19 * u, sf = std::clamp(H.st / std::max(1.f, H.st_max), 0.f, 1.f);
+        const float sy = y + 14 * u, sf = std::clamp(H.st / std::max(1.f, H.st_max), 0.f, 1.f);
         const float sx0 = x + 12 * u, sx1 = sx0 + full, se = sx0 + full * sf;
         const bool spent = sf < .995f, empty = sf < .06f;
         const float ef = empty ? (float)std::sin(sec * 9) * .5f + .5f : 0.f;
@@ -735,11 +850,11 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         }
         // the diamond; spent: wings at its sides, and when empty it blinks red
         const float wing = spent ? std::clamp(1.f - sf, 0.f, 1.f) : 0.f;
-        const ImVec2 dm[4] = {ImVec2(x, sy - 7.5f * u), ImVec2(x + 7.5f * u, sy), ImVec2(x, sy + 7.5f * u), ImVec2(x - 7.5f * u, sy)};
+        const ImVec2 dm[4] = {ImVec2(x, sy - 6.2f * u), ImVec2(x + 6.2f * u, sy), ImVec2(x, sy + 6.2f * u), ImVec2(x - 6.2f * u, sy)};
         dl->AddConvexPolyFilled(dm, 4, C(12, 14, 12, .92f));
         if (wing > 0)
             for (int sd = -1; sd <= 1; sd += 2) {
-                const ImVec2 w3[3] = {ImVec2(x + sd * 7.5f * u, sy), ImVec2(x + sd * (7.5f + 7 * wing) * u, sy - 3.2f * u * wing), ImVec2(x + sd * (7.5f + 7 * wing) * u, sy + 3.2f * u * wing)};
+                const ImVec2 w3[3] = {ImVec2(x + sd * 6.2f * u, sy), ImVec2(x + sd * (6.2f + 7 * wing) * u, sy - 3.2f * u * wing), ImVec2(x + sd * (6.2f + 7 * wing) * u, sy + 3.2f * u * wing)};
                 dl->AddConvexPolyFilled(w3, 3, C(214, 204, 170, .8f));
             }
         dl->AddQuad(dm[0], dm[1], dm[2], dm[3], C(220, 214, 190, .95f), lw);
@@ -748,7 +863,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     }
     // ---- sharpness: a silver blade, curved at the tip, filled in the level's colour
     if (H.sh_ok && H.sh_level >= 0) {
-        const float kx0 = x + 30 * u, kw = 112 * u, kh = 10 * u, ky = y + 38 * u;
+        const float kx0 = kgx + 20 * u, kw = 112 * u, kh = 10 * u, ky = kgy + 7 * u;
         const float kf = std::clamp((float)H.sh / std::max(1, H.sh_max), 0.f, 1.f);
         if (A.sh >= 0 && H.sh < A.sh) A.old_sh = std::max(A.old_sh * (A.sh_ns && now - A.sh_ns < 600000000ull ? 1.f : 0.f), (float)A.sh / std::max(1, H.sh_max)), A.sh_ns = now;
         A.sh = H.sh;
@@ -790,25 +905,8 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddCircle(ImVec2(kx - 16 * u, ky + kh * .5f), 2.7f * u, C(220, 226, 230, .95f), 0, lw);
         dl->AddLine(ImVec2(kx, ky - 1.6f * u), ImVec2(kx, ky + kh + 1.6f * u), C(190, 196, 200, .95f), std::max(1.f, 1.3f * u));  // the guard
     }
-    // ---- the weapon's own gauge: dark red inside a bright red edge, the right end rounded
-    if (H.wg_ok) {
-        const float gx0 = x + 30 * u, gw = 80 * u, gh = 9.5f * u, gy = y + 58 * u, gf = std::clamp(H.wg / std::max(1.f, H.wg_max), 0.f, 1.f);
-        if (A.wg >= 0 && H.wg != A.wg) A.wg_ns = now;
-        A.wg = H.wg;
-        const float eg = A.wg_ns ? (float)((double)(now - A.wg_ns) / 1e9) : 9.f, full_g = gf > .985f ? (float)std::sin(sec * 4) * .5f + .5f : 0.f;
-        glow(dl, ImVec2(gx0 + gw * .5f, gy + gh * .5f), gw * .6f, gh * 1.5f, 255, 40, 50, (.12f * full_g + (eg < .5f ? .25f * (1 - eg / .5f) : 0.f)) * ha);
-        dl->AddRectFilled(ImVec2(gx0, gy), ImVec2(gx0 + gw, gy + gh), C(36, 4, 8, .94f), gh * .5f, ImDrawFlags_RoundCornersRight);
-        if (gf > 0) {
-            const float fx = gx0 + 1.4f * u + (gw - 2.8f * u) * gf;
-            dl->PushClipRect(ImVec2(gx0, gy - 1), ImVec2(fx, gy + gh + 1), true);
-            dl->AddRectFilled(ImVec2(gx0 + 1.4f * u, gy + 1.4f * u), ImVec2(gx0 + gw - 1.4f * u, gy + gh - 1.4f * u), C(176, 20, 32, 1.f), gh * .4f, ImDrawFlags_RoundCornersRight);
-            dl->AddRectFilled(ImVec2(gx0 + 1.4f * u, gy + 1.4f * u), ImVec2(gx0 + gw - 1.4f * u, gy + gh * .48f), C(255, 120, 120, .35f), gh * .3f, ImDrawFlags_RoundCornersRight);
-            dl->PopClipRect();
-        }
-        dl->AddRect(ImVec2(gx0, gy), ImVec2(gx0 + gw, gy + gh), C(0, 0, 0, .8f), gh * .5f, ImDrawFlags_RoundCornersRight, 2.6f * u);
-        dl->AddRect(ImVec2(gx0, gy), ImVec2(gx0 + gw, gy + gh), C(196, 56, 62, .95f), gh * .5f, ImDrawFlags_RoundCornersRight, std::max(1.f, 1.2f * u));
-        dl->AddCircle(ImVec2(gx0 - 9 * u, gy + gh * .5f), 2.2f * u, C(190, 120, 120, .7f), 0, lw);
-    }
+    // ---- the weapon's own gauge (each weapon has its own design)
+    if (H.wg_ok || H.weapon == 8 || H.weapon == 10) weapon_hud(dl, H, kgx, kgy + 26 * u, u, now, ha);
 }
 
 // The bars (MH4U's hunt_bars_layout and hunt_bars_draw): at their own place, from the top, the right end left of the
@@ -850,6 +948,7 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
     dl->PushClipRect(ImVec2(p.x0, p.y0), ImVec2(p.x0 + p.w, p.y0 + p.h), true);
     for (int i = 0; i < v.nbar; i++, y += bh + gap) {
         const HuntBar &b = v.bar[i];
+        if (b.state) status_dots(dl, x + 4 * u, wilds ? y + 1 * u : y - 3 * u, u, b.state, now);
         if (wilds) {
             bar_wilds(dl, font, digit_font(), x, y + 19.f * u, bw, u, i, b, now);
             continue;
@@ -944,16 +1043,33 @@ extern "C" void hunt_overlay_draw(float w, float h) {
     HuntView v;
     bool editing, any = what(&v, &editing);
     g_drawn = key_of(any, editing, v, w, h);
-    if (!g_drawn) return;
+    if (!g_drawn) {
+        g_hunter_hud_replace = 0;
+        return;
+    }
     const Pic p = picture(w, h);
     const uint64_t now = plat_now_ns();
     ImDrawList *dl = ImGui::GetBackgroundDrawList();  // (under the touch controls and the menus, as the FPS plate)
     if (v.nbar) bars(dl, v, p, w, h, now);
-    if (v.hunter.hp_ok && v.hunter_hud) {
-        float z[4];
+    if (v.hunter.hp_ok && v.hunter_hud) {  // (in the game's own place and length; its parts are not drawn then)
+        float z[4], gz[4];
         const float u = p.h / 720.f;
-        if (part_box(HP_BARS, p, w, h, z)) hunter_hud(dl, v.hunter, z[0] + 14 * u, z[1] + 16 * u, 300 * u, u, now);
-    }
+        int mask = 0;
+        if (part_box(HP_BARS, p, w, h, z)) {
+            const bool gauges = v.hunter.sh_ok && part_box(HP_GAUGES, p, w, h, gz) && (v.hunter.wg_ok || v.hunter.weapon == 3 || v.hunter.weapon == 7);
+            if (!gauges) gz[0] = z[0] + 8 * u, gz[1] = z[1] + 28 * u;
+            const bool st = v.hunter.st_ok;
+            if (st) mask |= 1 << HP_BARS;
+            if (gauges) mask |= 1 << HP_GAUGES;
+            if (st) {
+                HuntHunter hh = v.hunter;
+                if (!gauges) hh.sh_ok = false, hh.wg_ok = false;
+                hunter_hud(dl, hh, z[0] + 8 * u, z[1] + 12 * u, (z[2] - z[0]) - 40 * u, gz[0], gz[1], u, now);
+            }
+        }
+        g_hunter_hud_replace = mask;
+    } else
+        g_hunter_hud_replace = 0;
     if (v.nnum) numbers(dl, v, p, h, now);
     static int cost = -1;  // ((debug) MHGU_HUNT_COST=1: this drawing's time too, every 10 s, as huntaids.c's step)
     if (cost < 0) cost = getenv("MHGU_HUNT_COST") && atoi(getenv("MHGU_HUNT_COST")) > 0;

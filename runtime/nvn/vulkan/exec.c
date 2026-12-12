@@ -5390,6 +5390,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                             }
                         }
                     }
+                    if (part >= 0 && (g_hunter_hud_replace >> part & 1)) hud_hidden = true;  // (the Hunter HUD draws it)
                     if (window_piece) hud_window_piece(new_pos_x, new_pos_y);
                     {  // (a part moved from the game's place: where it went, and not drawn while it lies on a menu's window)
                         // (the touch arrangement moves all but the minimap)
