@@ -1096,10 +1096,10 @@ static size_t pipeline_cache_write(void) {
 
 // An Adreno on a Vulkan 1.1 driver (seen: Adreno 710, 1.1.128) shows the 3D picture repeated in a grid over the screen with
 // a small 3D picture and no MSAA, in a hunt; with 2x it is right (the report's own test: 894x402). Why is not known and no
-// device here does it, so those drivers keep 2x below 720 lines, and nothing else changes
+// device here does it, so those drivers keep 2x up to 720 lines, and nothing else changes
 // [Performance] AdrenoFix Off: never (an Adreno 610 on 1.1.128 was dark and flickering with it, at 40 to 70%; and 2x costs)
 static uint32_t msaa_floor(uint32_t s) {
-    if (s > 1 || g_vk.api12 || !vk_gpu_adreno() || g_config.render_h >= 720 || !(g_vk.msaa_counts & 2)) return s;
+    if (s > 1 || g_vk.api12 || !vk_gpu_adreno() || g_config.render_h > 720 || !(g_vk.msaa_counts & 2)) return s;  // (720 lines too: a Redmi's Adreno 613 on 1.1 drew the UI's glyph sheet in a grid over the hub at 1640x720)
     if (g_config.adreno_fix) {
         static bool said;
         if (!said) LOG("[vk] MSAA as set: AdrenoFix is off (this driver may repeat a small picture without MSAA)\n");
