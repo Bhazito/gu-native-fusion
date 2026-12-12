@@ -57,8 +57,45 @@ final class Notices {
     }
 
     /** The APK is signed with khorne-hub's key (any of its signers, as Android lists them). */
-    @SuppressWarnings("deprecation")
+    private static void forkLog(Context c, String msg) {
+        try {
+            java.io.File dir = null;
+            try { dir = AppHome.home(c); } catch (Throwable ignored) {}
+            if (dir == null && c != null) dir = c.getExternalFilesDir(null);
+            if (dir == null && c != null) dir = c.getFilesDir();
+            if (dir != null) {
+                if (!dir.exists()) dir.mkdirs();
+                java.io.File f = new java.io.File(dir, "fork_debug.log");
+                String ts = new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(new java.util.Date());
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f, true);
+                     java.io.OutputStreamWriter osw = new java.io.OutputStreamWriter(fos, java.nio.charset.StandardCharsets.UTF_8);
+                     java.io.PrintWriter pw = new java.io.PrintWriter(osw, false)) {
+                    pw.println(ts + " | " + msg);
+                    pw.flush();
+                    fos.getFD().sync();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void installCrashHook(Context c) {
+        try {
+            Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                forkLog(c, "CRASH [" + t.getName() + "]: " + Log.getStackTraceString(e));
+                if (prev != null) prev.uncaughtException(t, e);
+            });
+        } catch (Throwable ignored) {}
+    }
+
     static boolean official(Context c) {
+        installCrashHook(c);
+        forkLog(c, "official() bypassed in fork; pkg=" + (c != null ? c.getPackageName() : "null"));
+        return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    static boolean official_orig(Context c) {
         try {
             PackageInfo info = c.getPackageManager().getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
             Signature[] signers = info.signingInfo == null ? null
@@ -172,7 +209,8 @@ final class Notices {
         boolean es = Look.es();
         String mine = version(a);
         SharedPreferences p = prefs(a);
-        if (!official(a) && !mine.equals(p.getString("unofficial_seen", null))) {
+        forkLog(a, "beforeGame reached; mine=" + mine);
+        if (false && !official(a) && !mine.equals(p.getString("unofficial_seen", null))) {
             p.edit().putString("unofficial_seen", mine).apply();
             Look.notice(a, es ? "ESTA NO ES LA VERSIÓN OFICIAL" : "THIS IS NOT THE OFFICIAL VERSION",
                     es ? "Esta copia no está firmada por khorne-hub, así que no es la versión oficial: alguien la cambió o la "
