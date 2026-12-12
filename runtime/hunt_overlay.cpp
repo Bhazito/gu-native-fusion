@@ -628,6 +628,7 @@ void pill(ImDrawList *dl, float x, float y, float w, float h, float f, int r, in
         dl->AddRectFilled(ImVec2(x + 1.2f * u, y + 1.2f * u), ImVec2(x + w - 1.2f * u, y + h * .5f), rgba(std::min(255, r + 70), std::min(255, g + 70), std::min(255, b + 70), .5f * ha), h * .3f);
         dl->PopClipRect();
     }
+    dl->AddRect(ImVec2(x + 1.8f * u, y + 1.8f * u), ImVec2(x + w - 1.8f * u, y + h - 1.8f * u), rgba(std::min(255, r + 60), std::min(255, g + 60), std::min(255, b + 60), .45f * ha), h * .4f, 0, std::max(1.f, .8f * u));
     dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), rgba(0, 0, 0, .8f * ha), h * .5f, 0, 2.6f * u);
     dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), rgba(std::min(255, r + 40), std::min(255, g + 40), std::min(255, b + 40), .95f * ha), h * .5f, 0, std::max(1.f, 1.1f * u));
 }
@@ -727,7 +728,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     const float lx0 = x + 12 * u, lx1 = lx0 + full, xe = lx0 + full * fr;
     const bool low = fr < .3f;
     const float beat = low ? std::pow((float)std::sin(sec * 5.2) * .5f + .5f, 3.f) : 0.f;
-    const int sr = low ? 255 : 72, sg = low ? 118 : 230, sb = low ? 86 : 124;
+    const int sr = low ? 255 : 50, sg = low ? 118 : 226, sb = low ? 86 : 112;
     const float lw = std::max(1.f, u);
     // the dark edge beyond the fill
     dl->AddLine(ImVec2(xe, y), ImVec2(lx1, y), C(0, 8, 6, .5f), 3.4f * u);
@@ -807,6 +808,10 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddCircle(ImVec2(x, y), 4.3f * u, C(sr * .7f, sg * .9f, sb * .8f, .7f), 0, std::max(1.f, .8f * u));
         dl->AddCircleFilled(ImVec2(x, y), 2.2f * u, C(sr, sg, sb, 1.f));
         dl->AddCircleFilled(ImVec2(x - .7f * u, y - .8f * u), .9f * u, C(255, 255, 255, .6f));
+        { const ImVec2 dt[4] = {ImVec2(x, y - 12.6f * u), ImVec2(x + 1.6f * u, y - 10.6f * u), ImVec2(x, y - 8.8f * u), ImVec2(x - 1.6f * u, y - 10.6f * u)};
+          dl->AddConvexPolyFilled(dt, 4, C(214, 208, 182, .95f));
+          dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y - 1.6f * u), C(180, 176, 156, .8f), std::max(1.f, .8f * u));
+          dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y + 1.6f * u), C(180, 176, 156, .8f), std::max(1.f, .8f * u)); }
     }
     // ---- stamina
     if (H.st_ok) {
@@ -817,11 +822,16 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddLine(ImVec2(se, sy), ImVec2(sx1, sy), C(0, 8, 6, .45f), 2.6f * u);
         dl->AddLine(ImVec2(se, sy), ImVec2(sx1, sy), C(60, 54, 40, .5f), 1.1f * u);
         if (!spent) {
-            dl->AddLine(ImVec2(sx0, sy), ImVec2(se, sy), C(255, 170, 40, .16f), 7.f * u);
-            dl->AddLine(ImVec2(sx0, sy), ImVec2(se, sy), C(20, 10, 0, .65f), 3.8f * u);
-            dl->AddLine(ImVec2(sx0, sy - .5f * u), ImVec2(se, sy - .5f * u), C(244, 150, 24, 1.f), 1.6f * u);
-            dl->AddLine(ImVec2(sx0, sy + .6f * u), ImVec2(se, sy + .6f * u), C(255, 196, 64, 1.f), 1.6f * u);
-            dl->AddLine(ImVec2(sx0, sy - .3f * u), ImVec2(se, sy - .3f * u), C(255, 238, 170, .6f), std::max(1.f, .6f * u));
+            const float rl = std::min(se - sx0, 46 * u), sxr = sx0 + rl;  // (it fades in from the left, over a thin grey track)
+            dl->AddLine(ImVec2(sx0, sy), ImVec2(sxr, sy), C(78, 84, 74, .8f), 1.2f * u);
+            dl->AddLine(ImVec2(sxr, sy), ImVec2(se, sy), C(255, 170, 40, .16f), 7.f * u);
+            dl->AddLine(ImVec2(sxr, sy), ImVec2(se, sy), C(20, 10, 0, .6f), 3.8f * u);
+            RibbonPt rr[9];
+            for (int i = 0; i < 9; i++) rr[i] = {ImVec2(sx0 + rl * i / 8.f, sy), (1.7f + .5f * i / 8.f) * u, std::pow(i / 8.f, 1.4f)};
+            ribbon(dl, rr, 9, 255, 176, 28, 1.f * ha, 0.f, 1.f);
+            dl->AddLine(ImVec2(sxr, sy - .5f * u), ImVec2(se, sy - .5f * u), C(246, 152, 22, 1.f), 1.7f * u);
+            dl->AddLine(ImVec2(sxr, sy + .6f * u), ImVec2(se, sy + .6f * u), C(255, 190, 40, 1.f), 1.7f * u);
+            dl->AddLine(ImVec2(sxr, sy - .3f * u), ImVec2(se, sy - .3f * u), C(255, 226, 130, .55f), std::max(1.f, .6f * u));
             const float cyc = (float)std::fmod(sec + 1.7, 5.2) / 1.2f;
             if (cyc < 1.f) {
                 RibbonPt rp[5];
@@ -861,9 +871,11 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddCircleFilled(ImVec2(x, sy), 2.2f * u, C(255 - (int)(ef * 20), 200 - (int)(ef * 130), 70 - (int)(ef * 30), spent ? 1.f : .55f));
         A.st = sf;
     }
-    // ---- sharpness: a silver blade, curved at the tip, filled in the level's colour
+    // ---- sharpness: a katana-like blade as the reference draws it: a straight back, a square heel, the tip curving up to the
+    // back's end, a grey edge, a fine wavy grain along the blade, a blue mark at the fill's end, a squared guard with a
+    // notch and a ring on a rod at its left
     if (H.sh_ok && H.sh_level >= 0) {
-        const float kx0 = kgx + 20 * u, kw = 112 * u, kh = 10 * u, ky = kgy + 7 * u;
+        const float kx0 = kgx + 22 * u, kw = 126 * u, kh = 13.5f * u, ky = kgy + 7 * u;
         const float kf = std::clamp((float)H.sh / std::max(1, H.sh_max), 0.f, 1.f);
         if (A.sh >= 0 && H.sh < A.sh) A.old_sh = std::max(A.old_sh * (A.sh_ns && now - A.sh_ns < 600000000ull ? 1.f : 0.f), (float)A.sh / std::max(1, H.sh_max)), A.sh_ns = now;
         A.sh = H.sh;
@@ -872,41 +884,66 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         const float kx = kx0 + shake;
         int cr, cg, cb;
         sharp_colour(H.sh_level, &cr, &cg, &cb);
-        const ImVec2 sh[7] = {ImVec2(kx, ky), ImVec2(kx + kw - 9 * u, ky), ImVec2(kx + kw - 3.5f * u, ky + .1f * kh), ImVec2(kx + kw, ky + .38f * kh),
-                              ImVec2(kx + kw - 3.5f * u, ky + .78f * kh), ImVec2(kx + kw - 10 * u, ky + kh), ImVec2(kx, ky + kh)};
-        dl->AddConvexPolyFilled(sh, 7, C(18, 20, 22, .8f));
+        static ImVec2 sh[12];
+        int ns = 0;
+        sh[ns++] = ImVec2(kx, ky);
+        sh[ns++] = ImVec2(kx + kw, ky);
+        for (int k = 1; k <= 8; k++) {  // the tip: a curve from the back's end down to the edge
+            const float t = (float)k / 8, mt = 1 - t;
+            const ImVec2 p0(kx + kw, ky), p1(kx + kw - 1.5f * u, ky + kh * .8f), p2(kx + kw - 17 * u, ky + kh);
+            sh[ns++] = ImVec2(mt * mt * p0.x + 2 * mt * t * p1.x + t * t * p2.x, mt * mt * p0.y + 2 * mt * t * p1.y + t * t * p2.y);
+        }
+        sh[ns++] = ImVec2(kx, ky + kh);
+        dl->AddConvexPolyFilled(sh, ns, C(24, 26, 28, .82f));
         const float fe = kx + kw * kf;
         dl->PushClipRect(ImVec2(kx - 1, ky - 2 * u), ImVec2(fe, ky + kh + 2 * u), true);
-        fan_v(dl, sh, 7, ky, ky + kh, C(std::min(255, cr + 26), std::min(255, cg + 26), std::min(255, cb + 26), 1.f), C(cr * .62f, cg * .62f, cb * .66f, 1.f));
-        dl->AddLine(ImVec2(kx + 1 * u, ky + 1.1f * u), ImVec2(kx + kw - 9 * u, ky + 1.1f * u), C(255, 255, 255, .55f), std::max(1.f, .8f * u));
-        for (int k = 0; k < 34; k++) {  // the blade's fine grain
-            const float gx = kx + 5 * u + k * (kw - 22 * u) / 34.f, gy = ky + kh * (.34f + .34f * (float)((k * 37) % 7) / 7.f);
-            dl->AddLine(ImVec2(gx, gy), ImVec2(gx + (1.6f + (k % 3)) * u, gy + .2f * u), C(40, 46, 52, .34f), std::max(1.f, .65f * u));
+        // the body: a band of shade along the back, light across the middle, a grey band along the edge
+        const bool pale = H.sh_level >= 5;
+        const int tr = pale ? 214 : std::min(255, cr + 6), tg = pale ? 218 : std::min(255, cg + 6), tb = pale ? 216 : std::min(255, cb + 6);
+        for (int band = 0; band < 3; band++) {
+            const float y0 = band == 0 ? ky : band == 1 ? ky + kh * .24f : ky + kh * .84f, y1 = band == 0 ? ky + kh * .24f : band == 1 ? ky + kh * .84f : ky + kh;
+            dl->PushClipRect(ImVec2(kx - 1, y0), ImVec2(fe, y1), true);
+            const ImU32 c0 = band == 0 ? C(tr * .86f, tg * .86f, tb * .86f, 1.f) : band == 1 ? C(std::min(255, cr + 34), std::min(255, cg + 34), std::min(255, cb + 34), 1.f) : C(cr * .62f, cg * .62f, cb * .66f, 1.f);
+            fan_v(dl, sh, ns, y0, y1, c0, band == 1 ? C(cr * .94f + 12, cg * .94f + 12, cb * .94f + 12, 1.f) : c0);
+            dl->PopClipRect();
         }
-        const float cyc = (float)std::fmod(sec + .6, 4.2) / 1.0f;  // a sheen that crosses the blade
+        {  // the grain: a wavy line of the blade's temper, broken into dashes and dots
+            const float gy = ky + kh * .38f;
+            ImVec2 g[60];
+            int n = 0;
+            for (float gx = kx + 5 * u; gx < kx + kw - 14 * u && n < 60; gx += 2.1f * u) g[n++] = ImVec2(gx, gy + (float)std::sin((gx - kx) / (6.5f * u)) * 1.2f * u + (float)std::sin((gx - kx) / (2.3f * u)) * .5f * u);
+            for (int i = 0; i + 1 < n; i++)
+                if ((i % 5) != 4) dl->AddLine(g[i], g[i + 1], C(70, 76, 80, .55f), std::max(1.f, .8f * u));
+            for (int i = 2; i < n; i += 7) dl->AddCircleFilled(ImVec2(g[i].x, g[i].y + 2.4f * u), .6f * u, C(90, 96, 100, .5f));
+        }
+        const float cyc = (float)std::fmod(sec + .6, 4.2) / 1.0f;  // a sheen that crosses the blade now and then
         if (cyc < 1.f) {
             const float cx = kx + kw * smooth01(cyc);
-            RibbonPt rp[2] = {{ImVec2(cx + 3 * u, ky), 5.5f * u, 1.f}, {ImVec2(cx - 3 * u, ky + kh), 5.5f * u, 1.f}};
-            ribbon(dl, rp, 2, 255, 255, 255, .42f * ha, 1.f, 0.f);
+            RibbonPt rp[2] = {{ImVec2(cx + 4 * u, ky), 6.f * u, 1.f}, {ImVec2(cx - 4 * u, ky + kh), 6.f * u, 1.f}};
+            ribbon(dl, rp, 2, 255, 255, 255, .5f * ha, 1.f, 0.f);
         }
         dl->PopClipRect();
         if (es < .6f && A.old_sh > kf) {  // sharpness lost: the lost part flashes white and fades
             const float a = 1.f - es / .6f, ox = kx + kw * std::min(1.f, A.old_sh);
             dl->PushClipRect(ImVec2(fe, ky - 2 * u), ImVec2(ox, ky + kh + 2 * u), true);
-            fan_v(dl, sh, 7, ky, ky + kh, C(255, 255, 255, .9f * a), C(255, 220, 200, .55f * a));
+            fan_v(dl, sh, ns, ky, ky + kh, C(255, 255, 255, .9f * a), C(255, 220, 200, .55f * a));
             dl->PopClipRect();
         }
-        dl->AddPolyline(sh, 7, C(10, 12, 14, .95f), ImDrawFlags_Closed, 2.4f * u);
-        dl->AddPolyline(sh, 7, C(176, 182, 188, .95f), ImDrawFlags_Closed, std::max(1.f, .9f * u));
-        dl->AddLine(ImVec2(fe, ky - 1.5f * u), ImVec2(fe, ky + kh + 1.5f * u), C(50, 110, 255, 1.f), std::max(1.5f, 1.8f * u));
-        dl->AddLine(ImVec2(kx - 16 * u, ky + kh * .5f), ImVec2(kx, ky + kh * .5f), C(10, 12, 14, .8f), std::max(2.f, 2.4f * u));
-        dl->AddLine(ImVec2(kx - 16 * u, ky + kh * .5f), ImVec2(kx, ky + kh * .5f), C(180, 186, 190, .95f), lw);
-        dl->AddCircle(ImVec2(kx - 16 * u, ky + kh * .5f), 2.7f * u, C(10, 12, 14, .8f), 0, 2.4f * u);
-        dl->AddCircle(ImVec2(kx - 16 * u, ky + kh * .5f), 2.7f * u, C(220, 226, 230, .95f), 0, lw);
-        dl->AddLine(ImVec2(kx, ky - 1.6f * u), ImVec2(kx, ky + kh + 1.6f * u), C(190, 196, 200, .95f), std::max(1.f, 1.3f * u));  // the guard
+        dl->AddPolyline(sh, ns, C(8, 10, 10, .9f), ImDrawFlags_Closed, 3.4f * u);
+        dl->AddPolyline(sh, ns, C(128, 134, 128, 1.f), ImDrawFlags_Closed, std::max(1.4f, 1.9f * u));
+        dl->AddLine(ImVec2(fe, ky - 1.8f * u), ImVec2(fe, ky + kh + 1.2f * u), C(30, 90, 255, 1.f), std::max(1.5f, 2.1f * u));
+        // the guard: a dark squared piece taller than the blade, a notch on top; a rod with a ring to its left
+        const float gl = kx - 5.5f * u;
+        dl->AddRectFilled(ImVec2(gl, ky - 2.6f * u), ImVec2(kx + .5f * u, ky + kh + 2.6f * u), C(60, 64, 62, 1.f), 1.2f * u);
+        dl->AddRect(ImVec2(gl, ky - 2.6f * u), ImVec2(kx + .5f * u, ky + kh + 2.6f * u), C(150, 156, 150, 1.f), 1.2f * u, 0, std::max(1.f, 1.1f * u));
+        dl->AddRectFilled(ImVec2(gl + 1.2f * u, ky - 4.4f * u), ImVec2(kx - 1.2f * u, ky - 2.4f * u), C(60, 64, 62, 1.f), .8f * u);
+        dl->AddLine(ImVec2(gl - 14 * u, ky + kh * .5f), ImVec2(gl, ky + kh * .5f), C(10, 12, 12, .85f), std::max(2.f, 2.4f * u));
+        dl->AddLine(ImVec2(gl - 14 * u, ky + kh * .5f), ImVec2(gl, ky + kh * .5f), C(176, 182, 176, 1.f), std::max(1.f, 1.1f * u));
+        dl->AddCircle(ImVec2(gl - 15.5f * u, ky + kh * .5f), 2.7f * u, C(8, 10, 10, .85f), 0, 2.6f * u);
+        dl->AddCircle(ImVec2(gl - 15.5f * u, ky + kh * .5f), 2.7f * u, C(214, 220, 214, 1.f), 0, std::max(1.f, 1.1f * u));
     }
     // ---- the weapon's own gauge (each weapon has its own design)
-    if (H.wg_ok || H.weapon == 8 || H.weapon == 10) weapon_hud(dl, H, kgx, kgy + 26 * u, u, now, ha);
+    if (H.wg_ok || H.weapon == 8 || H.weapon == 10) weapon_hud(dl, H, kgx + 22 * u, kgy + 30 * u, u, now, ha);
 }
 
 // The bars (MH4U's hunt_bars_layout and hunt_bars_draw): at their own place, from the top, the right end left of the

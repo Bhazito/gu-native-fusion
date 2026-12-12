@@ -306,6 +306,15 @@ static void hit_part(Cpu *c) {
     int p = -1;
     for (int i = 0; i < (int)(sizeof PATHS / sizeof PATHS[0]); i++)
         if (PATHS[i].lr == lr) p = i;
+    if (p < 0 && total > 0) {  // (a call of 0x29d6f8 from a place this has no path for: a weapon's mod, say; its numbers show plain)
+        static int unknown;
+        if (unknown++ < 40) {
+            float s0[8];
+            for (int i = 0; i < 8; i++) s0[i] = LDF(c->r[13] + 0x40 + 4 * (uint32_t)i);
+            LOG("[hunt] hit of %d on %08x from an unknown place, lr %08x, cur.on %d, vfp s16..s26: %g %g %g %g %g %g, sp+0x40..: %g %g %g %g\n", total, en, lr,
+                g_cur.on, (double)c->v.f[16], (double)c->v.f[18], (double)c->v.f[20], (double)c->v.f[22], (double)c->v.f[24], (double)c->v.f[26], (double)s0[0], (double)s0[4], (double)s0[5], (double)s0[7]);
+        }
+    }
     if (g_cur.on && en == g_cur.en && total > 0 && p >= 0 && g_nhit < HITS) {
         float raw = PATHS[p].raw >= 0 ? c->v.f[PATHS[p].raw] : (float)total;
         float elem = PATHS[p].elem >= 0 ? c->v.f[PATHS[p].elem] : 0.0f;
@@ -329,7 +338,8 @@ static void hit_part(Cpu *c) {
                                                                               : HUNT_HIT_NORMAL;
         if (g_cur.place) memcpy(h->p, g_cur.p, sizeof h->p);
         else body_middle(en, LD32(en + EN_INFO), h->p);
-        if (g_log > 0)
+        static int auto_log;  // (the first hits are always logged: what a play's log needs to tell the critical read from a hit not read)
+        if (g_log > 0 || auto_log++ < 80)
             LOG("[hunt] hit on %08x: %d (raw %.1f, element %.1f of %x), zone %d, critical %.2f, flags %08x, kind %d by %08x: %s\n",
                 en, total, raw, elem, g_cur.elements, h->zone, crit, g_cur.flags, g_cur.by, lr,
                 (const char *[]){"plain", "normal", "a weak point", "hard", "fixed"}[h->kind]);
