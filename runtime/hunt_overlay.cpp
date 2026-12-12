@@ -442,6 +442,14 @@ void bone_line(ImDrawList *dl, const ImVec2 *pts, int n, float a, float w) {
 }
 
 // A monster in another zone is drawn fainter (`a`)
+// Text that reads over any scene: a soft dark halo, a dark outline, then the letters (white names vanish on pale scenery)
+void legible(ImDrawList *dl, ImFont *font, float size, ImVec2 at, ImU32 col, const char *text, float a) {
+    static const float DX[8] = {1, .7071f, 0, -.7071f, -1, -.7071f, 0, .7071f}, DY[8] = {0, .7071f, 1, .7071f, 0, -.7071f, -1, -.7071f};
+    for (int k = 0; k < 8; k++) dl->AddText(font, size, ImVec2(at.x + DX[k] * size * .16f, at.y + DY[k] * size * .16f), rgba(0, 0, 0, .32f * a), text);
+    for (int k = 0; k < 8; k++) dl->AddText(font, size, ImVec2(at.x + DX[k] * size * .075f, at.y + DY[k] * size * .075f), rgba(0, 0, 0, .92f * a), text);
+    dl->AddText(font, size, at, col, text);
+}
+
 // Coloured dots over a monster's name for what it suffers (poison purple, paralysis yellow, sleep blue, stun orange, blast
 // pink, tired teal) and a red pulsing one for its rage
 void status_dots(ImDrawList *dl, float x, float y, float u, unsigned st, uint64_t now) {
@@ -514,8 +522,7 @@ void bar_wilds(ImDrawList *dl, ImFont *font, ImFont *digits, float x, float cy, 
     const float nw = fit_name(font, ns, b.name, (x1 - x0) * .5f, name, sizeof name);
     if (nw > 0) {
         const ImVec2 at(x0 + 2 * u, cy - 7 * u - ns * .86f);
-        dl->AddText(font, ns, ImVec2(at.x + ns * .06f, at.y + ns * .07f), rgba(0, 0, 0, .8f * a), name);
-        dl->AddText(font, ns, at, rgba(238, 232, 214, a), name);
+        legible(dl, font, ns, at, rgba(238, 232, 214, a), name, a);
     }
     char t[40];
     std::snprintf(t, sizeof t, "%d / %d", b.hp, b.max);
@@ -559,24 +566,21 @@ void bar_video(ImDrawList *dl, ImFont *font, ImFont *digits, float x, float y, f
     char name[64];
     if (fit_name(font, ns, b.name, (x1 - x0) * .6f, name, sizeof name) > 0) {
         const ImVec2 at(x0 + 1 * u, y + 1 * u);
-        dl->AddText(font, ns, ImVec2(at.x + ns * .07f, at.y + ns * .07f), rgba(0, 0, 0, .75f * a), name);
-        dl->AddText(font, ns, at, rgba(222, 226, 230, a), name);
+        legible(dl, font, ns, at, rgba(236, 240, 244, a), name, a);
     }
     char cur[16], mx[24];
     std::snprintf(cur, sizeof cur, "%d", b.hp);
     std::snprintf(mx, sizeof mx, " / %d", b.max);
     const float hy = y + 1 * u + ns + 1.5f * u;
     const ImVec2 cs = digits->CalcTextSizeA(ds, 1e9f, 0, cur);
-    dl->AddText(digits, ds, ImVec2(x0 + 1 * u + ds * .07f, hy + ds * .07f), rgba(0, 0, 0, .7f * a), cur);
-    dl->AddText(digits, ds, ImVec2(x0 + 1 * u, hy), rgba(204, 208, 212, a), cur);
-    dl->AddText(digits, ds, ImVec2(x0 + 1 * u + cs.x, hy), rgba(128, 134, 140, a), mx);
+    legible(dl, digits, ds, ImVec2(x0 + 1 * u, hy), rgba(232, 236, 240, a), cur, a);
+    legible(dl, digits, ds, ImVec2(x0 + 1 * u + cs.x, hy), rgba(170, 176, 184, a), mx, a);
     char pc[8];
     std::snprintf(pc, sizeof pc, "%d", (int)(fr * 100.f + .5f));
     const ImVec2 ps = digits->CalcTextSizeA(ds, 1e9f, 0, pc), ss = digits->CalcTextSizeA(ds * .8f, 1e9f, 0, " %");
     const float px = x1 - ps.x - ss.x;
-    dl->AddText(digits, ds, ImVec2(px + ds * .07f, hy + ds * .07f), rgba(0, 0, 0, .7f * a), pc);
-    dl->AddText(digits, ds, ImVec2(px, hy), rgba(214, 218, 222, a), pc);
-    dl->AddText(digits, ds * .8f, ImVec2(px + ps.x, hy + ds * .15f), rgba(128, 134, 140, a), " %");
+    legible(dl, digits, ds, ImVec2(px, hy), rgba(232, 236, 240, a), pc, a);
+    legible(dl, digits, ds * .8f, ImVec2(px + ps.x, hy + ds * .15f), rgba(170, 176, 184, a), " %", a);
 }
 
 // ---- the hunter's HUD as Monster Hunter Wilds draws it (HunterHud). Health: two thin strands of green that weave about each
@@ -728,7 +732,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     const float lx0 = x + 12 * u, lx1 = lx0 + full, xe = lx0 + full * fr;
     const bool low = fr < .3f;
     const float beat = low ? std::pow((float)std::sin(sec * 5.2) * .5f + .5f, 3.f) : 0.f;
-    const int sr = low ? 255 : 50, sg = low ? 118 : 226, sb = low ? 86 : 112;
+    const int sr = low ? 255 : 34, sg = low ? 118 : 226, sb = low ? 86 : 84;
     const float lw = std::max(1.f, u);
     // a soft shade behind the whole cluster so it reads over any scene
     if (H.sh_ok || H.st_ok) glow(dl, ImVec2(x + 100 * u, y + (H.wg_ok ? 38 : 28) * u), 130 * u, (H.wg_ok ? 52 : 40) * u, 0, 0, 0, .38f * ha);
@@ -792,9 +796,13 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddLine(ImVec2(xe, y - 6.5f * u), ImVec2(xe, y + 6.5f * u), C(0, 10, 6, .6f), std::max(2.f, 3.2f * u));
         dl->AddLine(ImVec2(xe, y - 6 * u), ImVec2(xe, y + 6 * u), C(sr, sg, sb, 1.f), std::max(1.f, 1.5f * u));
     }
-    for (int k = 0; k < 2; k++) {  // the two rings at the far end
-        dl->AddCircle(ImVec2(lx1 + (5 + 6 * k) * u, y), 2.9f * u, C(0, 10, 6, .6f), 0, 2.6f * u);
-        dl->AddCircle(ImVec2(lx1 + (5 + 6 * k) * u, y), 2.9f * u, C(214, 208, 180, .9f), 0, lw);
+    {  // the far end: a thin upright tick and a small stem with a flare, as the reference ends its lines
+        const float ex = lx1 + 2 * u;
+        dl->AddLine(ImVec2(ex, y - 7 * u), ImVec2(ex, y + 7 * u), C(0, 0, 0, .6f), std::max(2.f, 2.6f * u));
+        dl->AddLine(ImVec2(ex, y - 6.4f * u), ImVec2(ex, y + 6.4f * u), C(220, 214, 190, .9f), std::max(1.f, 1.1f * u));
+        dl->AddLine(ImVec2(ex, y), ImVec2(ex + 7 * u, y), C(200, 196, 176, .8f), std::max(1.f, .9f * u));
+        const ImVec2 fl[4] = {ImVec2(ex + 7 * u, y - 2.4f * u), ImVec2(ex + 10 * u, y), ImVec2(ex + 7 * u, y + 2.4f * u), ImVec2(ex + 5.4f * u, y)};
+        dl->AddConvexPolyFilled(fl, 4, C(214, 208, 184, .9f));
     }
     // ---- the emblem: a dark disc, a pale ring with points around it, the health's mark in the middle (flashes red when hit)
     {
@@ -830,14 +838,14 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         if (!spent) {
             const float rl = std::min(se - sx0, 46 * u), sxr = sx0 + rl;  // (it fades in from the left, over a thin grey track)
             dl->AddLine(ImVec2(sx0, sy), ImVec2(sxr, sy), C(78, 84, 74, .8f), 1.2f * u);
-            dl->AddLine(ImVec2(sxr, sy), ImVec2(se, sy), C(255, 170, 40, .16f), 7.f * u);
-            dl->AddLine(ImVec2(sxr, sy), ImVec2(se, sy), C(20, 10, 0, .6f), 3.8f * u);
+            dl->AddLine(ImVec2(sxr, sy), ImVec2(se, sy), C(255, 224, 30, .16f), 7.f * u);
+            dl->AddLine(ImVec2(sxr, sy), ImVec2(se, sy), C(20, 16, 0, .6f), 3.8f * u);
             RibbonPt rr[9];
             for (int i = 0; i < 9; i++) rr[i] = {ImVec2(sx0 + rl * i / 8.f, sy), (2.1f + .5f * i / 8.f) * u, std::pow(i / 8.f, 1.1f)};
-            ribbon(dl, rr, 9, 255, 176, 28, 1.f * ha, 0.f, 1.f);
-            dl->AddLine(ImVec2(sxr, sy - .5f * u), ImVec2(se, sy - .5f * u), C(246, 152, 22, 1.f), 1.7f * u);
-            dl->AddLine(ImVec2(sxr, sy + .6f * u), ImVec2(se, sy + .6f * u), C(255, 190, 40, 1.f), 1.7f * u);
-            dl->AddLine(ImVec2(sxr, sy - .3f * u), ImVec2(se, sy - .3f * u), C(255, 226, 130, .55f), std::max(1.f, .6f * u));
+            ribbon(dl, rr, 9, 252, 224, 22, 1.f * ha, 0.f, 1.f);
+            dl->AddLine(ImVec2(sxr, sy - .5f * u), ImVec2(se, sy - .5f * u), C(236, 200, 8, 1.f), 1.7f * u);
+            dl->AddLine(ImVec2(sxr, sy + .6f * u), ImVec2(se, sy + .6f * u), C(255, 232, 36, 1.f), 1.7f * u);
+            dl->AddLine(ImVec2(sxr, sy - .3f * u), ImVec2(se, sy - .3f * u), C(255, 250, 160, .6f), std::max(1.f, .6f * u));
             const float cyc = (float)std::fmod(sec + 1.7, 5.2) / 1.2f;
             if (cyc < 1.f) {
                 RibbonPt rp[5];
@@ -852,17 +860,20 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
                 const float t = (float)i / M;
                 rp[i] = {ImVec2(sx0 + (se - sx0) * t, sy), (.9f + 1.5f * t) * u, std::pow(t, 1.5f)};
             }
-            ribbon(dl, rp, M + 1, 255, 176, 40, .95f * ha, 0.f, 1.f);
-            ribbon(dl, rp, M + 1, 255, 228, 140, .8f * ha, 0.f, 1.f);
+            ribbon(dl, rp, M + 1, 252, 222, 30, .95f * ha, 0.f, 1.f);
+            ribbon(dl, rp, M + 1, 255, 248, 150, .8f * ha, 0.f, 1.f);
             if (sf > .01f) {
                 const ImVec2 ah[3] = {ImVec2(se + 4.5f * u, sy), ImVec2(se - 1 * u, sy - 3.8f * u), ImVec2(se - 1 * u, sy + 3.8f * u)};
                 dl->AddConvexPolyFilled(ah, 3, C(255, 222, 110, 1.f));
                 glow(dl, ImVec2(se, sy), 7 * u, 5 * u, 255, 190, 60, .35f * ha);
             }
         }
-        for (int k = 0; k < 2; k++) {
-            dl->AddCircle(ImVec2(sx1 + (5 + 6 * k) * u, sy), 2.9f * u, C(0, 10, 6, .6f), 0, 2.6f * u);
-            dl->AddCircle(ImVec2(sx1 + (5 + 6 * k) * u, sy), 2.9f * u, C(214, 204, 170, .9f), 0, lw);
+        {
+            const float ex = sx1 + 2 * u;
+            dl->AddLine(ImVec2(ex, sy - 6 * u), ImVec2(ex, sy + 6 * u), C(0, 0, 0, .6f), std::max(2.f, 2.6f * u));
+            dl->AddLine(ImVec2(ex, sy - 5.4f * u), ImVec2(ex, sy + 5.4f * u), C(255, 232, 60, .95f), std::max(1.f, 1.1f * u));
+            const ImVec2 fl[4] = {ImVec2(ex + 3 * u, sy - 2.2f * u), ImVec2(ex + 6.2f * u, sy), ImVec2(ex + 3 * u, sy + 2.2f * u), ImVec2(ex + 1.6f * u, sy)};
+            dl->AddConvexPolyFilled(fl, 4, C(214, 208, 184, .9f));
         }
         // the diamond; spent: wings at its sides, and when empty it blinks red
         const float wing = spent ? std::clamp(1.f - sf, 0.f, 1.f) : 0.f;
@@ -1019,8 +1030,7 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
         if (nw > 0) {
             const ImVec2 ns = font->CalcTextSizeA(text, 1e9f, 0, name);
             const ImVec2 at(x + pad, y + bh * .5f - ns.y * .5f);
-            dl->AddText(font, text, ImVec2(at.x + text * .05f, at.y + text * .06f), alpha_of(IM_COL32(0, 0, 0, 200), a), name);
-            dl->AddText(font, text, at, alpha_of(kInk, a), name);
+            legible(dl, font, text, at, alpha_of(kInk, a), name, a);
         }
         dl->AddRectFilled(ImVec2(t0.x - l, t0.y - l), ImVec2(t1.x + l, t1.y + l), alpha_of(IM_COL32(0, 0, 0, 255), a * .8f));
         dl->AddRectFilled(t0, t1, alpha_of(kDeep, a));

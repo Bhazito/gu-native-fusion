@@ -749,9 +749,91 @@ static void mon_log(uint64_t now) {
     }
 }
 
+// The rest of the HUD's sources, "[ui]" lines: the hunter's whole block (the item bar's selection, the hunting arts, the map's
+// own place), the other players' and the Palicos' objects (their health), the game's control block and the quest's. A word that
+// changes more than 20 times is left out from then on (what moves with every frame); each changed word is logged with the
+// offsets, so a play of the quest that uses the item bar, a hunting art, a Palico and the map shows where each lives
+typedef struct {
+    uint32_t base, prev[0x3400 / 4];
+    uint8_t cnt[0x3400 / 4];
+} UiWatch;
+
+static void ui_watch(UiWatch *w, const char *tag, uint32_t base, uint32_t lo, uint32_t hi, double t, int *budget) {
+    if (!sane(base)) return;
+    if (w->base != base) {
+        w->base = base;
+        memset(w->cnt, 0, sizeof w->cnt);
+        for (uint32_t o = lo; o < hi; o += 4) w->prev[o / 4] = LD32(base + o);
+        LOG("[ui] %s at %08x\n", tag, base);
+        return;
+    }
+    for (uint32_t o = lo; o < hi; o += 4) {
+        uint32_t v = LD32(base + o);
+        if (v == w->prev[o / 4]) continue;
+        w->prev[o / 4] = v;
+        if (w->cnt[o / 4] < 20 && (*budget)-- > 0) {
+            w->cnt[o / 4]++;
+            LOG("[ui] t=%.2f %s+%04x -> %08x (s16 %d,%d | float %g)\n", t, tag, o, v, (int)(int16_t)(v & 0xffff), (int)(int16_t)(v >> 16), (double)hud_f2(v));
+        }
+    }
+}
+
+static void ui_log(uint64_t now) {
+    if (!config_live_hunter_hud() && config_live_hud_log() <= 0) return;
+    static UiWatch hunter, quest, ctrl, slot[8];
+    static uint64_t t0, sec_start, next_dump;
+    static int budget, dumps;
+    if (!in_quest()) {
+        t0 = 0;
+        hunter.base = quest.base = ctrl.base = 0;
+        for (int k = 0; k < 8; k++) slot[k].base = 0;
+        return;
+    }
+    if (!t0) t0 = now, next_dump = now + 6000000000ull, dumps = 0;
+    if (now - sec_start >= 1000000000ull) sec_start = now, budget = 50;
+    const double t = (double)(now - t0) / 1e9;
+    uint32_t pw = LD32(G_PLAYERWORK), obj = sane(pw) ? LD32(pw + 0x58) : 0, gc = LD32(G_GAMECONTROL), sp = LD32(G_SPLAYER), sq = LD32(G_SQUEST);
+    ui_watch(&hunter, "hunter", obj, 0, 0x3360, t, &budget);
+    ui_watch(&ctrl, "control", gc, 0, 0x100, t, &budget);
+    ui_watch(&quest, "quest", sq, 0, 0x200, t, &budget);
+    for (int k = 0; k < 8 && sane(sp); k++) {
+        uint32_t o = LD32(sp + 0x1c + 4u * (uint32_t)k);
+        char tag[16];
+        snprintf(tag, sizeof tag, "player%d", k);
+        if (sane(o) && o != obj) ui_watch(&slot[k], tag, o, 0x1380, 0x1440, t, &budget);
+    }
+    if (dumps < 6 && now >= next_dump) {
+        next_dump = now + 30000000000ull, dumps++;
+        LOG("[ui] t=%.2f players of sPlayer %08x:", t, sp);
+        for (int k = 0; k < 8 && sane(sp); k++) LOG(" %08x", LD32(sp + 0x1c + 4u * (uint32_t)k));
+        LOG("\n");
+        struct { const char *n; uint32_t b, lo, hi; } D[] = {{"control", gc, 0, 0x100}, {"quest", sq, 0, 0x200}};
+        for (unsigned d = 0; d < 2; d++) {
+            if (!sane(D[d].b)) continue;
+            for (uint32_t o = D[d].lo; o < D[d].hi; o += 32) {
+                uint32_t v[8];
+                bool any = false;
+                for (int i = 0; i < 8; i++) any |= (v[i] = LD32(D[d].b + o + 4u * (uint32_t)i)) != 0;
+                if (any) LOG("[ui] %s+%04x: %08x %08x %08x %08x %08x %08x %08x %08x\n", D[d].n, o, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+            }
+        }
+        for (int k = 0; k < 8 && sane(sp); k++) {
+            uint32_t pl = LD32(sp + 0x1c + 4u * (uint32_t)k);
+            if (!sane(pl) || pl == obj) continue;
+            for (uint32_t o = 0x1380; o < 0x1440; o += 32) {
+                uint32_t v[8];
+                bool any = false;
+                for (int i = 0; i < 8; i++) any |= (v[i] = LD32(pl + o + 4u * (uint32_t)i)) != 0;
+                if (any) LOG("[ui] player%d+%04x: %08x %08x %08x %08x %08x %08x %08x %08x\n", k, o, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+            }
+        }
+    }
+}
+
 void huntaids_frame(void) {
     hud_log(plat_now_ns());
     mon_log(plat_now_ns());
+    ui_log(plat_now_ns());
     static int cost = -1;
     if (cost < 0) cost = getenv("MHGU_HUNT_COST") && atoi(getenv("MHGU_HUNT_COST")) > 0;
     uint64_t t0 = plat_now_ns();
