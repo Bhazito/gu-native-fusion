@@ -697,6 +697,22 @@ static void hud_log(uint64_t now) {
         }
         LOG("[hud] t=%.2f quest +0x18..0x24: %g %g %g %g (0x1c is the clock)\n", t, (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
     }
+    {  // (once per quest, a few seconds in) what the pointers around the sharpness point at: the weapon's own data, where its
+       // sharpness bar's segments are (the game's bar colours come from there), "[wep]" lines
+        static uint32_t wep_obj;
+        static uint64_t wep_at;
+        if (wep_obj != obj) wep_obj = obj, wep_at = now + 6000000000ull;
+        if (wep_at && now >= wep_at) {
+            wep_at = 0;
+            for (uint32_t o = 0x2700; o < 0x2800; o += 4) {
+                uint32_t pt = LD32(obj + o);
+                if (!sane(pt) || (pt & 3)) continue;
+                LOG("[wep] hunter+%04x -> %08x:", o, pt);
+                for (uint32_t k = 0; k < 0x60; k += 4) LOG(" %08x", LD32(pt + k));
+                LOG("\n");
+            }
+        }
+    }
     if ((mode >= 2 || (auto_on && dumps < 8)) && now >= next_dump) {
         next_dump = now + (mode >= 2 ? 5000000000ull : 30000000000ull), dumps++;
         LOG("[hud] t=%.2f dump of the block %08x:\n", t, obj);
