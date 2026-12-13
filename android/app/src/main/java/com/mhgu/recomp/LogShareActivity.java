@@ -184,6 +184,9 @@ public class LogShareActivity extends Activity {
                 send.setClipData(ClipData.newRawUri("MHGU log", uri));
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivity(Intent.createChooser(send, es ? "Compartir registro" : "Share log"));
+                // (from the settings, the game still running: this screen is done once the list of apps is up, so coming back
+                // from the app the log went to lands in the game, and nothing has to be closed. After a crash it stays.)
+                if (!crash) finish();
             });
         }, "mhgu-share").start();
     }

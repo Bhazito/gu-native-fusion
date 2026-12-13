@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share log from the settings (the game not crashed): the share screen closes itself once the list of apps opens, so coming back from the app lands in the game and nothing has to be closed.
+
 - env.txt (MHGU_ lines, in the app's files folder) is now read in every build, to test driver workarounds on a phone.
 
 - Hunter HUD: low health now makes the health line and the emblem tremble (harder the lower it is), as in Wilds.
