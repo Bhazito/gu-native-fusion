@@ -1044,6 +1044,17 @@ static void *log_tee(void *arg) {
     for (;;) {
         ssize_t r = read(t->fd, buf, sizeof buf);
         if (r <= 0) { if (r < 0 && errno == EINTR) continue; break; }
+        // (a fork's change) Share log from the settings leaves log_reset.flag in this folder once the log is sent: the log starts over,
+        // so the next play's log holds that play alone. Looked for once a second at most.
+        static time_t flag_at;
+        time_t tnow = time(NULL);
+        if (tnow != flag_at) {
+            flag_at = tnow;
+            if (access("log_reset.flag", F_OK) == 0 && unlink("log_reset.flag") == 0 && ftruncate(fileno(t->log), 0) == 0 && fseek(t->log, 0, SEEK_SET) == 0) {
+                written = fprintf(t->log, "[log] restarted after Share log: what follows is new\n");
+                fflush(t->log);
+            }
+        }
         fwrite(buf, 1, (size_t)r, t->log);
         fflush(t->log);
         written += r;

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Menu (Hunting Aids): eight "Log mark" rows (rage, tired, poison, paralysis, sleep, stun) that note the time in the log and record every change in the monster for the next seconds, to find where each state lives.
+- Share log from the settings restarts the log afterwards (log_reset.flag), so the next share holds only the next play.
+- `[wep]` log lines: what the pointers around the sharpness in the hunter's block point at, to find the weapon's sharpness segments.
+
+- Share log from the settings (the game not crashed): the share screen closes itself once the list of apps opens, so coming back from the app lands in the game and nothing has to be closed.
+
 - env.txt (MHGU_ lines, in the app's files folder) is now read in every build, to test driver workarounds on a phone.
 
 - Hunter HUD: low health now makes the health line and the emblem tremble (harder the lower it is), as in Wilds.

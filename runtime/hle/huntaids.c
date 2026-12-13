@@ -697,6 +697,22 @@ static void hud_log(uint64_t now) {
         }
         LOG("[hud] t=%.2f quest +0x18..0x24: %g %g %g %g (0x1c is the clock)\n", t, (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
     }
+    {  // (once per quest, a few seconds in) what the pointers around the sharpness point at: the weapon's own data, where its
+       // sharpness bar's segments are (the game's bar colours come from there), "[wep]" lines
+        static uint32_t wep_obj;
+        static uint64_t wep_at;
+        if (wep_obj != obj) wep_obj = obj, wep_at = now + 6000000000ull;
+        if (wep_at && now >= wep_at) {
+            wep_at = 0;
+            for (uint32_t o = 0x2700; o < 0x2800; o += 4) {
+                uint32_t pt = LD32(obj + o);
+                if (!sane(pt) || (pt & 3)) continue;
+                LOG("[wep] hunter+%04x -> %08x:", o, pt);
+                for (uint32_t k = 0; k < 0x60; k += 4) LOG(" %08x", LD32(pt + k));
+                LOG("\n");
+            }
+        }
+    }
     if ((mode >= 2 || (auto_on && dumps < 8)) && now >= next_dump) {
         next_dump = now + (mode >= 2 ? 5000000000ull : 30000000000ull), dumps++;
         LOG("[hud] t=%.2f dump of the block %08x:\n", t, obj);
@@ -713,14 +729,25 @@ static void hud_log(uint64_t now) {
 // The monster's block too, to find where its state (poison, paralysis, sleep, stun, rage, tiredness) is: of the biggest monster
 // in the quest the words that change in the places its state lives are logged as the hunter's are, but a word that changes
 // more than 40 times is left out from then on (what moves with every frame), "[mon]" lines
+static uint64_t g_mon_t0;      // (the monster log's clock, the [mark] lines' too)
+static volatile int g_mon_reset;  // (a mark was pressed: every word may log its changes again, and more of them at once)
+static volatile uint64_t g_mon_burst;
+
+void hunt_mark(int n) {  // (the menu's marks: "[mark]" in the log, at the clock the [mon] lines use)
+    static const char *const NAME[] = {"", "rage starts", "rage ends", "tired starts", "tired ends", "poison", "paralysis", "sleep", "stun", "blast", "item bar", "hunting art", "palico hurt"};
+    uint64_t now = plat_now_ns();
+    LOG("[mark] t=%.2f %d %s\n", g_mon_t0 ? (double)(now - g_mon_t0) / 1e9 : -1.0, n, n > 0 && n < 13 ? NAME[n] : "?");
+    g_mon_reset = 1, g_mon_burst = now + 4000000000ull;
+}
+
 static void mon_log(uint64_t now) {
     if (!config_live_hunter_hud() && config_live_hud_log() <= 0) return;
     static uint32_t last_en, prev[0x2000 / 4], prevn[0x800 / 4];
     static uint16_t cnt[0x2000 / 4 + 0x800 / 4];
-    static uint64_t t0, sec_start, next_dump;
+    static uint64_t sec_start, next_dump;
     static int lines, dumps;
     if (!in_quest()) {
-        last_en = 0, t0 = 0;
+        last_en = 0, g_mon_t0 = 0;
         return;
     }
     uint32_t sen = LD32(G_SENEMY), best = 0, binfo = 0;
@@ -732,8 +759,9 @@ static void mon_log(uint64_t now) {
         if (most > bmax) bmax = most, best = en, binfo = info;
     }
     if (!best || bmax < 600) return;
-    if (!t0) t0 = now, next_dump = now + 5000000000ull;
-    const double t = (double)(now - t0) / 1e9;
+    if (!g_mon_t0) g_mon_t0 = now, next_dump = now + 5000000000ull;
+    const double t = (double)(now - g_mon_t0) / 1e9;
+    if (g_mon_reset) g_mon_reset = 0, memset(cnt, 0, sizeof cnt);
     if (best != last_en) {
         LOG("[mon] monster block %08x, info %08x, most health %d\n", best, binfo, bmax);
         last_en = best, memset(cnt, 0, sizeof cnt);
@@ -742,17 +770,18 @@ static void mon_log(uint64_t now) {
         return;
     }
     if (now - sec_start >= 1000000000ull) sec_start = now, lines = 0;
+    const int cap = now < g_mon_burst ? 400 : 40;  // (the seconds after a mark: all the changes)
     for (uint32_t o = 0; o < 0x2000; o += 4) {
         uint32_t v = LD32(binfo + o);
         if (v == prev[o / 4]) continue;
         prev[o / 4] = v;
-        if (cnt[o / 4]++ < 40 && lines++ < 40) LOG("[mon] t=%.2f info+%04x -> %08x (s16 %d,%d | float %g)\n", t, o, v, (int)(int16_t)(v & 0xffff), (int)(int16_t)(v >> 16), (double)hud_f2(v));
+        if (cnt[o / 4]++ < 40 && lines++ < cap) LOG("[mon] t=%.2f info+%04x -> %08x (s16 %d,%d | float %g)\n", t, o, v, (int)(int16_t)(v & 0xffff), (int)(int16_t)(v >> 16), (double)hud_f2(v));
     }
     for (uint32_t o = 0; o < 0x800; o += 4) {
         uint32_t v = LD32(best + 0x7000 + o);
         if (v == prevn[o / 4]) continue;
         prevn[o / 4] = v;
-        if (cnt[0x2000 / 4 + o / 4]++ < 40 && lines++ < 40) LOG("[mon] t=%.2f en+%04x -> %08x (s16 %d,%d | float %g)\n", t, 0x7000 + o, v, (int)(int16_t)(v & 0xffff), (int)(int16_t)(v >> 16), (double)hud_f2(v));
+        if (cnt[0x2000 / 4 + o / 4]++ < 40 && lines++ < cap) LOG("[mon] t=%.2f en+%04x -> %08x (s16 %d,%d | float %g)\n", t, 0x7000 + o, v, (int)(int16_t)(v & 0xffff), (int)(int16_t)(v >> 16), (double)hud_f2(v));
     }
     if (now >= next_dump && dumps < 6) {
         next_dump = now + 30000000000ull, dumps++;

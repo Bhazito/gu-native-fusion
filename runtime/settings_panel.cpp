@@ -25,6 +25,7 @@
 #include "diag.h"
 #include "textinput.h"
 #include "touch.h"
+#include "hunt_aids.h"
 #include "verify.h"
 #include "imgui_internal.h"
 #ifndef MHGU_VERSION
@@ -4717,6 +4718,16 @@ void hunt_aids_rows(std::vector<Row> &r) {
                           "read from the game; pick yours to see its own gauge.",
                           "La barra de qué arma dibuja el HUD del cazador bajo el filo. Auto dibuja la de la Katana mientras no se "
                           "pueda leer el arma del juego; elige la tuya para ver su barra.");
+    action(r, "hunt.mark.1", en_es("Log mark: rage starts", "Marca del log: furia empieza"), []() { hunt_mark(1); });
+    action(r, "hunt.mark.2", en_es("Log mark: rage ends", "Marca del log: furia termina"), []() { hunt_mark(2); });
+    action(r, "hunt.mark.3", en_es("Log mark: tired starts", "Marca del log: cansado empieza"), []() { hunt_mark(3); });
+    action(r, "hunt.mark.4", en_es("Log mark: tired ends", "Marca del log: cansado termina"), []() { hunt_mark(4); });
+    action(r, "hunt.mark.5", en_es("Log mark: poison", "Marca del log: veneno"), []() { hunt_mark(5); });
+    action(r, "hunt.mark.6", en_es("Log mark: paralysis", "Marca del log: parálisis"), []() { hunt_mark(6); });
+    action(r, "hunt.mark.7", en_es("Log mark: sleep", "Marca del log: sueño"), []() { hunt_mark(7); });
+    action(r, "hunt.mark.8", en_es("Log mark: stun", "Marca del log: aturdido"), []() { hunt_mark(8); });
+    r.back().help = en_es("Press it when it happens in a quest (a monster enraging, tiring, poisoned...): the log notes the time and records everything that changes in the monster for the next seconds, to find where each state lives.",
+                          "Púlsalo cuando pase en una misión (el monstruo se enfurece, se cansa, se envenena...): el log anota la hora y guarda todo lo que cambia en el monstruo los segundos siguientes, para hallar dónde vive cada estado.");
 }
 void reset_hunt_aids() {
     Config f = config_defaults(), &c = s.draft;
