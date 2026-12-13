@@ -186,7 +186,15 @@ public class LogShareActivity extends Activity {
                 startActivity(Intent.createChooser(send, es ? "Compartir registro" : "Share log"));
                 // (from the settings, the game still running: this screen is done once the list of apps is up, so coming back
                 // from the app the log went to lands in the game, and nothing has to be closed. After a crash it stays.)
-                if (!crash) finish();
+                if (!crash) {
+                    // (the log starts over, so the next share holds the next play alone: the game's log writer looks for this file)
+                    try {
+                        new File(AppHome.home(this), "log_reset.flag").createNewFile();
+                    } catch (IOException e) {
+                        Log.e(TAG, "log reset: " + e);
+                    }
+                    finish();
+                }
             });
         }, "mhgu-share").start();
     }
