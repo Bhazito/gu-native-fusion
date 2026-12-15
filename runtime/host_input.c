@@ -51,6 +51,7 @@
 #include "settings_panel.h"
 #include "textinput.h"
 #include "touch.h"
+volatile int g_hud_l_held;  // (L held: the Hunter HUD shows its bars out of combat)
 #ifdef __ANDROID__
 #include <jni.h>
 static void report_soon(void);  // (the input report: a device came or went)
@@ -1718,6 +1719,7 @@ void host_input_update(void) {
     if (ed) b &= ~(B(BTN_B) | B(BTN_PLUS));
     else if (ed_was) ed_held |= b & (B(BTN_B) | B(BTN_PLUS));
     ed_was = ed;
+    g_hud_l_held = (b & B(BTN_L)) != 0;  // (the Hunter HUD shows its bars while L is held)
     b &= ~ed_held;
     input_stage_menu_only(menu_only & b);
     input_set(b, clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry));

@@ -774,6 +774,7 @@ static void wilds_clock(ImDrawList *dl, float cx, float cy, float r, float left,
     dl->AddText(font, fs, ImVec2(cx - ts.x / 2 + 1, cy - ts.y / 2 + 1), IM_COL32(0, 0, 0, 200), t);
     dl->AddText(font, fs, ImVec2(cx - ts.x / 2, cy - ts.y / 2), ink, t);
 }
+extern "C" volatile int g_hud_l_held;
 void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len, float kgx, float kgy, float u, uint64_t now, bool retract, bool busy) {
     if (!H.hp_ok) return;
     const double sec = (double)now / 1e9;
@@ -790,9 +791,10 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     // stamina is not full (HunterHudRetract)
     {
         const float dt = A.last_ns ? std::min(.2f, (float)((double)(now - A.last_ns) / 1e9)) : 0.f;
-        const bool spent = H.st_ok && H.st < H.st_max * .995f, hurt = H.hp < H.hp_max;
-        if (!retract || busy || spent || hurt || A.hit_ns) A.act_ns = now;
-        const bool want = !retract || (now - A.act_ns) < 6000000000ull;
+        // out of combat only the emblem shows: the bars come out with a monster in the zone, or while L is held
+        const bool l_held = g_hud_l_held != 0;
+        if (!retract || busy) A.act_ns = now;
+        const bool want = !retract || l_held || (now - A.act_ns) < 3000000000ull;
         A.open = std::clamp(A.open + (want ? dt / .7f : -dt / .9f), 0.f, 1.f);
     }
     A.hp = H.hp, A.last_ns = now;
