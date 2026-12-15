@@ -62,6 +62,11 @@
 #include "../config.h"
 #include "../hle.h"
 #include "../hunt_aids.h"
+#include "../kernel.h"
+#include "../rt.h"
+#include <unistd.h>
+#include <fcntl.h>
+static int g_equip_class;  // (7 + the weapon model number: the class code the save equipment entries use)
 #include "../romfs.h"
 
 #define G_SENEMY      0x1a51fe0u  // sEnemy *: +0x1c the ten monsters
@@ -544,7 +549,7 @@ static void step(uint64_t now) {
                     static const signed char by_type[15] = {1, 3, 5, 7, 14, 0, 13, 2, 9, 8, 12, 4, 6, 11, 10};
                     if (q && q[1] >= '0' && q[1] <= '9' && q[2] >= '0' && q[2] <= '9') {
                         int t = (q[1] - '0') * 10 + (q[2] - '0');
-                        if (t >= 0 && t < 15 && by_type[t] > 0) wt_last = by_type[t];
+                        if (t >= 0 && t < 15 && by_type[t] > 0) wt_last = by_type[t], g_equip_class = 7 + t;
                     }
                 }
             }
@@ -768,6 +773,45 @@ static void hud_log(uint64_t now) {
 static uint64_t g_mon_t0;      // (the monster log's clock, the [mark] lines' too)
 static volatile int g_mon_reset;  // (a mark was pressed: every word may log its changes again, and more of them at once)
 static volatile uint64_t g_mon_burst;
+
+// Menu action "Log: search the equipped weapon": the save's equipment entry is a u16 (class in bits 0-4, level - 1 in bits 5-9) then a
+// u16 id. Scans the guest heap (each page copied through a pipe, so an unmapped one is skipped, not a crash) for entries of the weapon's
+// class and logs each (id, level)'s count and the addresses of the rare ones: the equipped weapon is among them. "[equip]" in the log.
+void hunt_find_equip(void) {
+    int pf[2];
+    if (g_equip_class < 7 || pipe(pf) != 0) { LOG("[equip] weapon class unknown (%d): start a quest first\n", g_equip_class); return; }
+    fcntl(pf[0], F_SETFL, O_NONBLOCK), fcntl(pf[1], F_SETFL, O_NONBLOCK);
+    static unsigned cnt[400][11];
+    static uint32_t first[400][11][3];
+    memset(cnt, 0, sizeof cnt), memset(first, 0, sizeof first);
+    static uint8_t page[4096];
+    const uint32_t heap = kernel_heap_size(), end = HEAP_BASE + (heap < 0x30000000u ? heap : 0x30000000u);
+    unsigned pages = 0, bad = 0;
+    for (uint32_t a = HEAP_BASE; a + 4096 <= end; a += 4096) {
+        ssize_t w = write(pf[1], (const void *)(GUEST_BASE + (uintptr_t)a), 4096);
+        if (w != 4096) { bad++; if (w > 0) { static uint8_t tmp[4096]; (void)!read(pf[0], tmp, (size_t)w); } continue; }
+        if (read(pf[0], page, 4096) != 4096) continue;
+        pages++;
+        for (int o = 0; o + 12 <= 4096; o += 4) {
+            const uint32_t w0 = (uint32_t)page[o] | (uint32_t)page[o + 1] << 8 | (uint32_t)page[o + 2] << 16 | (uint32_t)page[o + 3] << 24;
+            const uint32_t id = w0 >> 16, lv = (w0 >> 5) & 31;
+            if ((w0 & 31) != (uint32_t)g_equip_class || id == 0 || id >= 400 || lv > 10) continue;
+            if (page[o + 4] || page[o + 5]) continue;  // (a weapon has no transmog id)
+            unsigned c = cnt[id][lv]++;
+            if (c < 3) first[id][lv][c] = a + (uint32_t)o;
+        }
+    }
+    close(pf[0]), close(pf[1]);
+    LOG("[equip] class %d: %u pages read, %u skipped, heap %#x\n", g_equip_class, pages, bad, heap);
+    for (int id = 1; id < 400; id++)
+        for (int lv = 0; lv <= 10; lv++)
+            if (cnt[id][lv]) {
+                LOG("[equip] id %d level %d: %u hit(s)", id, lv + 1, cnt[id][lv]);
+                if (cnt[id][lv] <= 3)
+                    for (unsigned k = 0; k < cnt[id][lv]; k++) LOG(" %08x", first[id][lv][k]);
+                LOG("\n");
+            }
+}
 
 void hunt_mark(int n) {  // (the menu's marks: "[mark]" in the log, at the clock the [mon] lines use)
     static const char *const NAME[] = {"", "rage starts", "rage ends", "tired starts", "tired ends", "poison", "paralysis", "sleep", "stun", "blast", "item bar", "hunting art", "palico hurt"};

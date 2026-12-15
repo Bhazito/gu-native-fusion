@@ -4718,6 +4718,7 @@ void hunt_aids_rows(std::vector<Row> &r) {
              ini("HunterHudClock"));
     r.back().help = en_es("Draws the quest's clock as a ring that runs out with the time left, in place of the game's.",
                           "Dibuja el reloj de la misión como un anillo que se vacía con el tiempo que queda, en lugar del del juego.");
+    action(r, "hunt.equip", en_es("Log: search the equipped weapon", "Log: buscar el arma equipada"), []() { hunt_find_equip(); });
     action(r, "hunt.mark.1", en_es("Log mark: rage starts", "Marca del log: furia empieza"), []() { hunt_mark(1); });
     action(r, "hunt.mark.2", en_es("Log mark: rage ends", "Marca del log: furia termina"), []() { hunt_mark(2); });
     action(r, "hunt.mark.3", en_es("Log mark: tired starts", "Marca del log: cansado empieza"), []() { hunt_mark(3); });
