@@ -1177,6 +1177,8 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Hunting Aids", "MonsterHealthBars", monster_bars, false),
     {"Hunting Aids", "MonsterBarStyle", SET_CHOICE, F(bar_style), 0, 0, 0, "Classic,Wilds,Video", NULL, false, ERR_MISC},
     ON_OFF("Hunting Aids", "HunterHud", hunter_hud, false),
+    ON_OFF("Hunting Aids", "HunterHudRetract", hunter_retract, true),
+    ON_OFF("Hunting Aids", "HunterHudClock", hunter_clock, true),
     {"Hunting Aids", "HunterHudWeapon", SET_CHOICE, F(hunter_weapon), 0, 0, 0, "Auto,Great Sword,Long Sword,Sword and Shield,Dual Blades,Hammer,Hunting Horn,Lance,Gunlance,Switch Axe,Charge Blade,Insect Glaive,Bow,Light Bowgun,Heavy Bowgun", NULL, false, ERR_MISC},
     {"Hunting Aids", "HudLog", SET_INT, F(hud_log), 0, 0, 2, NULL, NULL, false, ERR_MISC},
     ON_OFF("Multiplayer", "PlayWithMHXX", play_with_mhxx, true),  // (crossplay with MHXX: runtime/net/xpia.c, at the start)

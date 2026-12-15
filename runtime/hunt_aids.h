@@ -47,7 +47,8 @@ typedef struct {
 typedef struct {
     int hp, max;
     bool here;         // in the hunter's zone of the map (else drawn fainter, as MH4U's)
-    unsigned state;    // dots over its name (HUNT_ST_*; none read yet)
+    unsigned state;    // dots over its name (HUNT_ST_*: rage and tiredness are read; the ailments are not yet)
+    float stam;        // its stamina left, 0..1 (the thin line under its bar); -1 not known
     char name[48];     // its name in the game's own language ("" when the game's text has none the overlay can draw)
 } HuntBar;
 
@@ -76,6 +77,8 @@ typedef struct {
     int number_style;                // [Hunting Aids] DamageNumberStyle (HUNT_STYLE_*)
     int number_scale, flare_scale;   // [Hunting Aids] DamageNumberScale, FlareScale (percent)
     int bar_style;                   // [Hunting Aids] MonsterBarStyle (0 Classic, 1 Wilds)
+    int hunter_retract, hunter_clock;  // [Hunting Aids] HunterHudRetract, HunterHudClock
+    float clock_left, clock_total;    // the quest's time left and the most it had, in seconds (-1: not known)
     int hunter_hud;                  // [Hunting Aids] HunterHud
 } HuntView;
 
@@ -109,6 +112,8 @@ int config_live_number_style(void);     // [Hunting Aids] DamageNumberStyle: 0 C
 int config_live_number_scale(void);     // [Hunting Aids] DamageNumberScale (percent)
 int config_live_flare_scale(void);      // [Hunting Aids] FlareScale (percent)
 int config_live_bar_style(void);        // [Hunting Aids] MonsterBarStyle: 0 Classic, 1 Wilds
+int config_live_hunter_retract(void);  // [Hunting Aids] HunterHudRetract
+int config_live_hunter_clock(void);    // [Hunting Aids] HunterHudClock
 int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
 int config_live_hunter_weapon(void);    // [Hunting Aids] HunterHudWeapon (0 Auto, 1 Great Sword .. 14 Heavy Bowgun)
 void hunt_mark(int n);                 // (the menu's marks for the monster log: 1 rage starts .. 12)

@@ -559,8 +559,14 @@ void bar_video(ImDrawList *dl, ImFont *font, ImFont *digits, float x, float y, f
     }
     // the thin orange line under it, a little longer than the bar's track on both sides
     const float oy = by + bh + 1.6f * u, oh = 2.0f * u;
-    quad_grad(dl, ImVec2(x0 + 2 * u + lean * .5f, oy), ImVec2(x1 + 4 * u + lean * .5f, oy), ImVec2(x1 + 4 * u, oy + oh), ImVec2(x0 + 2 * u, oy + oh),
-              rgba(244, 126, 56, a), rgba(206, 84, 28, a));
+    {  // (the line is the monster's stamina when the game says it: it runs out with its attacks and the line shortens; tired, it is teal)
+        const float sf = b.stam >= 0.f ? b.stam : 1.f, lx0 = x0 + 2 * u + lean * .5f, lx1 = x1 + 4 * u + lean * .5f;
+        const bool tired = (b.state & HUNT_ST_TIRED) != 0;
+        if (b.stam >= 0.f) dl->AddRectFilled(ImVec2(lx0, oy), ImVec2(lx1, oy + oh), rgba(12, 14, 18, .55f * a));
+        const float lw = (lx1 - lx0) * sf;
+        quad_grad(dl, ImVec2(lx0, oy), ImVec2(lx0 + lw, oy), ImVec2(lx0 + lw - 2 * u, oy + oh), ImVec2(lx0 - 2 * u, oy + oh),
+                  tired ? rgba(120, 226, 214, a) : rgba(244, 126, 56, a), tired ? rgba(60, 168, 160, a) : rgba(206, 84, 28, a));
+    }
     // the name, "health / most", and the percent
     const float ns = std::max(7.f, std::floor(10.5f * u + .5f)), ds = std::max(7.f, std::floor(10.f * u + .5f));
     char name[64];
@@ -596,7 +602,8 @@ struct HudAnim {
     float old_end = 0;     // where the lost health began, in health units
     float old_sh = 0;      // where the lost sharpness began (0..1)
     float st = 1, wg = -1;
-    uint64_t first_ns = 0, hit_ns = 0, heal_ns = 0, sh_ns = 0, wg_ns = 0, last_ns = 0;
+    uint64_t first_ns = 0, hit_ns = 0, heal_ns = 0, sh_ns = 0, wg_ns = 0, last_ns = 0, act_ns = 0;
+    float open = 0;       // how far the lines are out of the emblem (0 drawn back, 1 out)
 };
 HudAnim g_hud;
 
@@ -751,7 +758,23 @@ void weapon_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float u, 
 }
 
 // (x, y): the emblem's middle; len: the health line's length; (kgx, kgy): the top left of the gauges' part (the sharpness's place)
-void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len, float kgx, float kgy, float u, uint64_t now) {
+static void wilds_clock(ImDrawList *dl, float cx, float cy, float r, float left, float total) {
+    const float fr = total > 0 ? std::clamp(left / total, 0.f, 1.f) : 1.f;
+    const int secs = (int)left, mm = secs / 60, ss = secs % 60;
+    const bool low = left < 60.f || fr < .15f;
+    const ImU32 ink = low ? IM_COL32(255, 120, 90, 255) : IM_COL32(236, 230, 205, 255);
+    dl->AddCircleFilled(ImVec2(cx, cy), r, IM_COL32(14, 18, 16, 170), 40);
+    dl->AddCircle(ImVec2(cx, cy), r, IM_COL32(150, 140, 110, 200), 40, r * .06f);
+    const float a0 = -1.5708f;
+    dl->PathArcTo(ImVec2(cx, cy), r * .8f, a0, a0 + 6.2832f * fr, 48);
+    dl->PathStroke(low ? IM_COL32(255, 110, 80, 230) : IM_COL32(200, 190, 140, 230), 0, r * .12f);
+    char t[16]; snprintf(t, sizeof t, "%02d:%02d", mm, ss);
+    ImFont *font = ImGui::GetFont(); const float fs = r * .56f;
+    ImVec2 ts = font->CalcTextSizeA(fs, 1e9f, 0.f, t);
+    dl->AddText(font, fs, ImVec2(cx - ts.x / 2 + 1, cy - ts.y / 2 + 1), IM_COL32(0, 0, 0, 200), t);
+    dl->AddText(font, fs, ImVec2(cx - ts.x / 2, cy - ts.y / 2), ink, t);
+}
+void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len, float kgx, float kgy, float u, uint64_t now, bool retract, bool busy) {
     if (!H.hp_ok) return;
     const double sec = (double)now / 1e9;
     HudAnim &A = g_hud;
@@ -763,26 +786,48 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         A.hit_ns = now, A.heal_ns = 0;
     } else if (H.hp > A.hp)
         A.heal_ns = now, A.hit_ns = 0;
+    // out of combat the lines draw back into the emblem; they grow out again when a monster is near, a hit lands, or health or
+    // stamina is not full (HunterHudRetract)
+    {
+        const float dt = A.last_ns ? std::min(.2f, (float)((double)(now - A.last_ns) / 1e9)) : 0.f;
+        const bool spent = H.st_ok && H.st < H.st_max * .995f, hurt = H.hp < H.hp_max;
+        if (!retract || busy || spent || hurt || A.hit_ns) A.act_ns = now;
+        const bool want = !retract || (now - A.act_ns) < 6000000000ull;
+        A.open = std::clamp(A.open + (want ? dt / .7f : -dt / .9f), 0.f, 1.f);
+    }
     A.hp = H.hp, A.last_ns = now;
     const float e = A.hit_ns ? (float)((double)(now - A.hit_ns) / 1e9) : 9.f, eh = A.heal_ns ? (float)((double)(now - A.heal_ns) / 1e9) : 9.f;
-    const float in = ease_out((float)((double)(now - A.first_ns) / 1e9) / .55f), ha = in;  // (slides in and fades in)
+    const float in = ease_out((float)((double)(now - A.first_ns) / 1e9) / .55f);  // (slides in and fades in)
+    const float op = smooth01(A.open), oa = std::clamp(op * 1.7f - .35f, 0.f, 1.f), ha = in * oa;
     x -= (1.f - in) * 22 * u;
+    const float fr0 = std::clamp((float)H.hp / (float)H.hp_max, 0.f, 1.f);
+    // below half health the whole cluster trembles, more the less is left (as Wilds'): a jitter of its own at each moment
+    const float vib = fr0 < .5f ? (.5f - fr0) / .5f : 0.f;
+    if (vib > 0.f) {
+        const float amp_s = (.7f * vib + 2.9f * vib * vib) * u;
+        const float j1 = (float)(std::sin(sec * 61.f) + .7 * std::sin(sec * 97.f + 1.3)), j2 = (float)(std::sin(sec * 73.f + 2.1) + .7 * std::sin(sec * 113.f));
+        x += amp_s * j1, y += amp_s * j2, kgx += amp_s * j1, kgy += amp_s * j2;
+    }
     auto C = [&](int r, int g, int b, float a) { return rgba(r, g, b, a * ha); };
-    const float fr = std::clamp((float)H.hp / (float)H.hp_max, 0.f, 1.f), full = len;
-    const float lx0 = x + 12 * u, lx1 = lx0 + full, xe = lx0 + full * fr;
+    const float fr = fr0, full = len * op;  // (the line is 150 health long: 100 is what a hunter without a boost has, the rest the boosts give)
+    const float HS = 150.f, hm = std::min((float)H.hp_max, HS);
+    const float lx0 = x + 12 * u, lx1 = lx0 + full, xe = lx0 + full * std::clamp((float)H.hp / HS, 0.f, 1.f), xm = lx0 + full * hm / HS;
     const bool low = fr < .3f;
-    const float beat = low ? std::pow((float)std::sin(sec * 5.2) * .5f + .5f, 3.f) : 0.f;
-    const float vib = low ? 1.f - fr / .3f : 0.f;  // (low health: the line trembles and the emblem shudders, harder the lower it is)
-    const int sr = low ? 255 : 34, sg = low ? 118 : 226, sb = low ? 86 : 84;
+    const float beat = vib > 0.f ? std::pow((float)std::sin(sec * (4.2 + 4.0 * vib)) * .5f + .5f, 3.f) * (.4f + .6f * vib) : 0.f;
+    const float rcol = std::clamp((.45f - fr) / .2f, 0.f, 1.f);  // (green turns red as health goes below half)
+    const int sr = (int)lerpf(34, 255, rcol), sg = (int)lerpf(226, 118, rcol), sb = (int)lerpf(84, 86, rcol);
+    (void)low;
     const float lw = std::max(1.f, u);
     // a soft shade behind the whole cluster so it reads over any scene
-    if (H.sh_ok || H.st_ok) glow(dl, ImVec2(x + 100 * u, y + (H.wg_ok ? 38 : 28) * u), 130 * u, (H.wg_ok ? 52 : 40) * u, 0, 0, 0, .38f * ha);
+    if (H.sh_ok || H.st_ok) glow(dl, ImVec2(x + 100 * u * op, y + (H.wg_ok ? 38 : 28) * u), (30 + 100 * op) * u, (H.wg_ok ? 52 : 40) * u * op + 14 * u, 0, 0, 0, .38f * in * (.4f + .6f * oa));
     // the dark edge beyond the fill
-    dl->AddLine(ImVec2(xe, y), ImVec2(lx1, y), C(0, 8, 6, .5f), 3.4f * u);
-    dl->AddLine(ImVec2(xe, y), ImVec2(lx1, y), C(46, 62, 56, .55f), 1.3f * u);
+    dl->AddLine(ImVec2(xe, y), ImVec2(xm, y), C(0, 8, 6, .5f), 3.4f * u);
+    dl->AddLine(ImVec2(xe, y), ImVec2(xm, y), C(46, 62, 56, .55f), 1.3f * u);
+    for (float dx = xm + 2.5f * u; dx < lx1 - 1.5f * u; dx += 6.f * u)  // (what a boost would add: a dashed track the health fills as it is gained)
+        dl->AddLine(ImVec2(dx, y), ImVec2(std::min(dx + 3.4f * u, lx1), y), C(150, 164, 154, .38f), std::max(1.f, 1.2f * u));
     // ---- the lost part: a thick salmon block, then a thin line shortening to the new end, fading
     if (A.hit_ns && e < 1.7f) {
-        const float old_x = lx0 + full * std::clamp(A.old_end / (float)H.hp_max, 0.f, 1.f);
+        const float old_x = lx0 + full * std::clamp(A.old_end / HS, 0.f, 1.f);
         const float thick = e < .28f ? 7.5f : lerpf(7.5f, 1.5f, smooth01((e - .28f) / .5f));
         const float end_x = e < .5f ? old_x : lerpf(old_x, xe, smooth01((e - .5f) / .9f));
         const float al = e < 1.3f ? 1.f : 1.f - (e - 1.3f) / .4f;
@@ -796,7 +841,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     }
     // the red part above the health: what the natural recovery gives back
     if (H.hp_red > H.hp) {
-        const float rx = lx0 + full * std::clamp((float)H.hp_red / (float)H.hp_max, 0.f, 1.f);
+        const float rx = lx0 + full * std::clamp((float)H.hp_red / HS, 0.f, 1.f);
         dl->AddLine(ImVec2(xe, y), ImVec2(rx, y), C(0, 0, 0, .55f), 3.2f * u);
         dl->AddLine(ImVec2(xe, y), ImVec2(rx, y), C(226, 52, 46, .95f), std::max(1.2f, 1.6f * u));
     }
@@ -809,7 +854,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         const float t = (float)i / n, xx = lx0 + (xe - lx0) * t, ph = (xx - lx0) / (70 * u) * 3.14159265f + (float)sec * 1.15f;
         const float edge = std::min(1.f, std::min(t * (xe - lx0) / (16 * u), (1 - t) * (xe - lx0) / (9 * u)));
         const float w = amp * std::sin(ph) * std::max(.2f, edge), w2 = .55f * amp * std::sin(ph * .5f + 1.1f + (float)sec * .4f) * std::max(.2f, edge);
-        const float tr = vib * (1.1f + 1.3f * beat) * u * (float)std::sin(sec * 58 + i * 1.7);
+        const float tr = vib * (1.6f + 3.4f * beat) * u * (float)std::sin(sec * 58 + i * 1.7);
         s1[i] = ImVec2(xx, y + w + w2 + tr), s2[i] = ImVec2(xx, y - w * .9f + w2 - tr);
     }
     if (fr > 0) {
@@ -838,7 +883,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddLine(ImVec2(xe, y - 6.5f * u), ImVec2(xe, y + 6.5f * u), C(0, 10, 6, .6f), std::max(2.f, 3.2f * u));
         dl->AddLine(ImVec2(xe, y - 6 * u), ImVec2(xe, y + 6 * u), C(sr, sg, sb, 1.f), std::max(1.f, 1.5f * u));
     }
-    {  // the far end: a thin upright tick and a small stem with a flare, as the reference ends its lines
+    if (op > .02f) {  // the far end: a thin upright tick and a small stem with a flare, as the reference ends its lines
         const float ex = lx1 + 2 * u;
         dl->AddLine(ImVec2(ex, y - 7 * u), ImVec2(ex, y + 7 * u), C(0, 0, 0, .6f), std::max(2.f, 2.6f * u));
         dl->AddLine(ImVec2(ex, y - 6.4f * u), ImVec2(ex, y + 6.4f * u), C(220, 214, 190, .9f), std::max(1.f, 1.1f * u));
@@ -846,32 +891,30 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         const ImVec2 fl[4] = {ImVec2(ex + 7 * u, y - 2.4f * u), ImVec2(ex + 10 * u, y), ImVec2(ex + 7 * u, y + 2.4f * u), ImVec2(ex + 5.4f * u, y)};
         dl->AddConvexPolyFilled(fl, 4, C(214, 208, 184, .9f));
     }
-    const float xs_ = x, ys_ = y;
-    x += vib * 1.4f * u * (float)std::sin(sec * 53), y += vib * 1.2f * u * (float)std::cos(sec * 61);  // (the shudder, for the emblem only)
+    auto Ce = [&](int r, int g, int b, float al) { return rgba(r, g, b, al * in); };
     // ---- the emblem: a dark disc, a pale ring with points around it, the health's mark in the middle (flashes red when hit)
     {
         const float fl = A.hit_ns && e < .35f ? 1.f - e / .35f : 0.f;
-        glow(dl, ImVec2(x, y), 12 * u, 12 * u, 255, 80, 60, .35f * fl * ha);
-        dl->AddCircleFilled(ImVec2(x, y), 6.9f * u, C(10, 14, 14, .95f));
+        glow(dl, ImVec2(x, y), 12 * u, 12 * u, 255, 80, 60, .35f * fl * in);
+        dl->AddCircleFilled(ImVec2(x, y), 6.9f * u, Ce(10, 14, 14, .95f));
         for (int k = 0; k < 8; k++) {
             const float a0 = k * .7853982f + .39f, c = std::cos(a0), s = std::sin(a0);
             dl->AddTriangleFilled(ImVec2(x + c * 8.7f * u, y + s * 8.7f * u), ImVec2(x + std::cos(a0 - .16f) * 6.7f * u, y + std::sin(a0 - .16f) * 6.7f * u),
-                                  ImVec2(x + std::cos(a0 + .16f) * 6.7f * u, y + std::sin(a0 + .16f) * 6.7f * u), C(200, 196, 176, .85f));
+                                  ImVec2(x + std::cos(a0 + .16f) * 6.7f * u, y + std::sin(a0 + .16f) * 6.7f * u), Ce(200, 196, 176, .85f));
         }
-        dl->AddCircle(ImVec2(x, y), 6.9f * u, C(220, 214, 190, .95f), 0, std::max(1.f, 1.2f * u));
-        dl->AddCircle(ImVec2(x, y), 4.3f * u, C(sr * .7f, sg * .9f, sb * .8f, .7f), 0, std::max(1.f, .8f * u));
-        dl->AddCircleFilled(ImVec2(x, y), 2.2f * u, C(sr, sg, sb, 1.f));
+        dl->AddCircle(ImVec2(x, y), 6.9f * u, Ce(220, 214, 190, .95f), 0, std::max(1.f, 1.2f * u));
+        dl->AddCircle(ImVec2(x, y), 4.3f * u, Ce(sr * .7f, sg * .9f, sb * .8f, .7f), 0, std::max(1.f, .8f * u));
+        dl->AddCircleFilled(ImVec2(x, y), 2.2f * u, Ce(sr, sg, sb, 1.f));
         for (int k = 0; k < 4; k++) {  // a four-armed mark about the middle
             const float a0 = k * 1.5707963f + .7853982f;
-            dl->AddLine(ImVec2(x + std::cos(a0) * 3.2f * u, y + std::sin(a0) * 3.2f * u), ImVec2(x + std::cos(a0) * 4.3f * u, y + std::sin(a0) * 4.3f * u), C(sr, sg, sb, .8f), std::max(1.f, .8f * u));
+            dl->AddLine(ImVec2(x + std::cos(a0) * 3.2f * u, y + std::sin(a0) * 3.2f * u), ImVec2(x + std::cos(a0) * 4.3f * u, y + std::sin(a0) * 4.3f * u), Ce(sr, sg, sb, .8f), std::max(1.f, .8f * u));
         }
-        dl->AddCircleFilled(ImVec2(x - .7f * u, y - .8f * u), .9f * u, C(255, 255, 255, .6f));
+        dl->AddCircleFilled(ImVec2(x - .7f * u, y - .8f * u), .9f * u, Ce(255, 255, 255, .6f));
         { const ImVec2 dt[4] = {ImVec2(x, y - 12.6f * u), ImVec2(x + 1.6f * u, y - 10.6f * u), ImVec2(x, y - 8.8f * u), ImVec2(x - 1.6f * u, y - 10.6f * u)};
-          dl->AddConvexPolyFilled(dt, 4, C(214, 208, 182, .95f));
-          dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y - 1.6f * u), C(180, 176, 156, .8f), std::max(1.f, .8f * u));
-          dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y + 1.6f * u), C(180, 176, 156, .8f), std::max(1.f, .8f * u)); }
+          dl->AddConvexPolyFilled(dt, 4, Ce(214, 208, 182, .95f));
+          dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y - 1.6f * u), Ce(180, 176, 156, .8f), std::max(1.f, .8f * u));
+          dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y + 1.6f * u), Ce(180, 176, 156, .8f), std::max(1.f, .8f * u)); }
     }
-    x = xs_, y = ys_;
     // ---- stamina
     if (H.st_ok) {
         const float sy = y + 17 * u, sf = std::clamp(H.st / std::max(1.f, H.st_max), 0.f, 1.f);
@@ -1159,11 +1202,19 @@ extern "C" void hunt_overlay_draw(float w, float h) {
             const bool st = v.hunter.st_ok;
             if (st) mask |= 1 << HP_BARS;
             if (gauges) mask |= 1 << HP_GAUGES;
+            bool busy = false;  // (a monster of this zone is near, or a hit landed lately)
+            for (int i = 0; i < v.nbar; i++) busy = busy || v.bar[i].here;
+            for (int i = 0; i < v.nnum; i++) busy = busy || now - v.num[i].last_ns < 8000000000ull;
             if (st) {
                 HuntHunter hh = v.hunter;
                 if (!gauges) hh.sh_ok = false, hh.wg_ok = false;
-                hunter_hud(dl, hh, z[0] + 10 * u, z[1] + 12 * u, (z[2] - z[0]) - 42 * u, z[0] + 10 * u, z[1] + 35 * u, u, now);  // (the rows stack under the health's: none lies on another)
+                hunter_hud(dl, hh, z[0] + 10 * u, z[1] + 12 * u, (z[2] - z[0]) - 42 * u, z[0] + 10 * u, z[1] + 35 * u, u, now, v.hunter_retract != 0, busy);  // (the rows stack under the health's: none lies on another)
             }
+        }
+        float cz[4];
+        if (v.hunter_clock && v.clock_left >= 0.f && part_box(HP_CLOCK, p, w, h, cz)) {
+            wilds_clock(dl, (cz[0] + cz[2]) / 2, (cz[1] + cz[3]) / 2, std::min(cz[2] - cz[0], cz[3] - cz[1]) * .36f, v.clock_left, v.clock_total);
+            mask |= 1 << HP_CLOCK;
         }
         g_hunter_hud_replace = mask;
     } else
