@@ -530,8 +530,25 @@ static void step(uint64_t now) {
                 H->sh_ok = true, H->sh = sh, H->sh_max = shm;
                 H->sh_level = sh <= 0 ? 0 : (sh - 1) / 50 > 6 ? 6 : (sh - 1) / 50;
             }
-            int wt = config_live_hunter_weapon();
-            if (wt <= 0) wt = 2;  // (Auto: the Long Sword's, until the weapon is read)
+            // the weapon's type: its model's name, "player\\am\\w\\wNN\\wNN" (NN = 00 Great Sword .. 14 Charge Blade, no 05), is
+            // what the hunter's +0x2708 points at (a play's log shows w01, w03, w07, w09 for the Sword and Shield, Lance, Long
+            // Sword, Gunlance)
+            static int wt_last = 2;
+            {
+                uint32_t sp = LD32(obj + 0x2708);
+                if (sane(sp)) {
+                    char nm[24];
+                    for (int i = 0; i < 23; i++) nm[i] = (char)LD8(sp + 8 + (uint32_t)i);
+                    nm[23] = 0;
+                    const char *q = strrchr(nm, 'w');
+                    static const signed char by_type[15] = {1, 3, 5, 7, 14, 0, 13, 2, 9, 8, 12, 4, 6, 11, 10};
+                    if (q && q[1] >= '0' && q[1] <= '9' && q[2] >= '0' && q[2] <= '9') {
+                        int t = (q[1] - '0') * 10 + (q[2] - '0');
+                        if (t >= 0 && t < 15 && by_type[t] > 0) wt_last = by_type[t];
+                    }
+                }
+            }
+            int wt = wt_last;
             H->weapon = wt;
             // each weapon's gauge: the places are the cheat codes' for this version (a byte or a float at these offsets)
             switch (wt) {
