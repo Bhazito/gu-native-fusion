@@ -224,7 +224,6 @@ typedef struct {
     int monster_bars;         // [Hunting Aids] MonsterHealthBars: a health bar a large monster at the top in a quest
     int bar_style;            // [Hunting Aids] MonsterBarStyle: 0 Classic (MH4U's plate), 1 Wilds (the default)
     int hud_log;              // [Hunting Aids] HudLog: 0 off, 1 logs the hunter block's changes, 2 also dumps it (debug)
-    int hunter_weapon;        // [Hunting Aids] HunterHudWeapon: whose gauge the Hunter HUD draws (0 Auto)
     int hunter_retract;       // [Hunting Aids] HunterHudRetract: the health and stamina lines draw back into their emblem out of combat (on)
     int hunter_clock;         // [Hunting Aids] HunterHudClock: the quest clock drawn as Wilds' (on)
     int hunter_hud;           // [Hunting Aids] HunterHud: the hunter's health, stamina and sharpness drawn as Wilds' (off)

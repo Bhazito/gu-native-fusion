@@ -115,7 +115,6 @@ int config_live_bar_style(void);        // [Hunting Aids] MonsterBarStyle: 0 Cla
 int config_live_hunter_retract(void);  // [Hunting Aids] HunterHudRetract
 int config_live_hunter_clock(void);    // [Hunting Aids] HunterHudClock
 int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
-int config_live_hunter_weapon(void);    // [Hunting Aids] HunterHudWeapon (0 Auto, 1 Great Sword .. 14 Heavy Bowgun)
 void hunt_mark(int n);                 // (the menu's marks for the monster log: 1 rage starts .. 12)
 int config_live_hud_log(void);          // [Hunting Aids] HudLog (debug): 0 off, 1 changes, 2 + dumps
 int config_live_monster_bars(void);     // [Hunting Aids] MonsterHealthBars

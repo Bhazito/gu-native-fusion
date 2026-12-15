@@ -985,7 +985,6 @@ bool equal(const Config &a, const Config &b) {
     SAME(hunter_hud);
     SAME(hunter_retract);
     SAME(hunter_clock);
-    SAME(hunter_weapon);
     SAME(hud_log);
     SAME(ps1_filter);
     SAME(reshade_hud_protect);
@@ -4712,24 +4711,13 @@ void hunt_aids_rows(std::vector<Row> &r) {
     add_bool(r, "hunt.hud.retract", en_es("Hunter HUD: hide out of combat", "HUD del cazador: ocultar fuera de combate"), &s.draft.hunter_retract,
              ini("HunterHudRetract"));
     r.back().help = en_es("Out of combat the health and stamina lines draw back into the emblem they come from, and grow out again "
-                          "when a monster is near, a hit lands or your health or stamina is not full.",
+                          "when a monster is near, or while you hold L. Stamina alone shows when it drops under 35%, so you know when to stop running.",
                           "Fuera de combate las líneas de vida y estamina se recogen en el emblema del que salen y vuelven a "
-                          "crecer cuando hay un monstruo cerca, entra un golpe o la vida o la estamina no están llenas.");
+                          "crecer cuando hay un monstruo cerca o mientras mantienes L. La estamina sola aparece por debajo del 35%, para saber cuándo parar de correr.");
     add_bool(r, "hunt.hud.clock", en_es("Hunter HUD: Wilds clock", "HUD del cazador: reloj estilo Wilds"), &s.draft.hunter_clock,
              ini("HunterHudClock"));
     r.back().help = en_es("Draws the quest's clock as a ring that runs out with the time left, in place of the game's.",
                           "Dibuja el reloj de la misión como un anillo que se vacía con el tiempo que queda, en lugar del del juego.");
-    add_choice(r, "hunt.hud.weapon", en_es("Hunter HUD: weapon gauge", "HUD del cazador: barra del arma"), s.draft.hunter_weapon,
-               {en_es("Auto", "Auto"), en_es("Great Sword", "Gran espada"), en_es("Long Sword", "Espada larga"),
-                en_es("Sword and Shield", "Espada y escudo"), en_es("Dual Blades", "Espadas dobles"), en_es("Hammer", "Martillo"),
-                en_es("Hunting Horn", "Cuerno de caza"), en_es("Lance", "Lanza"), en_es("Gunlance", "Lanza pistola"),
-                en_es("Switch Axe", "Hacha espada"), en_es("Charge Blade", "Hacha de carga"), en_es("Insect Glaive", "Glaive insecto"),
-                en_es("Bow", "Arco"), en_es("Light Bowgun", "Ballesta ligera"), en_es("Heavy Bowgun", "Ballesta pesada")},
-               [](int v) { s.draft.hunter_weapon = std::clamp(v, 0, 14); }, ini("HunterHudWeapon"));
-    r.back().help = en_es("Whose gauge the Hunter HUD draws under the sharpness. Auto draws the Long Sword's until the weapon can be "
-                          "read from the game; pick yours to see its own gauge.",
-                          "La barra de qué arma dibuja el HUD del cazador bajo el filo. Auto dibuja la de la Katana mientras no se "
-                          "pueda leer el arma del juego; elige la tuya para ver su barra.");
     action(r, "hunt.mark.1", en_es("Log mark: rage starts", "Marca del log: furia empieza"), []() { hunt_mark(1); });
     action(r, "hunt.mark.2", en_es("Log mark: rage ends", "Marca del log: furia termina"), []() { hunt_mark(2); });
     action(r, "hunt.mark.3", en_es("Log mark: tired starts", "Marca del log: cansado empieza"), []() { hunt_mark(3); });
@@ -4755,7 +4743,6 @@ void reset_hunt_aids() {
     c.hunter_hud = f.hunter_hud;
     c.hunter_retract = f.hunter_retract;
     c.hunter_clock = f.hunter_clock;
-    c.hunter_weapon = f.hunter_weapon;
 }
 MENU_ENTRY("graphics/screen", 95, hunt_aids_rows, reset_hunt_aids);
 // Graphics & Audio > Advanced
