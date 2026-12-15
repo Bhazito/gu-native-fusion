@@ -1,3 +1,6 @@
+## Unreleased (HUD)
+- Hunter HUD: health line is 150 units long (100 base, dashed surplus), tremble below 50% health that grows as it drops, hides to just the emblem out of combat (setting), Wilds-style clock replacing the game's, monster stamina line and tired/rage state on the bar.
+
 # Changelog
 
 ## Unreleased

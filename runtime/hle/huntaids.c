@@ -504,6 +504,17 @@ static void step(uint64_t now) {
     v->nnum = v->nbar = 0;
     memset(&v->hunter, 0, sizeof v->hunter);
     v->hunter.sh_level = -1;
+    v->clock_left = v->clock_total = -1.f;
+    if (hud) {  // the quest's clock: sQuest + 0x1c counts the frames left down (60 a second: 180000 at the start of a 50 minute quest)
+        static uint32_t qmost;
+        const uint32_t sq = LD32(G_SQUEST);
+        const uint32_t fr = sane(sq) ? LD32(sq + 0x1c) : 0;
+        if (fr > 0 && fr <= 0x400000u) {
+            if (fr > qmost || qmost - fr > 0x400000u) qmost = fr;
+            v->clock_left = (float)fr / 60.f, v->clock_total = (float)qmost / 60.f;
+        } else
+            qmost = 0;
+    }
     if (hud) {  // (the hunter's block: the places were found in a play's log, see hud_log)
         uint32_t pw = LD32(0x2326f48u), obj = sane(pw) ? LD32(pw + 0x58) : 0;
         HuntHunter *H = &v->hunter;
@@ -604,6 +615,13 @@ static void step(uint64_t now) {
         if (big && bars && v->nbar < HUNT_BARS && most > 0 && !down(en, info)) {
             HuntBar *b = &v->bar[v->nbar++];
             b->hp = hp, b->max = most, b->here = zone >= 0 && LD8(en + EN_ZONE) == zone;
+            {  // its stamina, its rage and its tiredness, found in the logs of a fight (the marks of rage and tiredness lined up with them):
+               // +0x508 (u16) its stamina and +0x506 its most (1000), +0x505 a stage (0 none, 1 stamina gone, 2 and 3 tired till it recovers),
+               // +0x510 (u16) a gauge that fills to 400 and stays there while it rages, back to 0 when the rage ends
+                const int sm = (int)LD16(info + 0x506), sc = (int)LD16(info + 0x508), stage = (int)LD8(info + 0x505), rg = (int)LD16(info + 0x510);
+                b->stam = sm >= 100 && sm <= 5000 && sc <= sm ? (float)sc / (float)sm : -1.f;
+                b->state = (stage >= 2 && stage <= 3 ? HUNT_ST_TIRED : 0u) | (rg >= 400 && rg < 1000 ? HUNT_ST_RAGE : 0u);
+            }
             if (g_slot[k].name_lang != lang) g_slot[k].name = monster_name(en), g_slot[k].name_lang = lang;
             snprintf(b->name, sizeof b->name, "%s", g_slot[k].name ? g_slot[k].name : "");
         }
@@ -630,6 +648,7 @@ static void step(uint64_t now) {
     v->number_style = config_live_number_style();
     v->number_scale = config_live_number_scale(), v->flare_scale = config_live_flare_scale();
     v->bar_style = config_live_bar_style(), v->hunter_hud = config_live_hunter_hud();
+    v->hunter_retract = config_live_hunter_retract(), v->hunter_clock = config_live_hunter_clock();
     g_view_any = v->nnum || v->nbar || v->hunter.hp_ok;
 }
 

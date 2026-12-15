@@ -983,6 +983,8 @@ bool equal(const Config &a, const Config &b) {
     SAME(monster_bars);
     SAME(bar_style);
     SAME(hunter_hud);
+    SAME(hunter_retract);
+    SAME(hunter_clock);
     SAME(hunter_weapon);
     SAME(hud_log);
     SAME(ps1_filter);
@@ -4707,6 +4709,16 @@ void hunt_aids_rows(std::vector<Row> &r) {
                           "place of the game's own. Off: the game's HUD, as it comes.",
                           "Dibuja tu vida, tu aguante, tu filo y la barra del arma como lo hace el HUD de Monster Hunter Wilds, "
                           "en lugar del HUD del juego. Apagado: el HUD del juego, como viene.");
+    add_bool(r, "hunt.hud.retract", en_es("Hunter HUD: hide out of combat", "HUD del cazador: ocultar fuera de combate"), &s.draft.hunter_retract,
+             ini("HunterHudRetract"));
+    r.back().help = en_es("Out of combat the health and stamina lines draw back into the emblem they come from, and grow out again "
+                          "when a monster is near, a hit lands or your health or stamina is not full.",
+                          "Fuera de combate las líneas de vida y estamina se recogen en el emblema del que salen y vuelven a "
+                          "crecer cuando hay un monstruo cerca, entra un golpe o la vida o la estamina no están llenas.");
+    add_bool(r, "hunt.hud.clock", en_es("Hunter HUD: Wilds clock", "HUD del cazador: reloj estilo Wilds"), &s.draft.hunter_clock,
+             ini("HunterHudClock"));
+    r.back().help = en_es("Draws the quest's clock as a ring that runs out with the time left, in place of the game's.",
+                          "Dibuja el reloj de la misión como un anillo que se vacía con el tiempo que queda, en lugar del del juego.");
     add_choice(r, "hunt.hud.weapon", en_es("Hunter HUD: weapon gauge", "HUD del cazador: barra del arma"), s.draft.hunter_weapon,
                {en_es("Auto", "Auto"), en_es("Great Sword", "Gran espada"), en_es("Long Sword", "Espada larga"),
                 en_es("Sword and Shield", "Espada y escudo"), en_es("Dual Blades", "Espadas dobles"), en_es("Hammer", "Martillo"),
@@ -4741,6 +4753,8 @@ void reset_hunt_aids() {
     c.monster_bars = f.monster_bars;
     c.bar_style = f.bar_style;
     c.hunter_hud = f.hunter_hud;
+    c.hunter_retract = f.hunter_retract;
+    c.hunter_clock = f.hunter_clock;
     c.hunter_weapon = f.hunter_weapon;
 }
 MENU_ENTRY("graphics/screen", 95, hunt_aids_rows, reset_hunt_aids);
