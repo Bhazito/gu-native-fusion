@@ -1,4 +1,5 @@
 ## Unreleased (HUD)
+- Hunter HUD sharpness: the colour comes from the game's own tables (kireajiData.kad and weaponNNLevelData, read from the romfs, mods included) for the equipped weapon (its entry at hunter+0x13c4 -> +0x1c), for any weapon; the old 50-a-piece guess stays only if the weapon can't be read. "[equip] hunter+13c4" in the log tells what was read.
 - Settings: "Log: search the equipped weapon" scans the guest heap for the save's equipment entries of the weapon's class and logs them as [equip] (to find where the equipped weapon's id and level are, for the exact sharpness).
 - Hunter HUD: low health only zigzags the health line (up and down), as Wilds; the stamina line is 150 units long too (600 = 100) with the dashed boost track, and out of combat it alone comes out under 35% stamina.
 - Hunter HUD: the weapon is read from the game (the model's name the hunter points at), so the "weapon gauge" menu choice is gone. New chamfered gauges for the Great Sword/Hammer/Bow charge, Long Sword spirit, Dual Blades demon (ring and flame), Gunlance shells and heat, Switch Axe, Insect Glaive.
