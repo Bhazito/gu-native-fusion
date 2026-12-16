@@ -1,4 +1,6 @@
 ## Unreleased (HUD)
+- Menu: the hunting aids are sorted into their own pages under Mods: Hunter HUD, Monsters (bars and map), Damage numbers, and Log tools; they no longer sit in the middle of Graphics > Screen and HUD.
+- Log: the equipment structure around the equipped weapon is dumped once per change ("[equip] -64:" ...), to find the item pouch for the item bar and its radial menu.
 - Hunter HUD sharpness: the colour comes from the game's own tables (kireajiData.kad and weaponNNLevelData, read from the romfs, mods included) for the equipped weapon (its entry at hunter+0x13c4 -> +0x1c), for any weapon; the old 50-a-piece guess stays only if the weapon can't be read. "[equip] hunter+13c4" in the log tells what was read.
 - Settings: "Log: search the equipped weapon" scans the guest heap for the save's equipment entries of the weapon's class and logs them as [equip] (to find where the equipped weapon's id and level are, for the exact sharpness).
 - Hunter HUD: low health only zigzags the health line (up and down), as Wilds; the stamina line is 150 units long too (600 = 100) with the dashed boost track, and out of combat it alone comes out under 35% stamina.

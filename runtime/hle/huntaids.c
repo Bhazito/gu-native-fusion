@@ -623,6 +623,12 @@ static void step(uint64_t now) {
                         LOG("[equip] hunter+13c4 -> %08x: class %d id %d level %d, row %s", ep, cls, id, lv, row ? "found" : "none");
                         for (int k = 0; row && k < 7; k++) LOG(" %d", row[k]);
                         LOG("\n");
+                        // (what the equipment's structure holds around the weapon: to find the item pouch, the armor, the sets)
+                        for (uint32_t o = 0; o < 0x400; o += 0x20) {
+                            LOG("[equip] %+d:", (int)o - 0x40);
+                            for (uint32_t j = 0; j < 0x20; j += 4) LOG(" %08x", LD32(ep - 0x40 + o + j));
+                            LOG("\n");
+                        }
                     }
                     if (row && H->sh_ok) {
                         int k = 0;
