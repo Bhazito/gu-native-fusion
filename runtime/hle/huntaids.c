@@ -122,6 +122,62 @@ typedef struct {
 } Num;
 static Num g_num[HUNT_NUMBERS];
 static int g_nnum;
+// ---- the sharpness's colours, from the game's own tables: kireajiData.kad (164 rows of 7 ascending limits: red .. purple) and, per
+// weapon type, weaponNNLevelData (a record per (weapon id, level): u32 index, u8 id, u8 level, u8 row ...). The record size is read
+// from the file's header (u32 count at +4), so a mod's copy works as the game's. The equipped weapon's (id, level) are in its entry
+// the hunter points at (+0x13c4, entry +0x1c: u16 class | level - 1 << 5, u16 id: the save's equipment entry format).
+static uint16_t g_kad[256][7];
+static int g_kad_n = -1;
+static uint8_t *g_lvl;
+static size_t g_lvl_n, g_lvl_rec;
+static int g_lvl_type = -1;
+static uint8_t *file_all(const char *rpath, size_t *len) {
+    const char *path = romfs_host_path(rpath);
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *d = size > 16 && size < (4 << 20) ? malloc((size_t)size) : NULL;
+    if (d && fread(d, 1, (size_t)size, f) != (size_t)size) free(d), d = NULL;
+    fclose(f);
+    if (d) *len = (size_t)size;
+    return d;
+}
+// The 7 limits of the row for (type 0..14, weapon id, level), or NULL
+static const uint16_t *sharp_row(int type, int id, int level) {
+    if (g_kad_n < 0) {
+        size_t n = 0;
+        uint8_t *d = file_all("nativeNX/table/kireajiData.kad", &n);
+        g_kad_n = 0;
+        if (d) {
+            uint32_t cnt;
+            memcpy(&cnt, d + 4, 4);
+            if (cnt > 0 && cnt <= 256 && 8 + (size_t)cnt * 14 <= n) memcpy(g_kad, d + 8, (size_t)cnt * 14), g_kad_n = (int)cnt;
+            free(d);
+        }
+    }
+    if (g_kad_n <= 0 || type < 0 || type > 14) return NULL;
+    if (g_lvl_type != type) {
+        free(g_lvl), g_lvl = NULL, g_lvl_n = g_lvl_rec = 0, g_lvl_type = type;
+        char rp[96];
+        snprintf(rp, sizeof rp, "nativeNX/table/weapon%02dLevelData.w%02dd", type, type);
+        size_t n = 0;
+        uint8_t *d = file_all(rp, &n);
+        if (d) {
+            uint32_t cnt;
+            memcpy(&cnt, d + 4, 4);
+            if (cnt > 0 && cnt < 20000 && (n - 8) / cnt >= 8) g_lvl = d, g_lvl_n = cnt, g_lvl_rec = (n - 8) / cnt;
+            else free(d);
+        }
+    }
+    for (size_t i = 0; g_lvl && i < g_lvl_n; i++) {
+        const uint8_t *r = g_lvl + 8 + i * g_lvl_rec;
+        if (r[4] == id && r[5] == level && r[6] < g_kad_n) return g_kad[r[6]];
+    }
+    return NULL;
+}
+
 static uint32_t g_next_id = 1;
 static HuntView g_view;  // this frame's (huntaids_view)
 static bool g_view_any, g_touched;  // (g_touched: something of a quest is remembered, or a timer is ours)
@@ -555,6 +611,26 @@ static void step(uint64_t now) {
             }
             int wt = wt_last;
             H->weapon = wt;
+            {  // the colours from the game's table (the equipped weapon's row); without it the usual 50 a piece stays
+                static uint32_t last_w0;
+                const uint32_t ep = LD32(obj + 0x13c4);
+                if (sane(ep) && g_equip_class >= 7) {
+                    const uint32_t w0 = LD32(ep + 0x1c);
+                    const int cls = (int)(w0 & 31), id = (int)(w0 >> 16), lv = (int)((w0 >> 5) & 31) + 1;
+                    const uint16_t *row = cls == g_equip_class ? sharp_row(cls - 7, id, lv) : NULL;
+                    if (w0 != last_w0) {
+                        last_w0 = w0;
+                        LOG("[equip] hunter+13c4 -> %08x: class %d id %d level %d, row %s", ep, cls, id, lv, row ? "found" : "none");
+                        for (int k = 0; row && k < 7; k++) LOG(" %d", row[k]);
+                        LOG("\n");
+                    }
+                    if (row && H->sh_ok) {
+                        int k = 0;
+                        while (k < 6 && H->sh > (int)row[k]) k++;
+                        H->sh_level = k;
+                    }
+                }
+            }
             // each weapon's gauge: the places are the cheat codes' for this version (a byte or a float at these offsets)
             switch (wt) {
             case 1: H->wg = hud_f(obj + 0x2B74), H->wg_max = 154.f, H->wg_ok = H->wg >= 0 && H->wg <= 400; break;           // Great Sword charge
