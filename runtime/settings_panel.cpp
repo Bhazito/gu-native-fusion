@@ -3820,6 +3820,10 @@ MENU_PAGE("mods/cheats", "Cheats", "mods", 20, {}, [](Row &r) {
     r.help = tr("Cheats turn on and off when you press Save, no restart needed. Turning one off undoes its changes to the game's code; values it already changed (money, items) stay. New cheat files show up after a restart.");
 });
 MENU_PAGE("mods/hunting", "Hunting and gathering", "mods", 25);
+MENU_PAGE("mods/hunterhud", "Hunter HUD", "mods", 26);
+MENU_PAGE("mods/monsters", "Monsters: bars and map", "mods", 27);
+MENU_PAGE("mods/numbers", "Damage numbers", "mods", 28);
+MENU_PAGE("mods/huntlogs", "Log tools (for the developer)", "mods", 29);
 MENU_PAGE("mods/dlc", "DLC and event quests", "mods", 30);  // (1.0: the qol group's, S37)
 MENU_PAGE("mods/forge", "Forge", "mods", 40);               // (1.0: the mods group's, S44)
 MENU_PAGE("mods/textures", "Texture packs", "mods", 50);    // (1.0: S26)
@@ -4605,8 +4609,9 @@ void reset_graphics_screen_92() { s.draft.text_outline = config_defaults().text_
 MENU_ENTRY("graphics/screen", 92, rows_graphics_screen_92, reset_graphics_screen_92);
 // The hunting aids (1.0.1, the owner's: "everything off by default, so whoever wants it turns it on"; MH4U for Android has
 // the first two with the same names and texts): runtime/hunt_aids.h, hle/huntaids.c, hunt_overlay.cpp
-void hunt_aids_rows(std::vector<Row> &r) {
-    header(r, "hunt.header", en_es("Hunting aids", "Ayudas de caza"));
+// The hunting aids, one page each under Mods (the owner asked for them sorted: monsters, damage numbers, the hunter's HUD, the log tools)
+void hunt_monsters_rows(std::vector<Row> &r) {
+    header(r, "hunt.monsters", en_es("Monsters", "Monstruos"));
     add_bool(r, "hunt.map", en_es("Monsters always on the map", "Monstruos siempre en el mapa"), &s.draft.monsters_on_map,
              ini("MonstersOnMap"));
     r.back().help = en_es(
@@ -4616,6 +4621,41 @@ void hunt_aids_rows(std::vector<Row> &r) {
         "En una misión, los monstruos grandes aparecen en el mapa del juego (entero o ampliado) desde el principio, como "
         "si estuvieran pintados, sin bola de pintura ni habilidades. En las misiones que cazas solo; en una misión con "
         "otros cazadores el mapa queda como lo tiene el juego. Apagado: como lo hace el juego.");
+    add_bool(r, "hunt.bars", en_es("Monster health bars", "Barra de vida de los monstruos"), &s.draft.monster_bars,
+             ini("MonsterHealthBars"));
+#ifdef __ANDROID__  // (where the bars are moved and sized: a phone has the touch layout editor alone)
+#define HUNT_BARS_EDITOR_EN "Customize controls and HUD"
+#define HUNT_BARS_EDITOR_ES "Personalizar controles y HUD"
+#else
+#define HUNT_BARS_EDITOR_EN "Move the HUD"
+#define HUNT_BARS_EDITOR_ES "Mover el HUD"
+#endif
+    r.back().help = en_es(
+        "In a quest, a thin bar at the top of the screen for each large monster, with its name and its health: what it "
+        "has left and its most (fainter while it is in another area). It works with other hunters too: it only reads the game. "
+        "Move and size the bars with "
+        HUNT_BARS_EDITOR_EN " (Reset puts them back at the top). Off: no bars, as the game does it.",
+        "En una misión, una barra fina arriba en la pantalla por cada monstruo grande, con su nombre y su vida: lo que "
+        "le queda y el máximo (más tenue mientras está en otra zona). Funciona también con otros cazadores: solo lee el juego. Las "
+        "barras se mueven y se cambian "
+        "de tamaño con " HUNT_BARS_EDITOR_ES " (Restablecer las devuelve arriba). Apagado: sin barras, como lo hace "
+        "el juego.");
+#undef HUNT_BARS_EDITOR_EN
+#undef HUNT_BARS_EDITOR_ES
+    add_choice(r, "hunt.bars.style", en_es("Monster bar look", "Aspecto de la barra de los monstruos"), s.draft.bar_style,
+               {en_es("Classic plate", "Placa clásica"), en_es("Wilds line", "Línea Wilds"), en_es("Blue", "Azul")},
+               [](int v) { s.draft.bar_style = std::clamp(v, 0, 2); }, ini("MonsterBarStyle"));
+    r.back().help = en_es("Classic plate: the port's bar with its name and numbers. Wilds line: a thin line in the style of "
+                          "Monster Hunter Wilds' HUD, green, gold and red by how much health is left, with a chunk for the "
+                          "damage just dealt. Blue: the slanted blue bar with an orange line of the modded game's HUD, with the "
+                          "name, the health and the percent.",
+                          "Placa clásica: la barra del port con su nombre y sus números. Línea Wilds: una línea fina al "
+                          "estilo del HUD de Monster Hunter Wilds, verde, dorada y roja según la vida que queda, con un "
+                          "trozo para el daño recién hecho. Azul: la barra azul inclinada con línea naranja del HUD del juego "
+                          "modificado, con el nombre, la vida y el porcentaje.");
+}
+void hunt_numbers_rows(std::vector<Row> &r) {
+    header(r, "hunt.numbers.h", en_es("Damage numbers", "Números de daño"));
     add_bool(r, "hunt.numbers", en_es("Damage numbers", "Números de daño"), &s.draft.damage_numbers, ini("DamageNumbers"));
     r.back().help = en_es(
         "Each hit on a monster, large or small, shows its damage as a number over the monster, which rises and fades in "
@@ -4670,38 +4710,9 @@ void hunt_aids_rows(std::vector<Row> &r) {
                ini("FlareScale"));
     r.back().help = en_es("The size of the critical hit flare (the star or the slash, with the By hit colour). 100 is as it comes.",
                           "El tamaño del destello de los golpes críticos (la estrella o el tajo, con el color Por golpe). 100 es como viene.");
-    add_bool(r, "hunt.bars", en_es("Monster health bars", "Barra de vida de los monstruos"), &s.draft.monster_bars,
-             ini("MonsterHealthBars"));
-#ifdef __ANDROID__  // (where the bars are moved and sized: a phone has the touch layout editor alone)
-#define HUNT_BARS_EDITOR_EN "Customize controls and HUD"
-#define HUNT_BARS_EDITOR_ES "Personalizar controles y HUD"
-#else
-#define HUNT_BARS_EDITOR_EN "Move the HUD"
-#define HUNT_BARS_EDITOR_ES "Mover el HUD"
-#endif
-    r.back().help = en_es(
-        "In a quest, a thin bar at the top of the screen for each large monster, with its name and its health: what it "
-        "has left and its most (fainter while it is in another area). It works with other hunters too: it only reads the game. "
-        "Move and size the bars with "
-        HUNT_BARS_EDITOR_EN " (Reset puts them back at the top). Off: no bars, as the game does it.",
-        "En una misión, una barra fina arriba en la pantalla por cada monstruo grande, con su nombre y su vida: lo que "
-        "le queda y el máximo (más tenue mientras está en otra zona). Funciona también con otros cazadores: solo lee el juego. Las "
-        "barras se mueven y se cambian "
-        "de tamaño con " HUNT_BARS_EDITOR_ES " (Restablecer las devuelve arriba). Apagado: sin barras, como lo hace "
-        "el juego.");
-#undef HUNT_BARS_EDITOR_EN
-#undef HUNT_BARS_EDITOR_ES
-    add_choice(r, "hunt.bars.style", en_es("Monster bar look", "Aspecto de la barra de los monstruos"), s.draft.bar_style,
-               {en_es("Classic plate", "Placa clásica"), en_es("Wilds line", "Línea Wilds"), en_es("Blue", "Azul")},
-               [](int v) { s.draft.bar_style = std::clamp(v, 0, 2); }, ini("MonsterBarStyle"));
-    r.back().help = en_es("Classic plate: the port's bar with its name and numbers. Wilds line: a thin line in the style of "
-                          "Monster Hunter Wilds' HUD, green, gold and red by how much health is left, with a chunk for the "
-                          "damage just dealt. Blue: the slanted blue bar with an orange line of the modded game's HUD, with the "
-                          "name, the health and the percent.",
-                          "Placa clásica: la barra del port con su nombre y sus números. Línea Wilds: una línea fina al "
-                          "estilo del HUD de Monster Hunter Wilds, verde, dorada y roja según la vida que queda, con un "
-                          "trozo para el daño recién hecho. Azul: la barra azul inclinada con línea naranja del HUD del juego "
-                          "modificado, con el nombre, la vida y el porcentaje.");
+}
+void hunt_hud_rows(std::vector<Row> &r) {
+    header(r, "hunt.hud.h", en_es("Hunter HUD", "HUD del cazador"));
     add_bool(r, "hunt.hud", en_es("Hunter HUD (Wilds style)", "HUD del cazador (estilo Wilds)"), &s.draft.hunter_hud,
              ini("HunterHud"));
     r.back().help = en_es("Draws your health, stamina, sharpness and the weapon's gauge as Monster Hunter Wilds' HUD does, in "
@@ -4718,6 +4729,9 @@ void hunt_aids_rows(std::vector<Row> &r) {
              ini("HunterHudClock"));
     r.back().help = en_es("Draws the quest's clock as a ring that runs out with the time left, in place of the game's.",
                           "Dibuja el reloj de la misión como un anillo que se vacía con el tiempo que queda, en lugar del del juego.");
+}
+void hunt_logs_rows(std::vector<Row> &r) {
+    header(r, "hunt.logs.h", en_es("Log tools", "Herramientas del log"));
     action(r, "hunt.equip", en_es("Log: search the equipped weapon", "Log: buscar el arma equipada"), []() { hunt_find_equip(); });
     action(r, "hunt.mark.1", en_es("Log mark: rage starts", "Marca del log: furia empieza"), []() { hunt_mark(1); });
     action(r, "hunt.mark.2", en_es("Log mark: rage ends", "Marca del log: furia termina"), []() { hunt_mark(2); });
@@ -4730,22 +4744,31 @@ void hunt_aids_rows(std::vector<Row> &r) {
     r.back().help = en_es("Press it when it happens in a quest (a monster enraging, tiring, poisoned...): the log notes the time and records everything that changes in the monster for the next seconds, to find where each state lives.",
                           "Púlsalo cuando pase en una misión (el monstruo se enfurece, se cansa, se envenena...): el log anota la hora y guarda todo lo que cambia en el monstruo los segundos siguientes, para hallar dónde vive cada estado.");
 }
-void reset_hunt_aids() {
+void reset_hunt_monsters() {
     Config f = config_defaults(), &c = s.draft;
     c.monsters_on_map = f.monsters_on_map;
+    c.monster_bars = f.monster_bars;
+    c.bar_style = f.bar_style;
+}
+void reset_hunt_numbers() {
+    Config f = config_defaults(), &c = s.draft;
     c.damage_numbers = f.damage_numbers;
     c.number_size = f.number_size;
     c.number_colour = f.number_colour;
     c.number_style = f.number_style;
     c.number_scale = f.number_scale;
     c.flare_scale = f.flare_scale;
-    c.monster_bars = f.monster_bars;
-    c.bar_style = f.bar_style;
+}
+void reset_hunt_hud() {
+    Config f = config_defaults(), &c = s.draft;
     c.hunter_hud = f.hunter_hud;
     c.hunter_retract = f.hunter_retract;
     c.hunter_clock = f.hunter_clock;
 }
-MENU_ENTRY("graphics/screen", 95, hunt_aids_rows, reset_hunt_aids);
+MENU_ENTRY("mods/monsters", 10, hunt_monsters_rows, reset_hunt_monsters);
+MENU_ENTRY("mods/numbers", 10, hunt_numbers_rows, reset_hunt_numbers);
+MENU_ENTRY("mods/hunterhud", 10, hunt_hud_rows, reset_hunt_hud);
+MENU_ENTRY("mods/huntlogs", 10, hunt_logs_rows);
 // Graphics & Audio > Advanced
 #ifdef __ANDROID__
 void rows_graphics_advanced_20(std::vector<Row> &r) {  // (an Adreno on a Vulkan 1.1 driver: device.c msaa_floor)
