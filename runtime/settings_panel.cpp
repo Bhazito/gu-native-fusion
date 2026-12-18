@@ -4732,6 +4732,7 @@ void hunt_hud_rows(std::vector<Row> &r) {
 }
 void hunt_logs_rows(std::vector<Row> &r) {
     header(r, "hunt.logs.h", en_es("Log tools", "Herramientas del log"));
+    action(r, "hunt.bag", en_es("Log: search the item bag", "Log: buscar la bolsa de objetos"), []() { hunt_find_bag(); });
     action(r, "hunt.equip", en_es("Log: search the equipped weapon", "Log: buscar el arma equipada"), []() { hunt_find_equip(); });
     action(r, "hunt.mark.1", en_es("Log mark: rage starts", "Marca del log: furia empieza"), []() { hunt_mark(1); });
     action(r, "hunt.mark.2", en_es("Log mark: rage ends", "Marca del log: furia termina"), []() { hunt_mark(2); });
