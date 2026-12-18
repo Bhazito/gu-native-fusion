@@ -895,6 +895,66 @@ void hunt_find_equip(void) {
             }
 }
 
+// Menu action "Log: search the item bag": looks in the guest heap for the first eight slots' quantities as the owner saw them in the
+// bag's first page (1 3 1 3 4 2 2 3), as bytes at a fixed stride (2..16) and as the save's 19-bit packed slots (either field order),
+// and logs up to 40 hits with 64 bytes around each ("[bag]"). Pages go through a pipe, so an unmapped one is skipped.
+static void bag_check(const uint8_t *b, size_t avail, uint32_t addr, int *hits) {
+    static const uint8_t q[8] = {1, 3, 1, 3, 4, 2, 2, 3};
+    for (int stride = 2; stride <= 16; stride += (stride < 4 ? 2 : 4)) {
+        if ((size_t)stride * 7 + stride > avail) continue;
+        for (int k = 0; k < stride && k < 4; k++) {
+            int ok = 1;
+            for (int i = 0; i < 8 && ok; i++) ok = b[(size_t)k + (size_t)i * (size_t)stride] == q[i];
+            if (ok && *hits < 40) {
+                (*hits)++;
+                LOG("[bag] bytes stride %d byte %d at %08x:", stride, k, addr);
+                for (int j = 0; j < 64 && (size_t)j < avail; j++) LOG("%s%02x", j % 16 ? " " : "\n[bag]  ", b[j]);
+                LOG("\n");
+            }
+        }
+    }
+    if (avail < 24) return;
+    for (int order = 0; order < 2; order++) {  // 19-bit slots from bit 0, little-endian: qty in the low 8 bits, or the high 8 of the 19
+        int ok = 1;
+        for (int i = 0; i < 8 && ok; i++) {
+            const size_t bit = (size_t)i * 19, by = bit >> 3;
+            const uint32_t v = ((uint32_t)b[by] | (uint32_t)b[by + 1] << 8 | (uint32_t)b[by + 2] << 16 | (uint32_t)b[by + 3] << 24) >> (bit & 7);
+            const uint32_t f = v & 0x7ffff, qv = order ? (f >> 11) & 0xff : f & 0xff;
+            ok = qv == q[i];
+        }
+        if (ok && *hits < 40) {
+            (*hits)++;
+            LOG("[bag] 19-bit packed (qty %s) at %08x:", order ? "high" : "low", addr);
+            for (int j = 0; j < 64; j++) LOG("%s%02x", j % 16 ? " " : "\n[bag]  ", b[j]);
+            LOG("\n");
+        }
+    }
+}
+void hunt_find_bag(void) {
+    int pf[2];
+    if (pipe(pf) != 0) return;
+    fcntl(pf[0], F_SETFL, O_NONBLOCK), fcntl(pf[1], F_SETFL, O_NONBLOCK);
+    static uint8_t prev[4096 + 128], cur[4096];
+    bool have = false;
+    uint32_t prev_addr = 0;
+    int hits = 0;
+    unsigned pages = 0;
+    const uint32_t heap = kernel_heap_size(), end = HEAP_BASE + (heap < 0x30000000u ? heap : 0x30000000u);
+    for (uint32_t a = HEAP_BASE; a + 4096 <= end; a += 4096) {
+        ssize_t w = write(pf[1], (const void *)(GUEST_BASE + (uintptr_t)a), 4096);
+        bool ok = w == 4096 && read(pf[0], cur, 4096) == 4096;
+        if (w > 0 && w != 4096) { static uint8_t tmp[4096]; (void)!read(pf[0], tmp, (size_t)w); }
+        if (have) {  // (the previous page with the first 128 bytes of this one, so a match across the border is found)
+            memcpy(prev + 4096, ok ? cur : (const uint8_t[128]){0}, ok ? 128 : 128);
+            for (int o = 0; o + 24 <= 4096 + 128 && hits < 40; o++) bag_check(prev + o, (size_t)(4096 + 128 - o), prev_addr + (uint32_t)o, &hits);
+        }
+        if (ok) memcpy(prev, cur, 4096), prev_addr = a, have = true, pages++;
+        else have = false;
+    }
+    close(pf[0]), close(pf[1]);
+    LOG("[bag] %u pages read, %d hit(s)\n", pages, hits);
+}
+
 void hunt_mark(int n) {  // (the menu's marks: "[mark]" in the log, at the clock the [mon] lines use)
     static const char *const NAME[] = {"", "rage starts", "rage ends", "tired starts", "tired ends", "poison", "paralysis", "sleep", "stun", "blast", "item bar", "hunting art", "palico hurt"};
     uint64_t now = plat_now_ns();

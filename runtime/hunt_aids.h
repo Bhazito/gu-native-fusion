@@ -116,6 +116,7 @@ int config_live_hunter_retract(void);  // [Hunting Aids] HunterHudRetract
 int config_live_hunter_clock(void);    // [Hunting Aids] HunterHudClock
 int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
 void hunt_mark(int n);
+void hunt_find_bag(void);    // (menu action: searches the heap for the item bag, "[bag]")
 void hunt_find_equip(void);  // (menu action: logs where the save equipment entries of the weapon class are: [equip])                 // (the menu's marks for the monster log: 1 rage starts .. 12)
 int config_live_hud_log(void);          // [Hunting Aids] HudLog (debug): 0 off, 1 changes, 2 + dumps
 int config_live_monster_bars(void);     // [Hunting Aids] MonsterHealthBars

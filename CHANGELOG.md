@@ -1,4 +1,6 @@
 ## Unreleased (HUD)
+
+- Log tools: new action "Log: search the item bag" scans the guest heap for the bag's first quantities and logs `[bag]` hits (diagnostic for the item bar / radial menu).
 - Menu: the hunting aids are sorted into their own pages under Mods: Hunter HUD, Monsters (bars and map), Damage numbers, and Log tools; they no longer sit in the middle of Graphics > Screen and HUD.
 - Log: the equipment structure around the equipped weapon is dumped once per change ("[equip] -64:" ...), to find the item pouch for the item bar and its radial menu.
 - Hunter HUD sharpness: the colour comes from the game's own tables (kireajiData.kad and weaponNNLevelData, read from the romfs, mods included) for the equipped weapon (its entry at hunter+0x13c4 -> +0x1c), for any weapon; the old 50-a-piece guess stays only if the weapon can't be read. "[equip] hunter+13c4" in the log tells what was read.
