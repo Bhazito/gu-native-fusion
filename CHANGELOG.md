@@ -1,4 +1,5 @@
 ## Unreleased (HUD)
+- Log tools: "search the item bag" also looks for the pointers to the bag ("[bagref]") now that its layout is known: u16 item id + u16 quantity pairs.
 
 - Log tools: new action "Log: search the item bag" scans the guest heap for the bag's first quantities and logs `[bag]` hits (diagnostic for the item bar / radial menu).
 - Menu: the hunting aids are sorted into their own pages under Mods: Hunter HUD, Monsters (bars and map), Damage numbers, and Log tools; they no longer sit in the middle of Graphics > Screen and HUD.

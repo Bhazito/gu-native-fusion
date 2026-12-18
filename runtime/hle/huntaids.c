@@ -898,6 +898,7 @@ void hunt_find_equip(void) {
 // Menu action "Log: search the item bag": looks in the guest heap for the first eight slots' quantities as the owner saw them in the
 // bag's first page (1 3 1 3 4 2 2 3), as bytes at a fixed stride (2..16) and as the save's 19-bit packed slots (either field order),
 // and logs up to 40 hits with 64 bytes around each ("[bag]"). Pages go through a pipe, so an unmapped one is skipped.
+static uint32_t g_bag_hit;  // (where the (id,qty) u16 pairs start: the first hit of stride 4)
 static void bag_check(const uint8_t *b, size_t avail, uint32_t addr, int *hits) {
     static const uint8_t q[8] = {1, 3, 1, 3, 4, 2, 2, 3};
     for (int stride = 2; stride <= 16; stride += (stride < 4 ? 2 : 4)) {
@@ -905,6 +906,7 @@ static void bag_check(const uint8_t *b, size_t avail, uint32_t addr, int *hits) 
         for (int k = 0; k < stride && k < 4; k++) {
             int ok = 1;
             for (int i = 0; i < 8 && ok; i++) ok = b[(size_t)k + (size_t)i * (size_t)stride] == q[i];
+            if (ok && stride == 4 && k == 2 && !g_bag_hit) g_bag_hit = addr;
             if (ok && *hits < 40) {
                 (*hits)++;
                 LOG("[bag] bytes stride %d byte %d at %08x:", stride, k, addr);
@@ -953,6 +955,42 @@ void hunt_find_bag(void) {
     }
     close(pf[0]), close(pf[1]);
     LOG("[bag] %u pages read, %d hit(s)\n", pages, hits);
+    if (!g_bag_hit) return;
+    // Who points at the bag? Every aligned word in [start-0x400, start] in the data area and the heap ("[bagref]").
+    const uint32_t lo = g_bag_hit - 0x400, hi = g_bag_hit;
+    static uint8_t pg[4096];
+    int refs = 0;
+    if (pipe(pf) != 0) return;
+    fcntl(pf[0], F_SETFL, O_NONBLOCK), fcntl(pf[1], F_SETFL, O_NONBLOCK);
+    for (int pass = 0; pass < 2; pass++) {
+        const uint32_t from = pass ? HEAP_BASE : 0x200000u, to = pass ? end : 0x2800000u;
+        for (uint32_t a = from; a + 4096 <= to && refs < 40; a += 4096) {
+            ssize_t w = write(pf[1], (const void *)(GUEST_BASE + (uintptr_t)a), 4096);
+            bool ok = w == 4096 && read(pf[0], pg, 4096) == 4096;
+            if (w > 0 && w != 4096) { static uint8_t tmp[4096]; (void)!read(pf[0], tmp, (size_t)w); }
+            if (!ok) continue;
+            for (int o = 0; o < 4096 && refs < 40; o += 4) {
+                uint32_t v;
+                memcpy(&v, pg + o, 4);
+                if (v >= lo && v <= hi) {
+                    refs++;
+                    LOG("[bagref] %08x holds %08x (bag start %08x, -%x); around:", a + (uint32_t)o, v, g_bag_hit, g_bag_hit - v);
+                    for (int j = -8; j < 8; j++) {
+                        uint32_t x = 0;
+                        if (o + j * 4 >= 0 && o + j * 4 + 4 <= 4096) memcpy(&x, pg + o + j * 4, 4);
+                        LOG(" %08x", x);
+                    }
+                    LOG("\n");
+                }
+            }
+        }
+    }
+    close(pf[0]), close(pf[1]);
+    LOG("[bagref] %d reference(s)\n", refs);
+    // the 64 bytes before the pairs, in case the pouch has a header
+    LOG("[bag] before the pairs:");
+    for (int j = -32; j < 0; j += 2) LOG(" %04x", (unsigned)(LD32(g_bag_hit + (uint32_t)j) & 0xffff));
+    LOG("\n");
 }
 
 void hunt_mark(int n) {  // (the menu's marks: "[mark]" in the log, at the clock the [mon] lines use)
