@@ -1179,6 +1179,8 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Hunting Aids", "HunterHud", hunter_hud, false),
     ON_OFF("Hunting Aids", "HunterHudRetract", hunter_retract, true),
     ON_OFF("Hunting Aids", "HunterHudClock", hunter_clock, true),
+    ON_OFF("Hunting Aids", "ItemRadial", item_radial, false),
+    {"Hunting Aids", "ItemRadialSize", SET_INT, F(radial_size), 0, 0, 200, NULL, NULL, false, ERR_MISC},
     {"Hunting Aids", "HudLog", SET_INT, F(hud_log), 0, 0, 2, NULL, NULL, false, ERR_MISC},
     ON_OFF("Multiplayer", "PlayWithMHXX", play_with_mhxx, true),  // (crossplay with MHXX: runtime/net/xpia.c, at the start)
     ON_OFF("Discord", "RichPresence", discord, false),

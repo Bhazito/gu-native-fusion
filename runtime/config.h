@@ -241,6 +241,8 @@ typedef struct {
     int lag_compensation;      // [Multiplayer] LagCompensation: native Local Play hit reports and integrity checks
     int reshade_hud_protect;   // [Graphics] ReShadeHUDProtect: apply color-only ReShade before the first HUD draw
     int play_with_mhxx;        // [Multiplayer] PlayWithMHXX (from gu-native 1.0.2.6): with Crossplay Off, this app's hubs are crossplay hubs; Off (0) by default
+    int item_radial;           // [Hunting Aids] ItemRadial: a long press on the item bar opens a radial menu of the bag (0 off, the default)
+    int radial_size;           // [Hunting Aids] ItemRadialSize: its size, percent (50..200); 0 is the default, 100
 } Config;
 // The crossplay settings as the network threads read them (config_live_crossplay)
 typedef struct {

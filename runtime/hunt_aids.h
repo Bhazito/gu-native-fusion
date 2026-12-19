@@ -114,7 +114,19 @@ int config_live_flare_scale(void);      // [Hunting Aids] FlareScale (percent)
 int config_live_bar_style(void);        // [Hunting Aids] MonsterBarStyle: 0 Classic, 1 Wilds
 int config_live_hunter_retract(void);  // [Hunting Aids] HunterHudRetract
 int config_live_hunter_clock(void);    // [Hunting Aids] HunterHudClock
+int config_live_item_radial(void);    // [Hunting Aids] ItemRadial
+int config_live_radial_size(void);    // [Hunting Aids] ItemRadialSize (percent, 100 when not set)
 int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
+// The item bar's radial menu (ItemRadial): the pouch's usable items as the game keeps them (see huntaids.c), read while it is on
+typedef struct {
+    int slot;       // the pouch slot (the game's selected-item number); -1: nothing in this place
+    int id, qty;    // the item's number and how many
+    int icon;       // the item's icon colour number (itemData.itm +16), for the picture
+    char name[40];  // its name, in the game's language
+} HuntBagItem;
+// Fills ten places: the first nine usable items of the pouch (not whetstones), then the first whetstone; returns how many hold one
+int hunt_bag_items(HuntBagItem out[10]);
+int hunt_bag_selected(void);  // the pouch slot the item bar has selected now, -1 none
 void hunt_mark(int n);
 void hunt_find_bag(void);    // (menu action: searches the heap for the item bag, "[bag]")
 void hunt_find_equip(void);  // (menu action: logs where the save equipment entries of the weapon class are: [equip])                 // (the menu's marks for the monster log: 1 rage starts .. 12)
