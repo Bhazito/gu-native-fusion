@@ -555,17 +555,26 @@ int hunt_bag_items(HuntBagItem out[10]) {
     return g_bag_n;
 }
 int hunt_bag_selected(void) { return g_bag_sel; }
+// the item bar (ItemBarHud): the usable items in pouch order, the selected one and its neighbours (the bar's left end is the empty place)
+static HuntBagItem g_bar[3];
+static int g_bar_on;
+int hunt_bar_items(HuntBagItem out[3]) {  // prev, current, next; slot -1 where none; returns 1 when the bar is to be drawn
+    memcpy(out, g_bar, sizeof g_bar);
+    return g_bar_on;
+}
 static void bag_update(uint64_t now) {
     static uint64_t next;
-    if (!config_live_item_radial()) {
-        g_bag_n = 0;
+    if (!config_live_item_radial() && !config_live_item_bar_hud()) {
+        g_bag_n = 0, g_bar_on = 0;
         return;
     }
     if (now < next) return;
     next = now + 100000000ull;
-    HuntBagItem b[10];
+    HuntBagItem b[10], all[24];
     for (int i = 0; i < 10; i++) b[i].slot = -1, b[i].id = b[i].qty = b[i].icon = 0, b[i].name[0] = 0;
+    for (int i = 0; i < 24; i++) all[i].slot = -1;
     int n = 0;
+    bool bar = false;
     g_bag_sel = -1;
     if (in_quest()) {
         uint32_t pw = LD32(0x2326f48u), hunter = sane(pw) ? LD32(pw + 0x58) : 0;
@@ -599,6 +608,10 @@ static void bag_update(uint64_t now) {
                 if (!id || !qty || id >= count) continue;
                 const uint8_t *r = g_itm + 8 + (size_t)id * 44;
                 if (r[12] != 1) continue;  // (not usable: a map, a material)
+                all[i].slot = i, all[i].id = (int)id, all[i].qty = (int)qty, all[i].icon = r[16];
+                snprintf(all[i].name, sizeof all[i].name, "%s", 2 * id < (uint32_t)g_item_names.n ? g_item_names.str[2 * id] : "?");
+                for (char *c = all[i].name; *c; c++)
+                    if (*c == '\r' || *c == '\n') *c = ' ';
                 const bool stone = r[16] == 0x2a;
                 HuntBagItem *d = stone ? (whet < 0 ? &b[9] : NULL) : (n < 9 ? &b[n] : NULL);
                 if (!d) continue;
@@ -610,6 +623,36 @@ static void bag_update(uint64_t now) {
                 else n++;
             }
         }
+    }
+    {  // the item bar: not for a bow or a bowgun (their bar holds the ammo and coatings list too: the game's stays)
+        HuntBagItem br[3];
+        for (int i = 0; i < 3; i++) br[i].slot = -1, br[i].name[0] = 0;
+        bool ranged = false;
+        uint32_t pw = LD32(0x2326f48u), hunter = in_quest() && sane(pw) ? LD32(pw + 0x58) : 0;
+        if (sane(hunter)) {
+            const uint32_t sp = LD32(hunter + 0x2708);
+            if (sane(sp)) {
+                char nm[24];
+                for (int i = 0; i < 23; i++) nm[i] = (char)LD8(sp + 8 + (uint32_t)i);
+                nm[23] = 0;
+                const char *q = strrchr(nm, 'w');
+                if (q && q[1] >= '0' && q[1] <= '9' && q[2] >= '0' && q[2] <= '9') {
+                    const int t = (q[1] - '0') * 10 + (q[2] - '0');
+                    ranged = t == 4 || t == 6 || t == 10;
+                }
+            }
+            bar = config_live_item_bar_hud() && !ranged && g_bag_sel >= -1 && g_itm;
+            if (g_bag_sel >= 0 && all[g_bag_sel].slot >= 0) br[1] = all[g_bag_sel];
+            for (int i = g_bag_sel - 1; i >= 0; i--)
+                if (all[i].slot >= 0) { br[0] = all[i]; break; }
+            for (int i = g_bag_sel + 1; i < 24; i++)
+                if (all[i].slot >= 0) { br[2] = all[i]; break; }
+            if (g_bag_sel < 0)  // (on the empty place at the left end: the first item is next)
+                for (int i = 0; i < 24; i++)
+                    if (all[i].slot >= 0) { br[2] = all[i]; break; }
+        }
+        memcpy(g_bar, br, sizeof br);
+        g_bar_on = bar;
     }
     memcpy(g_bag, b, sizeof b);
     g_bag_n = 0;
@@ -856,6 +899,7 @@ static void step(uint64_t now) {
 // weapons' gauges at +0x2780, +0x2b74, +0x2b82, +0x3328, +0x332c, +0x3340; the quest's clock sQuest + 0x1c (a float).
 // Each frame in a quest the words of those places that changed are logged (seconds into the quest, offset, old -> new, as
 // two s16 and as a float); MHGU_HUD_LOG=2 also dumps the whole block every 5 s. Nothing is written to the game.
+static uint64_t g_stat_until;   // (after a mark of what the hunter suffers: the hunter block's changes are logged until then, "[stat]")
 #define G_PLAYERWORK 0x2326f48u
 #define HUD_BLOCK    0x3360u
 static void hud_log(uint64_t now) {
@@ -902,6 +946,25 @@ static void hud_log(uint64_t now) {
             }
             prev[o / 4] = v;
         }
+    {  // the rest of the block: only the words that change while a mark of what the hunter suffers is fresh ("[stat]"); the others are just kept up
+        static int slines;
+        static uint64_t sline_t;
+        const bool on = now < g_stat_until;
+        if (now - sline_t >= 1000000000ull) sline_t = now, slines = 0;
+        for (uint32_t o = 0; o < HUD_BLOCK; o += 4) {
+            bool inwin = false;
+            for (unsigned w = 0; w < sizeof WIN / sizeof WIN[0]; w++) inwin |= o >= WIN[w].lo && o < WIN[w].hi;
+            if (inwin) continue;
+            const uint32_t v = LD32(obj + o);
+            if (v == prev[o / 4]) continue;
+            if (on && slines++ < 120) {
+                float f;
+                memcpy(&f, &v, 4);
+                LOG("[stat] t=%.2f +%04x %08x -> %08x  (s16 %d,%d | s32 %d | float %g)\n", t, o, prev[o / 4], v, (int)(int16_t)(v & 0xffff), (int)(int16_t)(v >> 16), (int)v, (double)f);
+            }
+            prev[o / 4] = v;
+        }
+    }
     uint32_t sq = LD32(G_SQUEST);
     if (sane(sq) && now >= next_clock) {  // (the quest's clock and its neighbours, every 2 s)
         next_clock = now + 2000000000ull;
@@ -1086,10 +1149,12 @@ void hunt_find_bag(void) {
 }
 
 void hunt_mark(int n) {  // (the menu's marks: "[mark]" in the log, at the clock the [mon] lines use)
-    static const char *const NAME[] = {"", "rage starts", "rage ends", "tired starts", "tired ends", "poison", "paralysis", "sleep", "stun", "blast", "item bar", "hunting art", "palico hurt"};
+    static const char *const NAME[] = {"", "rage starts", "rage ends", "tired starts", "tired ends", "poison", "paralysis", "sleep", "stun", "blast", "item bar", "hunting art", "palico hurt",
+        "hunter poisoned", "hunter paralyzed", "hunter asleep", "hunter stunned", "hunter blight (fire/water/thunder/ice)", "hunter defense down", "hunter frenzy virus", "hunter status ends"};
     uint64_t now = plat_now_ns();
-    LOG("[mark] t=%.2f %d %s\n", g_mon_t0 ? (double)(now - g_mon_t0) / 1e9 : -1.0, n, n > 0 && n < 13 ? NAME[n] : "?");
+    LOG("[mark] t=%.2f %d %s\n", g_mon_t0 ? (double)(now - g_mon_t0) / 1e9 : -1.0, n, n > 0 && n < 21 ? NAME[n] : "?");
     g_mon_reset = 1, g_mon_burst = now + 4000000000ull;
+    if (n >= 13) g_stat_until = now + 12000000000ull;  // (the hunter's whole block is logged for a while: where the status lies)
 }
 
 static void mon_log(uint64_t now) {
@@ -1261,4 +1326,4 @@ bool huntaids_view(HuntView *out) {
     return true;
 }
 
-bool huntaids_any(void) { return g_view_any; }
+bool huntaids_any(void) { return g_view_any || g_bar_on; }
