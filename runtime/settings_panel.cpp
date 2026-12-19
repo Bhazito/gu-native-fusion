@@ -985,6 +985,8 @@ bool equal(const Config &a, const Config &b) {
     SAME(hunter_hud);
     SAME(hunter_retract);
     SAME(hunter_clock);
+    SAME(item_radial);
+    SAME(radial_size);
     SAME(hud_log);
     SAME(ps1_filter);
     SAME(reshade_hud_protect);
@@ -3823,7 +3825,8 @@ MENU_PAGE("mods/hunting", "Hunting and gathering", "mods", 25);
 MENU_PAGE("mods/hunterhud", "Hunter HUD", "mods", 26);
 MENU_PAGE("mods/monsters", "Monsters: bars and map", "mods", 27);
 MENU_PAGE("mods/numbers", "Damage numbers", "mods", 28);
-MENU_PAGE("mods/huntlogs", "Log tools (for the developer)", "mods", 29);
+MENU_PAGE("mods/items", "Item bar and radial menu", "mods", 29);
+MENU_PAGE("mods/huntlogs", "Log tools (for the developer)", "mods", 31);
 MENU_PAGE("mods/dlc", "DLC and event quests", "mods", 30);  // (1.0: the qol group's, S37)
 MENU_PAGE("mods/forge", "Forge", "mods", 40);               // (1.0: the mods group's, S44)
 MENU_PAGE("mods/textures", "Texture packs", "mods", 50);    // (1.0: S26)
@@ -4730,6 +4733,24 @@ void hunt_hud_rows(std::vector<Row> &r) {
     r.back().help = en_es("Draws the quest's clock as a ring that runs out with the time left, in place of the game's.",
                           "Dibuja el reloj de la misión como un anillo que se vacía con el tiempo que queda, en lugar del del juego.");
 }
+void hunt_items_rows(std::vector<Row> &r) {
+    header(r, "hunt.items.h", en_es("Item bar", "Barra de objetos"));
+    add_bool(r, "hunt.items.radial", en_es("Item radial menu", "Menú radial de objetos"), &s.draft.item_radial, ini("ItemRadial"));
+    r.back().help = en_es("A long press on the item bar opens a circle with the first nine usable items of your pouch and, in the tenth place, "
+                          "a whetstone. Slide to one (a line points at it) and let go to use it. It opens where the item bar is, so "
+                          "it follows it when you move the bar in the HUD editor. Needs the touch controls.",
+                          "Una pulsación larga sobre la barra de objetos abre un círculo con los primeros nueve objetos usables de tu bolsa y, "
+                          "en el décimo lugar, una piedra de afilar. Desliza hasta uno (un trazo lo señala) y suelta para usarlo. Se abre "
+                          "donde está la barra de objetos, así que la sigue si la mueves en el editor del HUD. Requiere los controles táctiles.");
+    add_number(r, "hunt.items.radialsize", en_es("Radial menu size (%)", "Tamaño del menú radial (%)"),
+               [] { return (double)(s.draft.radial_size >= 50 ? s.draft.radial_size : 100); }, [](double v) { s.draft.radial_size = (int)v; }, 50, 200, 10, true,
+               ini("ItemRadialSize"));
+    r.back().help = en_es("The radial menu's size. 100 is as it comes.", "El tamaño del menú radial. 100 es como viene.");
+}
+void reset_hunt_items() {
+    s.draft.item_radial = 0;
+    s.draft.radial_size = 0;
+}
 void hunt_logs_rows(std::vector<Row> &r) {
     header(r, "hunt.logs.h", en_es("Log tools", "Herramientas del log"));
     action(r, "hunt.bag", en_es("Log: search the item bag", "Log: buscar la bolsa de objetos"), []() { hunt_find_bag(); });
@@ -4769,6 +4790,7 @@ void reset_hunt_hud() {
 MENU_ENTRY("mods/monsters", 10, hunt_monsters_rows, reset_hunt_monsters);
 MENU_ENTRY("mods/numbers", 10, hunt_numbers_rows, reset_hunt_numbers);
 MENU_ENTRY("mods/hunterhud", 10, hunt_hud_rows, reset_hunt_hud);
+MENU_ENTRY("mods/items", 10, hunt_items_rows, reset_hunt_items);
 MENU_ENTRY("mods/huntlogs", 10, hunt_logs_rows);
 // Graphics & Audio > Advanced
 #ifdef __ANDROID__

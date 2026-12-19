@@ -53,6 +53,13 @@ void itembar_scroll(int steps) {
     pthread_mutex_unlock(&g_lock);
 }
 
+static volatile int g_select = -1;  // a pouch slot asked for (the radial menu), -1 none
+static volatile uint64_t g_select_ns;
+void itembar_select(int slot) {
+    g_select_ns = plat_now_ns();
+    g_select = slot;
+}
+
 void itembar_hold(bool open) { g_hold_ns = open ? plat_now_ns() : 0; }
 
 static uint32_t call(Cpu *c, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t r2) {
@@ -80,6 +87,16 @@ static void item_bar(Cpu *c) {
         uint32_t vt = LD32(pl), can_select = vt ? LD32(vt + VF_CAN_SELECT) : 0;
         uint32_t bits = LD32(pl + PL_BAR_BITS);
         if (can_select && call(c, can_select, pl, 1, 0) == 1 && !(bits & BAR_BLOCKED)) ST32(pl + PL_BAR_BITS, bits | BAR_OPEN);
+    }
+    {  // (the radial menu chose a slot: selected as a notch would, past the same checks, then the use is pressed by the touch side)
+        const int want = g_select;
+        if (want >= 0 && local) {
+            g_select = -1;
+            if (now - g_select_ns < 1000000000ull && want < 24 && sane(pl) && call(c, FN_PL_IS_LOCAL, pl, 0, 0) == 1 && !weapon_prowler(pl)) {
+                ST16(pl + PL_ITEM_SLOT, (uint32_t)want);
+                ST32(pl + PL_ITEM_FLAGS, LD32(pl + PL_ITEM_FLAGS) | 2u);
+            }
+        }
     }
     pthread_mutex_lock(&g_lock);
     if (seen && now - seen >= ACTIVE_NS) g_steps = 0;  // (scrolled while it didn't run)

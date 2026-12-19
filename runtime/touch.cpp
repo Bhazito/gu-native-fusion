@@ -109,6 +109,10 @@ volatile float g_hud_shift_dx[HP_COUNT], g_hud_shift_dy[HP_COUNT];
 volatile int g_hud_edit_prof = -1;
 volatile int g_hud_prof_now;
 volatile float g_hud_arts_top = HUD_ARTS_TOP_GAME;
+extern "C" {  // (the item bar's radial menu, drawn by runtime/hunt_overlay.cpp: open, the place pointed at, the middle and the finger as screen fractions)
+volatile int g_radial_open = 0, g_radial_sel = -1;
+volatile float g_radial_cx, g_radial_cy, g_radial_fx, g_radial_fy;
+}
 
 namespace {
 
@@ -1438,6 +1442,10 @@ struct State {
     bool lock;               // the lock-on is on (hle/mousecam.c turns the hunt camera to the monster)
     uint64_t hunt_ns;        // when the hunt camera last ran (away 10 s: the lock-on goes off)
     uint64_t item_flash, art_flash;
+    bool rad;                // the item bar's radial menu is open (ItemRadial: a long press on the bar)...
+    SDL_FingerID rad_finger; // ...that finger's
+    float rad_cx, rad_cy;    // ...its middle, pixels
+    int rad_sel;             // ...the place pointed at (0..9), -1 none
     bool bar_open;           // a long press on the item bar holds it open (hle/itembar.c itembar_hold)...
     SDL_FingerID bar_finger; // ...that finger's
     int item_dir, art_row;
@@ -1637,6 +1645,28 @@ void l_step(State &s, uint64_t button) {
     s.ammo_hold = at + 320 * MS;
 }
 void ammo_step(State &s, int dir) { l_step(s, dir > 0 ? B(BTN_X) : B(BTN_B)); }
+// The item bar's radial menu (ItemRadial): ten places on a circle round the item bar's middle, the first at the top and on clockwise;
+// the finger, slid from the middle, points at the one in its direction (the picture: runtime/hunt_overlay.cpp reads g_radial_*,
+// as fractions of the screen). Let go on a place with an item: its pouch slot is selected (hle/itembar.c) and the item used (R + Y)
+float radial_radius(const State &s) { return .19f * s.h * (float)config_live_radial_size() / 100.0f; }
+void radial_point(State &s, float x, float y) {
+    const float dx = x - s.rad_cx, dy = y - s.rad_cy, r = radial_radius(s);
+    int sel = -1;
+    if (hypotf(dx, dy) > r * .32f) {
+        float a = atan2f(dy, dx) + 1.5707963f;  // (0 at the top, clockwise)
+        if (a < 0) a += 6.2831853f;
+        sel = (int)floorf(a / (6.2831853f / 10.0f) + .5f) % 10;
+        HuntBagItem it[10];
+        hunt_bag_items(it);
+        if (it[sel].slot < 0) sel = -1;  // (an empty place: nothing to use)
+    }
+    s.rad_sel = sel;
+    g_radial_sel = sel, g_radial_fx = x / s.w, g_radial_fy = y / s.h;
+}
+void radial_close(State &s) {
+    s.rad = false, s.rad_sel = -1;
+    g_radial_open = 0, g_radial_sel = -1;
+}
 // A step of a Prowler's Support Moves, which its item bar shows: L held, Y the one to the left, A the one to the right (the
 // game's L + Y / A). The hunter's item bar is turned directly instead (hle/itembar.c), which a Prowler's is not (#126)
 void support_step(State &s, int dir) { l_step(s, dir > 0 ? B(BTN_A) : B(BTN_Y)); }
@@ -3157,6 +3187,7 @@ extern "C" bool touch_event(const SDL_Event *e) {
             bool bar = guard_slide(s) && zone_rect(zones(), HP_ITEMS, s.w, s.h).in(x, y);
             if (bar != f->on_bar) f->on_bar = bar, recompute_held(s), tap_due(), guard_log(bar ? "R + Y on the item bar" : "off the item bar");
         }
+        if (f->kind == F_ITEM && s.rad && f->id == s.rad_finger) radial_point(s, x, y);
         f->x = x, f->y = y;
         return true;
     }
@@ -3201,6 +3232,19 @@ extern "C" bool touch_event(const SDL_Event *e) {
     }
     if (f->kind == F_EDIT) s.pinch = false;
     if (f->kind == F_ITEM && s.bar_open && f->id == s.bar_finger) s.bar_open = false;
+    if (f->kind == F_ITEM && s.rad && f->id == s.rad_finger) {  // (the radial menu: let go on an item uses it)
+        const int sel = s.rad_sel;
+        radial_close(s);
+        if (sel >= 0 && !cancel) {
+            HuntBagItem it[10];
+            hunt_bag_items(it);
+            if (it[sel].slot >= 0) {
+                itembar_select(it[sel].slot);
+                pulse(s, B(BTN_R) | B(BTN_Y), 140 * MS, 120 * MS);  // (the bar's own use: R + Y, once the slot is selected)
+                rt_logf("[touch] radial menu: %s (slot %d) used\n", it[sel].name, it[sel].slot);
+            }
+        }
+    }
     // The item bar is not an input surface: touching, dragging or holding it never uses an item, changes selection or opens a strip.
     if (f->kind == F_ARTS && tap && f->part >= 0) art_tap(s, f->part, now);  // a tap on a Hunter Art's panel: that art
     // the settings button: a tap opens the port's menu (a long press opened the editor: touch_input)
@@ -3443,6 +3487,23 @@ extern "C" void touch_input(bool pad_connected, bool typing, uint64_t *buttons, 
     // Touch gestures on the item bar are disabled. Keep the game's neighbouring-item strip closed.
     s.bar_open = false;
     itembar_hold(false);
+    // The radial menu (ItemRadial): a finger held on the item bar, still, opens it round the bar's middle; where the bar is in the
+    // HUD editor (the HUD part's place), not a fixed spot. Off with the setting, a menu of the game's, the editor
+    if (s.rad && (!config_live_item_radial() || s.menu || s.edit || !play)) radial_close(s);
+    if (!s.rad && config_live_item_radial() && play && !s.menu && !s.edit && visible)
+        for (Finger &f : s.f) {
+            if (f.kind != F_ITEM || now - f.t0 < 380 * MS || hypotf(f.x - f.x0, f.y - f.y0) > .03f * s.h) continue;
+            Rect ir = zone_rect(zones(), HP_ITEMS, s.w, s.h);
+            if (!ir.ok) break;
+            const float rr = radial_radius(s) * 1.45f;
+            s.rad_cx = std::clamp((ir.x0 + ir.x1) * .5f, std::min(rr, s.w * .5f), std::max(s.w - rr, s.w * .5f));
+            s.rad_cy = std::clamp((ir.y0 + ir.y1) * .5f, std::min(rr, s.h * .5f), std::max(s.h - rr, s.h * .5f));
+            s.rad = true, s.rad_finger = f.id, s.rad_sel = -1;
+            g_radial_cx = s.rad_cx / s.w, g_radial_cy = s.rad_cy / s.h, g_radial_open = 1;
+            radial_point(s, f.x, f.y);
+            haptics_tap();
+            break;
+        }
     // The stick's locked run ends once a run can't go on: StickRun turned off, the port's menu or one of the game's open,
     // the controls hidden or in the editor, the weapon out, the hunter not played (a cutscene, a cart, the quest's end);
     // and as the stick or the lock circle is touched again (touch_event)

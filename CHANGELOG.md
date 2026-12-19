@@ -1,4 +1,5 @@
 ## Unreleased (HUD)
+- Item bar: an optional radial menu (Mods > Item bar and radial menu: ItemRadial, ItemRadialSize). A long press on the item bar opens ten octagonal places on a circle round the bar's own place (the nine first usable items of the pouch and a whetstone in the tenth, with their counts); slide to one, a stroke points at it, and let go to select and use it (the pouch slot is chosen as the wheel does, hle/itembar.c itembar_select, then R + Y). The pouch is read through the pointer found by the log (itemData.itm says what is usable, the item text the names).
 - Monsters: the coloured dots over the names are gone; when a monster gets angry or tired a notice with the word (ENFURECIDO / AGOTADO, English too) opens under the bars, holds a few seconds and fades.
 - Monster names: a thinner outline, so the letters read on any scenery.
 - Damage numbers: the critical effects (Wilds' flare, Rise's slash, the classic spark) were only drawn with the colour set to "By hit"; now with any colour. Wilds' flare is redrawn, over the figures: a four-point star, streaks, rays, a halo and twinkling sparkles.

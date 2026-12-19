@@ -13,6 +13,8 @@
 #include "config.h"
 #include "font_inter_digits.h"
 #include "hunt_aids.h"
+extern "C" volatile int g_radial_open, g_radial_sel;
+extern "C" volatile float g_radial_cx, g_radial_cy, g_radial_fx, g_radial_fy;
 #include "imgui.h"
 #include "logwriter.h"
 #include "perfstats.h"
@@ -1362,6 +1364,7 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
 // bars on, a stand-in bar while no monster has one (MH4U's: 1900 / 2546), so they can be placed outside a quest
 bool what(HuntView *v, bool *editing) {
     bool any = huntaids_view(v);
+    if (g_radial_open) any = true;  // (the radial menu is drawn with nothing else going)
     *editing = config_live_monster_bars() && touch_editor_open();
     if (!*editing) return any;
     if (!any) *v = HuntView{}, v->bar_style = config_live_bar_style();  // (the game side has nothing: the stand-in alone)
@@ -1372,11 +1375,135 @@ bool what(HuntView *v, bool *editing) {
     return true;
 }
 
+
+// ---- the item bar's radial menu (ItemRadial; the touch side, runtime/touch.cpp, opens it and tells the place pointed at): ten octagonal
+// places on a ring round the item bar's middle, the first at the top and on clockwise, the nine first usable items of the pouch and the
+// whetstone in the tenth; the one pointed at is lit amber and a stroke runs from the middle to it
+}  // namespace
+namespace {
+
+void octagon(ImVec2 *o, ImVec2 c, float r) {
+    for (int i = 0; i < 8; i++) {
+        const float a = 3.14159265f / 8.f + i * 3.14159265f / 4.f;
+        o[i] = ImVec2(c.x + std::cos(a) * r, c.y + std::sin(a) * r);
+    }
+}
+
+// a small picture for an item: a flask with the icon's colour (a whetstone: a slanted stone)
+void item_icon(ImDrawList *dl, ImVec2 c, float r, const HuntBagItem &it, bool whet, float a) {
+    const float hue = std::fmod((float)it.icon * 0.0709f + .02f, 1.f);
+    float cr, cg, cb;
+    ImGui::ColorConvertHSVtoRGB(hue, .62f, .95f, cr, cg, cb);
+    const int R = (int)(cr * 255), G = (int)(cg * 255), B = (int)(cb * 255);
+    if (whet) {
+        const ImVec2 q[4] = {ImVec2(c.x - r * .62f, c.y + r * .20f), ImVec2(c.x - r * .30f, c.y - r * .34f), ImVec2(c.x + r * .62f, c.y - r * .12f), ImVec2(c.x + r * .30f, c.y + r * .42f)};
+        dl->AddConvexPolyFilled(q, 4, rgba(138, 142, 150, a));
+        const ImVec2 t[4] = {q[1], q[2], ImVec2(q[2].x, q[2].y + r * .12f), ImVec2(q[1].x, q[1].y + r * .12f)};
+        dl->AddConvexPolyFilled(t, 4, rgba(214, 218, 226, a));
+        dl->AddPolyline(q, 4, rgba(24, 26, 30, .8f * a), ImDrawFlags_Closed, 1.2f);
+        return;
+    }
+    glow(dl, c, r * 1.1f, r * 1.1f, R, G, B, .25f * a);
+    const ImVec2 body(c.x, c.y + r * .16f);
+    dl->AddCircleFilled(body, r * .50f, rgba(R, G, B, a), 20);
+    dl->AddCircleFilled(ImVec2(body.x - r * .16f, body.y - r * .16f), r * .17f, rgba(255, 255, 255, .55f * a), 12);
+    dl->AddCircle(body, r * .50f, rgba(20, 20, 24, .85f * a), 20, std::max(1.f, r * .06f));
+    dl->AddRectFilled(ImVec2(c.x - r * .17f, c.y - r * .62f), ImVec2(c.x + r * .17f, c.y - r * .22f), rgba(226, 222, 210, a), r * .04f);
+    dl->AddRect(ImVec2(c.x - r * .17f, c.y - r * .62f), ImVec2(c.x + r * .17f, c.y - r * .22f), rgba(20, 20, 24, .85f * a), r * .04f, 0, std::max(1.f, r * .06f));
+}
+
+void radial_draw(ImDrawList *dl, float w, float h, uint64_t now) {
+    static uint64_t opened;
+    static int was;
+    const int open = g_radial_open;
+    if (open && !was) opened = now;
+    was = open;
+    if (!open) return;
+    HuntBagItem it[10];
+    hunt_bag_items(it);
+    const float k = config_live_radial_size() / 100.f, R = .19f * h * k, rs = R * .31f;
+    const float grow = .35f + .65f * ease_out(std::clamp((float)((double)(now - opened) / 1e9) / .16f, 0.f, 1.f));  // (never 0: a font of no size asserts)
+    const ImVec2 c(g_radial_cx * w, g_radial_cy * h), f(g_radial_fx * w, g_radial_fy * h);
+    const int sel = g_radial_sel;
+    ImFont *font = ImGui::GetFont();
+    ImFont *digits = digit_font();
+    const float u = h / 720.f * k;
+    // a soft dark pool under the whole menu, so the places read over any scene
+    glow(dl, c, R * 1.75f * grow, R * 1.75f * grow, 0, 0, 0, .55f);
+    dl->AddCircle(c, R * grow, rgba(255, 255, 255, .10f), 64, 1.2f * u);
+    for (int i = 0; i < 10; i++) {
+        const float ang = -1.5707963f + i * 0.62831853f;
+        const ImVec2 p(c.x + std::cos(ang) * R * grow, c.y + std::sin(ang) * R * grow);
+        const bool has = it[i].slot >= 0, lit = i == sel, whet = i == 9;
+        const float sc = lit ? 1.14f : 1.f, a = (has ? 1.f : .45f) * grow;
+        ImVec2 o[8];
+        octagon(o, p, rs * sc);
+        if (lit) glow(dl, p, rs * 1.9f, rs * 1.9f, 255, 190, 50, .42f);
+        dl->AddConvexPolyFilled(o, 8, lit ? rgba(54, 44, 22, .93f * grow) : rgba(14, 17, 22, .84f * a));
+        ImVec2 inner[8];
+        octagon(inner, p, rs * sc * .86f);
+        dl->AddPolyline(inner, 8, rgba(255, 255, 255, (lit ? .22f : .08f) * a), ImDrawFlags_Closed, 1.f * u);
+        dl->AddPolyline(o, 8, lit ? rgba(255, 204, 70, grow) : whet ? rgba(214, 190, 120, .8f * a) : rgba(196, 202, 208, .55f * a), ImDrawFlags_Closed, (lit ? 2.8f : 1.6f) * u);
+        if (has) {
+            item_icon(dl, p, rs * .82f * sc, it[i], whet, grow);
+            char q[12];
+            std::snprintf(q, sizeof q, "%d", it[i].qty);
+            const float ds = rs * .46f;
+            const ImVec2 ts = digits->CalcTextSizeA(ds, 1e9f, 0, q);
+            const ImVec2 at(p.x + rs * sc * .78f - ts.x, p.y + rs * sc * .66f - ts.y * .8f);  // (the count at the place's lower right corner)
+            dl->AddText(digits, ds, ImVec2(at.x + ds * .06f, at.y + ds * .07f), rgba(0, 0, 0, .85f * grow), q);
+            dl->AddText(digits, ds, at, lit ? rgba(255, 224, 120, grow) : rgba(236, 238, 232, grow), q);
+        } else {
+            dl->AddLine(ImVec2(p.x - rs * .28f, p.y), ImVec2(p.x + rs * .28f, p.y), rgba(200, 204, 210, .28f * grow), 1.6f * u);
+        }
+    }
+    // the middle: an octagon with the use button's letter, and under it the name of the item pointed at
+    ImVec2 mo[8];
+    octagon(mo, c, R * .27f * grow);
+    dl->AddConvexPolyFilled(mo, 8, rgba(10, 12, 16, .88f * grow));
+    dl->AddPolyline(mo, 8, rgba(230, 232, 236, .75f * grow), ImDrawFlags_Closed, 1.6f * u);
+    const float ls = R * .26f * grow;
+    const ImVec2 lsz = font->CalcTextSizeA(ls, 1e9f, 0, "Y");
+    legible(dl, font, ls, ImVec2(c.x - lsz.x * .5f, c.y - lsz.y * .5f), rgba(255, 214, 90, grow), "Y", grow);
+    // the stroke: from the middle toward the finger, tapered; amber and to the place's edge when one is pointed at
+    {
+        const float dx = f.x - c.x, dy = f.y - c.y, dist = std::sqrt(dx * dx + dy * dy);
+        if (dist > R * .32f) {
+            ImVec2 e = f;
+            if (sel >= 0) {
+                const float ang = -1.5707963f + sel * 0.62831853f;
+                e = ImVec2(c.x + std::cos(ang) * R * .82f, c.y + std::sin(ang) * R * .82f);
+            } else if (dist > R * 1.05f)
+                e = ImVec2(c.x + dx / dist * R * 1.05f, c.y + dy / dist * R * 1.05f);
+            const ImVec2 s0(c.x + (e.x - c.x) * .30f, c.y + (e.y - c.y) * .30f);
+            const float nx = -(e.y - s0.y), ny = e.x - s0.x, nl = std::max(1.f, std::sqrt(nx * nx + ny * ny));
+            RibbonPt line[6];
+            for (int q = 0; q < 6; q++) {
+                const float t = q / 5.f;
+                line[q] = {ImVec2(s0.x + (e.x - s0.x) * t, s0.y + (e.y - s0.y) * t), std::max(1.f, (2.0f + 4.5f * t) * u), .35f + .65f * t};
+            }
+            const int r = sel >= 0 ? 255 : 220, g = sel >= 0 ? 200 : 224, b = sel >= 0 ? 70 : 230;
+            ribbon(dl, line, 6, r, g, b, .95f * grow, nx / nl, ny / nl);
+            dl->AddCircleFilled(e, (sel >= 0 ? 4.2f : 3.2f) * u, rgba(255, 244, 214, grow), 12);
+        }
+    }
+    // the name and the count of the item pointed at, under the circle
+    if (sel >= 0 && it[sel].slot >= 0) {
+        char t[64];
+        std::snprintf(t, sizeof t, "%s  x%d", it[sel].name, it[sel].qty);
+        const float ns = 17.f * u;
+        const ImVec2 tsz = font->CalcTextSizeA(ns, 1e9f, 0, t);
+        const float ty = std::min(c.y + R + rs * 1.15f, h - tsz.y - 4.f);
+        legible(dl, font, ns, ImVec2(c.x - tsz.x * .5f, ty), rgba(255, 248, 226, grow), t, grow);
+    }
+}
+
 // What a frame draws, for MHGU_PERF_OVERLAY_REUSE: 0 nothing, ~0 numbers (they move every frame) or an editor, else a
 // hash of the bars and their place
 uint64_t g_drawn;
 uint64_t key_of(bool any, bool editing, const HuntView &v, float w, float h) {
     if (!any || w <= 0 || h <= 0) return 0;
+    if (g_radial_open) return ~0ull;
     // (a menu of the game's open: the monsters' bars and the numbers stay away from its windows, but the Hunter HUD stays, as the
     // game's own status shows with them; it lies at the top left, off the windows)
     if (!editing && touch_game_menu() && !(v.hunter.hp_ok && v.hunter_hud)) return 0;
@@ -1445,6 +1572,7 @@ extern "C" void hunt_overlay_draw(float w, float h) {
     } else
         g_hunter_hud_replace = 0;
     if (v.nnum) numbers(dl, v, p, h, now);
+    radial_draw(dl, w, h, now);
     static int cost = -1;  // ((debug) MHGU_HUNT_COST=1: this drawing's time too, every 10 s, as huntaids.c's step)
     if (cost < 0) cost = getenv("MHGU_HUNT_COST") && atoi(getenv("MHGU_HUNT_COST")) > 0;
     if (cost) {

@@ -539,10 +539,88 @@ static float hud_f2(uint32_t u) {
     return f;
 }
 
+
+// ---- the item bag, for the radial menu: the pouch's (id, quantity) u16 pairs at +0x1a of the object that 0x01a584b8 points at (its
+// first word is the vtable 0x0193f5f8; found by the log's [bag] search, checked by [bagnow]); the pair's index is the pouch slot the
+// item bar selects (hunter + 0x3298). itemData.itm (44-byte records) says what is usable (byte 12) and a whetstone (icon 0x2a);
+// the names are the item text's (nativeNX/<lang>/table/itemData_<lang>.gmd, the name of item n at string 2n)
+static HuntBagItem g_bag[10];
+static int g_bag_n, g_bag_sel = -1;
+static uint8_t *g_itm;
+static size_t g_itm_n;
+static Gmd g_item_names;
+static int g_item_lang = -1;
+int hunt_bag_items(HuntBagItem out[10]) {
+    memcpy(out, g_bag, sizeof g_bag);
+    return g_bag_n;
+}
+int hunt_bag_selected(void) { return g_bag_sel; }
+static void bag_update(uint64_t now) {
+    static uint64_t next;
+    if (!config_live_item_radial()) {
+        g_bag_n = 0;
+        return;
+    }
+    if (now < next) return;
+    next = now + 100000000ull;
+    HuntBagItem b[10];
+    for (int i = 0; i < 10; i++) b[i].slot = -1, b[i].id = b[i].qty = b[i].icon = 0, b[i].name[0] = 0;
+    int n = 0;
+    g_bag_sel = -1;
+    if (in_quest()) {
+        uint32_t pw = LD32(0x2326f48u), hunter = sane(pw) ? LD32(pw + 0x58) : 0;
+        if (sane(hunter)) {
+            const uint32_t sel = LD16(hunter + 0x3298);
+            g_bag_sel = sel < 24 ? (int)sel : -1;
+        }
+        if (!g_itm) {
+            size_t len = 0;
+            g_itm = file_all("nativeNX/table/itemData.itm", &len);
+            g_itm_n = g_itm ? len : 0;
+        }
+        uint32_t gc = LD32(G_GAMECONTROL);
+        int lang = sane(gc) ? LD8(gc + 0xa5) : 1;
+        if (lang != g_item_lang) {
+            static const char *const folder[] = {NULL, "eng", "fre", "spa", "ger", "ita"};
+            g_item_lang = lang;
+            free(g_item_names.data), free(g_item_names.str), memset(&g_item_names, 0, sizeof g_item_names);
+            if (lang >= 1 && lang <= 5) {
+                char path[96];
+                snprintf(path, sizeof path, "nativeNX/%s/table/itemData_%s.gmd", folder[lang], folder[lang]);
+                if (!gmd_load(&g_item_names, path)) LOG("[bag] no item names: %s\n", path);
+            }
+        }
+        uint32_t o = LD32(0x01a584b8u);
+        const uint32_t count = g_itm ? (uint32_t)((g_itm_n - 8) / 44) : 0;
+        if (sane(o) && LD32(o) == 0x0193f5f8u && count) {
+            int whet = -1;
+            for (int i = 0; i < 24; i++) {
+                const uint32_t id = LD16(o + 0x1a + 4u * (uint32_t)i), qty = LD16(o + 0x1c + 4u * (uint32_t)i);
+                if (!id || !qty || id >= count) continue;
+                const uint8_t *r = g_itm + 8 + (size_t)id * 44;
+                if (r[12] != 1) continue;  // (not usable: a map, a material)
+                const bool stone = r[16] == 0x2a;
+                HuntBagItem *d = stone ? (whet < 0 ? &b[9] : NULL) : (n < 9 ? &b[n] : NULL);
+                if (!d) continue;
+                d->slot = i, d->id = (int)id, d->qty = (int)qty, d->icon = r[16];
+                snprintf(d->name, sizeof d->name, "%s", 2 * id < (uint32_t)g_item_names.n ? g_item_names.str[2 * id] : "?");
+                for (char *c = d->name; *c; c++)
+                    if (*c == '\r' || *c == '\n') *c = ' ';
+                if (stone) whet = i;
+                else n++;
+            }
+        }
+    }
+    memcpy(g_bag, b, sizeof b);
+    g_bag_n = 0;
+    for (int i = 0; i < 10; i++) g_bag_n += b[i].slot >= 0;
+}
+
 static void step(uint64_t now) {
     bool map = config_live_monsters_on_map(), numbers = config_live_damage_numbers(), bars = config_live_monster_bars();
     const bool hud = config_live_hunter_hud() != 0;
     g_view_any = false;
+    bag_update(now);
     if (!map && !numbers && !bars && !hud) {
         if (g_touched) {  // (all turned off: our marks back, the rest forgotten, once)
             unmark_all();
