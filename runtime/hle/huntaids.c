@@ -555,6 +555,20 @@ static void step(uint64_t now) {
         return;
     }
     g_touched = true;
+    {  // (the item bag found by the log: 0x01a584b8 holds a pointer to an object with the vtable 0x0193f5f8, whose u16 (id, quantity) pairs start at +0x1a;
+       // logged every 10 s to see that it is the same place in any play, and that the quantities follow what the hunter uses)
+        static uint64_t next_bag;
+        if (now >= next_bag) {
+            next_bag = now + 10000000000ull;
+            uint32_t o = LD32(0x01a584b8u);
+            if (sane(o) && LD32(o) == 0x0193f5f8u) {
+                LOG("[bagnow] %08x:", o);
+                for (int i = 0; i < 10; i++) LOG(" %u x%u", (unsigned)LD16(o + 0x1a + 4u * (unsigned)i), (unsigned)LD16(o + 0x1c + 4u * (unsigned)i));
+                LOG("\n");
+            } else
+                LOG("[bagnow] 01a584b8 -> %08x: not the bag object\n", o);
+        }
+    }
     if (g_log < 0) g_log = getenv("MHGU_HUNT_LOG") ? atoi(getenv("MHGU_HUNT_LOG")) : 0;
     bool alone = map && hunted_alone();
     int zone = numbers || bars ? hunter_zone() : -1;

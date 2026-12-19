@@ -1241,7 +1241,10 @@ bool what(HuntView *v, bool *editing) {
 // hash of the bars and their place
 uint64_t g_drawn;
 uint64_t key_of(bool any, bool editing, const HuntView &v, float w, float h) {
-    if (!any || w <= 0 || h <= 0 || (!editing && touch_game_menu())) return 0;
+    if (!any || w <= 0 || h <= 0) return 0;
+    // (a menu of the game's open: the monsters' bars and the numbers stay away from its windows, but the Hunter HUD stays, as the
+    // game's own status shows with them; it lies at the top left, off the windows)
+    if (!editing && touch_game_menu() && !(v.hunter.hp_ok && v.hunter_hud)) return 0;
     if (v.nnum || editing || v.hunter.hp_ok || (v.nbar && v.bar_style == 1)) return ~0ull;  // (the Wilds line's waves move)
     uint64_t k = 1469598103934665603ull;  // (FNV-1a)
     auto mix = [&k](const void *p, size_t n) {
@@ -1276,6 +1279,8 @@ extern "C" void hunt_overlay_draw(float w, float h) {
     const Pic p = picture(w, h);
     const uint64_t now = plat_now_ns();
     ImDrawList *dl = ImGui::GetBackgroundDrawList();  // (under the touch controls and the menus, as the FPS plate)
+    const bool menu = !editing && touch_game_menu();
+    if (menu) v.nbar = v.nnum = 0;  // (only the Hunter HUD with a game menu open)
     if (v.nbar) bars(dl, v, p, w, h, now);
     if (v.hunter.hp_ok && v.hunter_hud) {  // (in the game's own place and length; its parts are not drawn then)
         float z[4], gz[4];
