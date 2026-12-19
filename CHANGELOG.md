@@ -1,4 +1,6 @@
 ## Unreleased (HUD)
+- Hunter HUD: with a menu of the game open (pause menu, pouch, a chest) the game's own status no longer comes back: the Hunter HUD stays drawn (no monster bars or numbers over the windows), and the game's status pieces are taken by their region in the menu as well.
+- Log: "[bagnow]" every 10 s in a quest: the item bag read through its pointer (to check it is the same place in every play).
 - Log tools: "search the item bag" also looks for the pointers to the bag ("[bagref]") now that its layout is known: u16 item id + u16 quantity pairs.
 
 - Log tools: new action "Log: search the item bag" scans the guest heap for the bag's first quantities and logs `[bag]` hits (diagnostic for the item bar / radial menu).

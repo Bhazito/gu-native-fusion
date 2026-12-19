@@ -5249,7 +5249,11 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                             // the touch controls at the screen's left edge by default)
                             if (hunt_hud) {
                                 int p = hud_status_part(pos_x, pos_y, &part_nearest);
-                                if (hud_accept(p, pos_z, pos_x, pos_y)) part = p;
+                                // (a part the Hunter HUD draws in its place: in a menu too, by its region alone, so the game's
+                                // pieces that were not among the last ones seen don't come back with the menu)
+                                const bool replaced = ui_menu_open && p >= HP_CLOCK && p <= HP_GAUGES && !part_nearest && (g_hunter_hud_replace >> p & 1) &&
+                                                      (p != HP_BARS || pos_x < 800.0f);
+                                if (hud_accept(p, pos_z, pos_x, pos_y) || replaced) part = p;
                             }
                         } else if (hunt_hud && pos_x < 950.0f && pos_y >= 560.0f && pos_y < 720.0f) {
                             // (left of the item bar's pieces (x 992..), taken as the Hunter Arts' own: thought to be their
