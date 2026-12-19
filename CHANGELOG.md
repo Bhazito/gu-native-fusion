@@ -1,4 +1,7 @@
 ## Unreleased (HUD)
+- Monsters: the coloured dots over the names are gone; when a monster gets angry or tired a notice with the word (ENFURECIDO / AGOTADO, English too) opens under the bars, holds a few seconds and fades.
+- Monster names: a thinner outline, so the letters read on any scenery.
+- Damage numbers: the critical effects (Wilds' flare, Rise's slash, the classic spark) were only drawn with the colour set to "By hit"; now with any colour. Wilds' flare is redrawn, over the figures: a four-point star, streaks, rays, a halo and twinkling sparkles.
 - Hunter HUD: with a menu of the game open (pause menu, pouch, a chest) the game's own status no longer comes back: the Hunter HUD stays drawn (no monster bars or numbers over the windows), and the game's status pieces are taken by their region in the menu as well.
 - Log: "[bagnow]" every 10 s in a quest: the item bag read through its pointer (to check it is the same place in every play).
 - Log tools: "search the item bag" also looks for the pointers to the bag ("[bagref]") now that its layout is known: u16 item id + u16 quantity pairs.
