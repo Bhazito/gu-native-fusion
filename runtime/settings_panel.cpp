@@ -986,6 +986,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(hunter_retract);
     SAME(hunter_clock);
     SAME(item_radial);
+    SAME(item_bar_hud);
     SAME(radial_size);
     SAME(hud_log);
     SAME(ps1_filter);
@@ -4735,6 +4736,13 @@ void hunt_hud_rows(std::vector<Row> &r) {
 }
 void hunt_items_rows(std::vector<Row> &r) {
     header(r, "hunt.items.h", en_es("Item bar", "Barra de objetos"));
+    add_bool(r, "hunt.items.bar", en_es("Item bar (Wilds style)", "Barra de objetos (estilo Wilds)"), &s.draft.item_bar_hud, ini("ItemBarHud"));
+    r.back().help = en_es("Draws the item bar as Monster Hunter Wilds' does, in the game's place: the selected item in an octagon with its count and "
+                          "name, and its neighbours beside it. Not with a bow or a bowgun, whose bar also holds the ammo and coatings list: "
+                          "the game's own stays then.",
+                          "Dibuja la barra de objetos como lo hace Monster Hunter Wilds, en el lugar de la del juego: el objeto elegido en un "
+                          "octágono con su cantidad y nombre, y sus vecinos a los lados. No con arco ni ballesta, cuya barra también lleva la lista de "
+                          "munición y vial: ahí queda la del juego.");
     add_bool(r, "hunt.items.radial", en_es("Item radial menu", "Menú radial de objetos"), &s.draft.item_radial, ini("ItemRadial"));
     r.back().help = en_es("A long press on the item bar opens a circle with the first nine usable items of your pouch and, in the tenth place, "
                           "a whetstone. Slide to one (a line points at it) and let go to use it. It opens where the item bar is, so "
@@ -4749,6 +4757,7 @@ void hunt_items_rows(std::vector<Row> &r) {
 }
 void reset_hunt_items() {
     s.draft.item_radial = 0;
+    s.draft.item_bar_hud = 0;
     s.draft.radial_size = 0;
 }
 void hunt_logs_rows(std::vector<Row> &r) {
@@ -4763,6 +4772,14 @@ void hunt_logs_rows(std::vector<Row> &r) {
     action(r, "hunt.mark.6", en_es("Log mark: paralysis", "Marca del log: parálisis"), []() { hunt_mark(6); });
     action(r, "hunt.mark.7", en_es("Log mark: sleep", "Marca del log: sueño"), []() { hunt_mark(7); });
     action(r, "hunt.mark.8", en_es("Log mark: stun", "Marca del log: aturdido"), []() { hunt_mark(8); });
+    action(r, "hunt.mark.13", en_es("Log mark: I am poisoned", "Marca del log: yo envenenado"), []() { hunt_mark(13); });
+    action(r, "hunt.mark.14", en_es("Log mark: I am paralyzed", "Marca del log: yo paralizado"), []() { hunt_mark(14); });
+    action(r, "hunt.mark.15", en_es("Log mark: I am asleep", "Marca del log: yo dormido"), []() { hunt_mark(15); });
+    action(r, "hunt.mark.16", en_es("Log mark: I am stunned", "Marca del log: yo aturdido"), []() { hunt_mark(16); });
+    action(r, "hunt.mark.17", en_es("Log mark: I have a blight (fire, water, thunder, ice)", "Marca del log: yo con plaga elemental (fuego, agua, rayo, hielo)"), []() { hunt_mark(17); });
+    action(r, "hunt.mark.18", en_es("Log mark: my defense is down", "Marca del log: mi defensa baja"), []() { hunt_mark(18); });
+    action(r, "hunt.mark.19", en_es("Log mark: I have the frenzy virus", "Marca del log: yo con el virus frenético"), []() { hunt_mark(19); });
+    action(r, "hunt.mark.20", en_es("Log mark: my status ends", "Marca del log: mi estado termina"), []() { hunt_mark(20); });
     r.back().help = en_es("Press it when it happens in a quest (a monster enraging, tiring, poisoned...): the log notes the time and records everything that changes in the monster for the next seconds, to find where each state lives.",
                           "Púlsalo cuando pase en una misión (el monstruo se enfurece, se cansa, se envenena...): el log anota la hora y guarda todo lo que cambia en el monstruo los segundos siguientes, para hallar dónde vive cada estado.");
 }

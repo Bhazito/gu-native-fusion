@@ -56,8 +56,13 @@ typedef struct {
 // What shows as a dot over a monster's name (HuntBar.state)
 enum { HUNT_ST_POISON = 1, HUNT_ST_PARALYSIS = 2, HUNT_ST_SLEEP = 4, HUNT_ST_STUN = 8, HUNT_ST_BLAST = 16, HUNT_ST_RAGE = 32, HUNT_ST_TIRED = 64 };
 
+// What the hunter suffers (HuntHunter.ail): the health line takes the colour of the worst one
+enum { HUNT_HA_POISON = 1, HUNT_HA_PARALYSIS = 2, HUNT_HA_SLEEP = 4, HUNT_HA_STUN = 8, HUNT_HA_FIRE = 16, HUNT_HA_WATER = 32, HUNT_HA_THUNDER = 64,
+       HUNT_HA_ICE = 128, HUNT_HA_DEFDOWN = 256, HUNT_HA_FRENZY = 512 };
+
 typedef struct {
     bool hp_ok, st_ok, sh_ok, wg_ok;
+    unsigned ail;              // HUNT_HA_* (not read yet: the log's marks 13..20 decode where they are)
     int hp, hp_max, hp_red;    // health, its most, and the red part above it (what is still recoverable)
     float st, st_max;          // stamina
     int sh, sh_max, sh_level;  // sharpness left, its most, the level's colour (0 red .. 6 purple; -1 not known)
@@ -114,6 +119,7 @@ int config_live_flare_scale(void);      // [Hunting Aids] FlareScale (percent)
 int config_live_bar_style(void);        // [Hunting Aids] MonsterBarStyle: 0 Classic, 1 Wilds
 int config_live_hunter_retract(void);  // [Hunting Aids] HunterHudRetract
 int config_live_hunter_clock(void);    // [Hunting Aids] HunterHudClock
+int config_live_item_bar_hud(void);   // [Hunting Aids] ItemBarHud
 int config_live_item_radial(void);    // [Hunting Aids] ItemRadial
 int config_live_radial_size(void);    // [Hunting Aids] ItemRadialSize (percent, 100 when not set)
 int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
@@ -126,6 +132,7 @@ typedef struct {
 } HuntBagItem;
 // Fills ten places: the first nine usable items of the pouch (not whetstones), then the first whetstone; returns how many hold one
 int hunt_bag_items(HuntBagItem out[10]);
+int hunt_bar_items(HuntBagItem out[3]);  // the item bar (ItemBarHud): previous, selected, next item (slot -1: none); 1 when to be drawn
 int hunt_bag_selected(void);  // the pouch slot the item bar has selected now, -1 none
 void hunt_mark(int n);
 void hunt_find_bag(void);    // (menu action: searches the heap for the item bag, "[bag]")

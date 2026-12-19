@@ -1025,7 +1025,19 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
     const bool low = fr < .3f;
     const float beat = vib > 0.f ? std::pow((float)std::sin(sec * (4.2 + 4.0 * vib)) * .5f + .5f, 3.f) * (.4f + .6f * vib) : 0.f;
     const float rcol = std::clamp((.45f - fr) / .2f, 0.f, 1.f);  // (green turns red as health goes below half)
-    const int sr = (int)lerpf(34, 255, rcol), sg = (int)lerpf(226, 118, rcol), sb = (int)lerpf(84, 86, rcol);
+    int sr = (int)lerpf(34, 255, rcol), sg = (int)lerpf(226, 118, rcol), sb = (int)lerpf(84, 86, rcol);
+    if (H.ail) {  // what the hunter suffers (poison, an element's blight, the frenzy...): the line takes its colour, with a slow swell
+        static const struct { unsigned bit; int r, g, b; } AC[] = {{HUNT_HA_POISON, 176, 84, 230}, {HUNT_HA_PARALYSIS, 232, 224, 60}, {HUNT_HA_SLEEP, 120, 110, 255},
+                                                                   {HUNT_HA_STUN, 255, 150, 50}, {HUNT_HA_FIRE, 255, 96, 40}, {HUNT_HA_WATER, 60, 190, 255},
+                                                                   {HUNT_HA_THUNDER, 255, 236, 60}, {HUNT_HA_ICE, 160, 230, 255}, {HUNT_HA_DEFDOWN, 150, 154, 166},
+                                                                   {HUNT_HA_FRENZY, 214, 58, 150}};
+        for (const auto &a : AC)
+            if (H.ail & a.bit) {
+                const float m = .78f + .22f * (float)std::sin(sec * 3.0);
+                sr = (int)lerpf((float)sr, (float)a.r, m), sg = (int)lerpf((float)sg, (float)a.g, m), sb = (int)lerpf((float)sb, (float)a.b, m);
+                break;
+            }
+    }
     (void)low;
     const float lw = std::max(1.f, u);
     // a soft shade behind the whole cluster so it reads over any scene
@@ -1365,6 +1377,10 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
 bool what(HuntView *v, bool *editing) {
     bool any = huntaids_view(v);
     if (g_radial_open) any = true;  // (the radial menu is drawn with nothing else going)
+    {
+        HuntBagItem bi[3];
+        if (hunt_bar_items(bi)) any = true;  // (the Wilds item bar)
+    }
     *editing = config_live_monster_bars() && touch_editor_open();
     if (!*editing) return any;
     if (!any) *v = HuntView{}, v->bar_style = config_live_bar_style();  // (the game side has nothing: the stand-in alone)
@@ -1498,12 +1514,90 @@ void radial_draw(ImDrawList *dl, float w, float h, uint64_t now) {
     }
 }
 
+
+// ---- the item bar as Wilds draws it (ItemBarHud), in the game's own place: the selected item in an octagon with its count, its
+// neighbours smaller beside it, a name strip under it, the "L" that turns the bar and the "Y" that uses it
+void item_bar_draw(ImDrawList *dl, const float z[4], const HuntBagItem it[3], uint64_t now) {
+    const float bx = (z[0] + z[2]) * .5f, by = (z[1] + z[3]) * .5f;
+    const float u = std::max(.5f, (z[3] - z[1]) / 112.f);
+    ImFont *font = ImGui::GetFont();
+    ImFont *digits = digit_font();
+    const bool es = config_language() == 1;
+    const HuntBagItem &cur = it[1];
+    const ImVec2 c(bx, by - 8 * u);
+    // the neighbours: smaller and dimmer, the quantity at their corner
+    for (int side = -1; side <= 1; side += 2) {
+        const HuntBagItem &n = it[side < 0 ? 0 : 2];
+        const ImVec2 p(c.x + side * 52 * u, c.y + 3 * u);
+        ImVec2 o[8];
+        octagon(o, p, 17 * u);
+        dl->AddConvexPolyFilled(o, 8, rgba(14, 17, 22, .72f));
+        dl->AddPolyline(o, 8, rgba(196, 202, 208, n.slot >= 0 ? .45f : .2f), ImDrawFlags_Closed, 1.3f * u);
+        if (n.slot >= 0) {
+            item_icon(dl, p, 14 * u, n, (n.icon == 0x2a), .75f);
+            char q[12];
+            std::snprintf(q, sizeof q, "%d", n.qty);
+            const float ds = 10.f * u;
+            const ImVec2 ts = digits->CalcTextSizeA(ds, 1e9f, 0, q);
+            dl->AddText(digits, ds, ImVec2(p.x + 14 * u - ts.x, p.y + 10 * u), rgba(230, 232, 226, .85f), q);
+        }
+    }
+    // the selected place: the octagon with a yellow edge, a second fine one inside it
+    ImVec2 o[8], in[8];
+    octagon(o, c, 29 * u);
+    octagon(in, c, 25 * u);
+    glow(dl, c, 44 * u, 44 * u, 255, 190, 50, cur.slot >= 0 ? .20f : .08f);
+    dl->AddConvexPolyFilled(o, 8, rgba(12, 14, 18, .88f));
+    dl->AddPolyline(in, 8, rgba(255, 255, 255, .10f), ImDrawFlags_Closed, 1.f * u);
+    dl->AddPolyline(o, 8, rgba(255, 204, 70, 1.f), ImDrawFlags_Closed, 2.6f * u);
+    if (cur.slot >= 0) {
+        item_icon(dl, c, 22 * u, cur, cur.icon == 0x2a, 1.f);
+        char q[12];
+        std::snprintf(q, sizeof q, "%d", cur.qty);
+        const float ds = 15.f * u;
+        const ImVec2 ts = digits->CalcTextSizeA(ds, 1e9f, 0, q);
+        const ImVec2 at(c.x - 25 * u, c.y + 13 * u);  // (lower left: the "Y" takes the lower right)
+        (void)ts;
+        dl->AddText(digits, ds, ImVec2(at.x + ds * .06f, at.y + ds * .07f), rgba(0, 0, 0, .9f), q);
+        dl->AddText(digits, ds, at, rgba(255, 238, 190, 1.f), q);
+    }
+    // the buttons: "L" at the upper left (turns the bar), "Y" at the lower right (uses it)
+    static const char *const GL[2] = {"L", "Y"};
+    for (int k = 0; k < 2; k++) {
+        const ImVec2 p(c.x + (k ? 26 : -26) * u, c.y + (k ? 22 : -22) * u);
+        ImVec2 g[8];
+        octagon(g, p, 8.5f * u);
+        dl->AddConvexPolyFilled(g, 8, rgba(10, 12, 16, .95f));
+        dl->AddPolyline(g, 8, rgba(230, 232, 236, .8f), ImDrawFlags_Closed, 1.1f * u);
+        const float ls = 10.5f * u;
+        const ImVec2 sz = font->CalcTextSizeA(ls, 1e9f, 0, GL[k]);
+        dl->AddText(font, ls, ImVec2(p.x - sz.x * .5f, p.y - sz.y * .5f), rgba(255, 214, 90, 1.f), GL[k]);
+    }
+    // the name strip: dark, fading to both ends, a fine amber line over it
+    const char *name = cur.slot >= 0 ? cur.name : es ? "(Ningún objeto)" : "(No Item)";
+    const float ns = 13.f * u;
+    const ImVec2 tsz = font->CalcTextSizeA(ns, 1e9f, 0, name);
+    const float half = std::max(70.f * u, tsz.x * .5f + 22.f * u), sy = c.y + 36 * u, sh = 11.f * u;
+    const ImU32 d0 = rgba(8, 8, 10, 0.f), d1 = rgba(8, 8, 10, .78f);
+    dl->AddRectFilledMultiColor(ImVec2(bx - half, sy - sh), ImVec2(bx, sy + sh), d0, d1, d1, d0);
+    dl->AddRectFilledMultiColor(ImVec2(bx, sy - sh), ImVec2(bx + half, sy + sh), d1, d0, d0, d1);
+    const ImU32 a0 = rgba(255, 204, 70, 0.f), a1 = rgba(255, 204, 70, .9f);
+    dl->AddRectFilledMultiColor(ImVec2(bx - half, sy - sh), ImVec2(bx, sy - sh + 1.2f * u), a0, a1, a1, a0);
+    dl->AddRectFilledMultiColor(ImVec2(bx, sy - sh), ImVec2(bx + half, sy - sh + 1.2f * u), a1, a0, a0, a1);
+    legible(dl, font, ns, ImVec2(bx - tsz.x * .5f, sy - tsz.y * .5f), cur.slot >= 0 ? rgba(255, 250, 236, 1.f) : rgba(190, 194, 200, 1.f), name, 1.f);
+    (void)now;
+}
+
 // What a frame draws, for MHGU_PERF_OVERLAY_REUSE: 0 nothing, ~0 numbers (they move every frame) or an editor, else a
 // hash of the bars and their place
 uint64_t g_drawn;
 uint64_t key_of(bool any, bool editing, const HuntView &v, float w, float h) {
     if (!any || w <= 0 || h <= 0) return 0;
     if (g_radial_open) return ~0ull;
+    {
+        HuntBagItem bi[3];
+        if (hunt_bar_items(bi)) return ~0ull;  // (the item bar: its glow and the count change as the hunter plays)
+    }
     // (a menu of the game's open: the monsters' bars and the numbers stay away from its windows, but the Hunter HUD stays, as the
     // game's own status shows with them; it lies at the top left, off the windows)
     if (!editing && touch_game_menu() && !(v.hunter.hp_ok && v.hunter_hud)) return 0;
@@ -1571,6 +1665,14 @@ extern "C" void hunt_overlay_draw(float w, float h) {
         g_hunter_hud_replace = mask;
     } else
         g_hunter_hud_replace = 0;
+    {  // the item bar (ItemBarHud): in the game's place, which the game's own then leaves (not drawn with a menu of the game's open)
+        HuntBagItem bi[3];
+        float iz[4];
+        if (!menu && hunt_bar_items(bi) && part_box(HP_ITEMS, p, w, h, iz)) {
+            item_bar_draw(dl, iz, bi, now);
+            g_hunter_hud_replace = g_hunter_hud_replace | (1 << HP_ITEMS);
+        }
+    }
     if (v.nnum) numbers(dl, v, p, h, now);
     radial_draw(dl, w, h, now);
     static int cost = -1;  // ((debug) MHGU_HUNT_COST=1: this drawing's time too, every 10 s, as huntaids.c's step)

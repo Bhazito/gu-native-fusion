@@ -243,6 +243,7 @@ typedef struct {
     int play_with_mhxx;        // [Multiplayer] PlayWithMHXX (from gu-native 1.0.2.6): with Crossplay Off, this app's hubs are crossplay hubs; Off (0) by default
     int item_radial;           // [Hunting Aids] ItemRadial: a long press on the item bar opens a radial menu of the bag (0 off, the default)
     int radial_size;           // [Hunting Aids] ItemRadialSize: its size, percent (50..200); 0 is the default, 100
+    int item_bar_hud;          // [Hunting Aids] ItemBarHud: the item bar drawn as Wilds' (0 off, the default; not for a bow or a bowgun)
 } Config;
 // The crossplay settings as the network threads read them (config_live_crossplay)
 typedef struct {
