@@ -4780,6 +4780,8 @@ void hunt_logs_rows(std::vector<Row> &r) {
     action(r, "hunt.mark.18", en_es("Log mark: my defense is down", "Marca del log: mi defensa baja"), []() { hunt_mark(18); });
     action(r, "hunt.mark.19", en_es("Log mark: I have the frenzy virus", "Marca del log: yo con el virus frenético"), []() { hunt_mark(19); });
     action(r, "hunt.mark.20", en_es("Log mark: my status ends", "Marca del log: mi estado termina"), []() { hunt_mark(20); });
+    action(r, "hunt.mark.21", en_es("Log mark: I walk (for the map)", "Marca del log: camino (para el mapa)"), []() { hunt_mark(21); });
+    action(r, "hunt.mark.22", en_es("Log mark: I change area (for the map)", "Marca del log: cambio de zona (para el mapa)"), []() { hunt_mark(22); });
     r.back().help = en_es("Press it when it happens in a quest (a monster enraging, tiring, poisoned...): the log notes the time and records everything that changes in the monster for the next seconds, to find where each state lives.",
                           "Púlsalo cuando pase en una misión (el monstruo se enfurece, se cansa, se envenena...): el log anota la hora y guarda todo lo que cambia en el monstruo los segundos siguientes, para hallar dónde vive cada estado.");
 }
