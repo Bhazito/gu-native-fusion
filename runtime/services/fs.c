@@ -20,6 +20,7 @@
 #define FS_NOT_EMPTY MAKE_RESULT(2, 8)
 
 const char *g_save_dir = "save";
+extern void hunt_note_file(const char *path);
 
 // ------------------------------------------------------------------ IStorage (the RomFS image)
 static void storage(Service *s, IpcReq *req, IpcResp *resp) {
@@ -31,10 +32,14 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if (size > b->size) size = b->size;
         romfs_read(BUFP(b), off, size);
-        if (ENV("MHGU_LOG_FILES")) {
+        {
             static const char *last;
             const char *path = romfs_file_at(off);
-            if (path && path != last) { last = path; LOG("[fs] read %s\n", path); }
+            if (path && path != last) {
+                last = path;
+                if (ENV("MHGU_LOG_FILES")) LOG("[fs] read %s\n", path);
+                hunt_note_file(path);  // (the map's picture a quest reads: runtime/hle/huntaids.c, the map)
+            }
         }
         break;
     }

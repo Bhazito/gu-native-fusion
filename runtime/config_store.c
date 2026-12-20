@@ -32,7 +32,7 @@ static SDL_AtomicInt live_fps, live_fov, live_mouse, live_draw = {0x3f800000}, l
                      live_shadows = {1}, live_bloom = {1}, live_grass = {1}, live_effects = {1}, live_reverb = {1},
                      live_online_notice, live_send_all_rewards, live_gather_all, live_touch_cam_smooth, live_camera_shake, live_frame_gen,
                      live_upscale_sharp, live_monsters_on_map, live_damage_numbers, live_number_size, live_number_colour,
-                     live_number_style, live_number_scale = {100}, live_flare_scale = {100}, live_bar_style = {1}, live_hunter_hud, live_hunter_retract = {1}, live_hunter_clock = {1}, live_item_radial, live_radial_size, live_item_bar_hud, live_hud_log, live_monster_bars, live_ps1_filter, live_text_outline, live_lag_compensation = {1},
+                     live_number_style, live_number_scale = {100}, live_flare_scale = {100}, live_bar_style = {1}, live_hunter_hud, live_hunter_retract = {1}, live_hunter_clock = {1}, live_item_radial, live_radial_size, live_item_bar_hud, live_map_hud, live_hud_log, live_monster_bars, live_ps1_filter, live_text_outline, live_lag_compensation = {1},
                      live_reshade_hud_protect;
 static void set_float(SDL_AtomicInt *slot, float value) {
     int bits; _Static_assert(sizeof bits == sizeof value, "32-bit float settings");
@@ -159,6 +159,7 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->hunter_clock != saved.hunter_clock) SDL_SetAtomicInt(&live_hunter_clock, c->hunter_clock);
     if (all || c->item_radial != saved.item_radial) SDL_SetAtomicInt(&live_item_radial, c->item_radial);
     if (all || c->item_bar_hud != saved.item_bar_hud) SDL_SetAtomicInt(&live_item_bar_hud, c->item_bar_hud);
+    if (all || c->map_hud != saved.map_hud) SDL_SetAtomicInt(&live_map_hud, c->map_hud);
     if (all || c->radial_size != saved.radial_size) SDL_SetAtomicInt(&live_radial_size, c->radial_size);
     if (all || c->hud_log != saved.hud_log) SDL_SetAtomicInt(&live_hud_log, c->hud_log);
     if (all || c->monster_bars != saved.monster_bars) SDL_SetAtomicInt(&live_monster_bars, c->monster_bars);
@@ -320,6 +321,7 @@ int config_live_bar_style(void) { return SDL_GetAtomicInt(&live_bar_style); }
 int config_live_hunter_hud(void) { return SDL_GetAtomicInt(&live_hunter_hud); }
 int config_live_hunter_retract(void) { return SDL_GetAtomicInt(&live_hunter_retract); }
 int config_live_item_bar_hud(void) { return SDL_GetAtomicInt(&live_item_bar_hud); }
+int config_live_map_hud(void) { return SDL_GetAtomicInt(&live_map_hud); }
 int config_live_item_radial(void) { return SDL_GetAtomicInt(&live_item_radial); }
 int config_live_radial_size(void) { int v = SDL_GetAtomicInt(&live_radial_size); return v >= 50 && v <= 200 ? v : 100; }
 int config_live_hunter_clock(void) { return SDL_GetAtomicInt(&live_hunter_clock); }
