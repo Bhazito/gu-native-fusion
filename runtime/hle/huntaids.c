@@ -1150,9 +1150,9 @@ void hunt_find_bag(void) {
 
 void hunt_mark(int n) {  // (the menu's marks: "[mark]" in the log, at the clock the [mon] lines use)
     static const char *const NAME[] = {"", "rage starts", "rage ends", "tired starts", "tired ends", "poison", "paralysis", "sleep", "stun", "blast", "item bar", "hunting art", "palico hurt",
-        "hunter poisoned", "hunter paralyzed", "hunter asleep", "hunter stunned", "hunter blight (fire/water/thunder/ice)", "hunter defense down", "hunter frenzy virus", "hunter status ends"};
+        "hunter poisoned", "hunter paralyzed", "hunter asleep", "hunter stunned", "hunter blight (fire/water/thunder/ice)", "hunter defense down", "hunter frenzy virus", "hunter status ends", "map: I walk", "map: I change area"};
     uint64_t now = plat_now_ns();
-    LOG("[mark] t=%.2f %d %s\n", g_mon_t0 ? (double)(now - g_mon_t0) / 1e9 : -1.0, n, n > 0 && n < 21 ? NAME[n] : "?");
+    LOG("[mark] t=%.2f %d %s\n", g_mon_t0 ? (double)(now - g_mon_t0) / 1e9 : -1.0, n, n > 0 && n < 23 ? NAME[n] : "?");
     g_mon_reset = 1, g_mon_burst = now + 4000000000ull;
     if (n >= 13) g_stat_until = now + 12000000000ull;  // (the hunter's whole block is logged for a while: where the status lies)
 }

@@ -1379,7 +1379,7 @@ void bars(ImDrawList *dl, const HuntView &v, const Pic &p, float w, float h, uin
 // bars on, a stand-in bar while no monster has one (MH4U's: 1900 / 2546), so they can be placed outside a quest
 bool what(HuntView *v, bool *editing) {
     bool any = huntaids_view(v);
-    if (g_radial_open) any = true;  // (the radial menu is drawn with nothing else going)
+    if (g_radial_open || v->map.ok) any = true;  // (the radial menu and the map are drawn with nothing else going)
     {
         HuntBagItem bi[3];
         if (hunt_bar_items(bi)) any = true;  // (the Wilds item bar)
@@ -1411,26 +1411,27 @@ void octagon(ImVec2 *o, ImVec2 c, float r) {
 // ---- the game's own pictures: a .tex read from the player's game files the first time it is wanted (gametex_decode.h), kept as
 // one ImGui texture. Nothing of the art is in this repository. A name is tried in the game's language folders in turn.
 struct GameSheet {
+    char name[64] = "";
     ImTextureData *tex = nullptr;
     bool tried = false;
     std::vector<uint8_t> used;  // per 32x32 cell: has any picture in it
 };
-GameSheet *game_sheet(const char *file) {
-    static GameSheet sheets[4];
-    static const char *names[4];
+// rel: the file's name under GUI/99_texture (e.g. "HD_hud00_BM_NOMIP.tex", "map/HD_map_01dn_BM_NOMIP.tex")
+GameSheet *game_sheet(const char *rel) {
+    static GameSheet sheets[12];
     int k = 0;
-    for (; k < 4 && names[k]; k++)
-        if (names[k] == file) break;
-    if (k == 4) return nullptr;
+    for (; k < 12 && sheets[k].name[0]; k++)
+        if (!strcmp(sheets[k].name, rel)) break;
+    if (k == 12) return nullptr;
     GameSheet &g = sheets[k];
-    if (!names[k]) names[k] = file;
+    if (!g.name[0]) snprintf(g.name, sizeof g.name, "%s", rel);
     if (g.tried) return g.tex ? &g : nullptr;
     g.tried = true;
     static const char *const dirs[] = {"eng", "spa", "fre", "ger", "ita", ""};
     for (const char *d : dirs) {
-        char rp[160];
-        if (*d) snprintf(rp, sizeof rp, "nativeNX/%s/GUI/99_texture/%s", d, file);
-        else snprintf(rp, sizeof rp, "nativeNX/GUI/99_texture/%s", file);
+        char rp[200];
+        if (*d) snprintf(rp, sizeof rp, "nativeNX/%s/GUI/99_texture/%s", d, rel);
+        else snprintf(rp, sizeof rp, "nativeNX/GUI/99_texture/%s", rel);
         const char *host = romfs_host_path(rp);
         FILE *f = host ? fopen(host, "rb") : nullptr;
         if (!f) continue;
@@ -1458,20 +1459,35 @@ GameSheet *game_sheet(const char *file) {
         rt_logf("[hunt] picture sheet %s: %dx%d\n", rp, w, h);
         return &g;
     }
-    rt_logf("[hunt] picture sheet %s not found in the game files\n", file);
+    rt_logf("[hunt] picture sheet %s not found in the game files\n", rel);
     return nullptr;
+}
+// a rectangle of a sheet (pixels x, y, w, h) drawn between p0 and p1; false when the sheet is not there (the caller draws its own)
+bool game_sprite(ImDrawList *dl, const char *sheet, int x, int y, int w, int h, ImVec2 p0, ImVec2 p1, ImU32 tint) {
+    GameSheet *g = game_sheet(sheet);
+    if (!g) return false;
+    const float W = (float)g->tex->Width, H = (float)g->tex->Height;
+    dl->AddImage(g->tex->GetTexRef(), p0, p1, ImVec2(x / W, y / H), ImVec2((x + w) / W, (y + h) / H), tint);
+    return true;
 }
 // the 32x32 cell of HD_cmn_icon the item's number names, drawn at c with half size r in the item's tint; false: no picture there
 bool game_item_picture(ImDrawList *dl, ImVec2 c, float r, int cell, ImU32 tint) {
-    static const char *const kSheet = "HD_cmn_icon_GSM_NOMIP.tex";
-    GameSheet *g = game_sheet(kSheet);
+    GameSheet *g = game_sheet("HD_cmn_icon_GSM_NOMIP.tex");
     if (!g || cell < 0) return false;
     const int cols = g->tex->Width / 32, rows = g->tex->Height / 32;
     if (cell >= cols * rows || !g->used[(size_t)cell]) return false;
-    const float W = (float)g->tex->Width, H = (float)g->tex->Height;
-    const float x0 = (cell % cols) * 32.f, y0 = (cell / cols) * 32.f;
-    dl->AddImage(g->tex->GetTexRef(), ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ImVec2(x0 / W, y0 / H), ImVec2((x0 + 32) / W, (y0 + 32) / H), tint);
-    return true;
+    return game_sprite(dl, "HD_cmn_icon_GSM_NOMIP.tex", (cell % cols) * 32, (cell / cols) * 32, 32, 32, ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), tint);
+}
+// pieces of the game's HUD sheet (HD_hud00): the dark octagon plate, the sun-like octagon, the button badges
+constexpr const char *kHud00 = "HD_hud00_BM_NOMIP.tex";
+bool hud_plate(ImDrawList *dl, ImVec2 c, float r, float a) {  // (r: the octagon's radius; the plate is 69x63 on the sheet)
+    return game_sprite(dl, kHud00, 112, 2, 71, 65, ImVec2(c.x - r * 1.09f, c.y - r * 1.0f), ImVec2(c.x + r * 1.09f, c.y + r * 1.0f), rgba(255, 255, 255, a));
+}
+// a button's badge, centred at c, h tall: 0 L, 1 Y, 2 R
+bool hud_button(ImDrawList *dl, ImVec2 c, float h, int which, float a) {
+    static const int X[3] = {2, 35, 162}, Wd[3] = {29, 27, 30};
+    const float w = h * Wd[which] / 25.f;
+    return game_sprite(dl, kHud00, X[which], 412, Wd[which], 25, ImVec2(c.x - w * .5f, c.y - h * .5f), ImVec2(c.x + w * .5f, c.y + h * .5f), rgba(255, 255, 255, a));
 }
 
 // a small picture for an item: the game's own icon when its files are there, else a flask with the icon's colour (a whetstone: a slanted stone)
@@ -1529,7 +1545,8 @@ void radial_draw(ImDrawList *dl, float w, float h, uint64_t now) {
         ImVec2 o[8];
         octagon(o, p, rs * sc);
         if (lit) glow(dl, p, rs * 1.9f, rs * 1.9f, 255, 190, 50, .42f);
-        dl->AddConvexPolyFilled(o, 8, lit ? rgba(54, 44, 22, .93f * grow) : rgba(14, 17, 22, .84f * a));
+        if (!hud_plate(dl, p, rs * sc, (lit ? 1.f : .86f) * a)) dl->AddConvexPolyFilled(o, 8, lit ? rgba(54, 44, 22, .93f * grow) : rgba(14, 17, 22, .84f * a));
+        else if (lit) dl->AddConvexPolyFilled(o, 8, rgba(255, 190, 60, .20f * grow));
         ImVec2 inner[8];
         octagon(inner, p, rs * sc * .86f);
         dl->AddPolyline(inner, 8, rgba(255, 255, 255, (lit ? .22f : .08f) * a), ImDrawFlags_Closed, 1.f * u);
@@ -1550,11 +1567,13 @@ void radial_draw(ImDrawList *dl, float w, float h, uint64_t now) {
     // the middle: an octagon with the use button's letter, and under it the name of the item pointed at
     ImVec2 mo[8];
     octagon(mo, c, R * .27f * grow);
-    dl->AddConvexPolyFilled(mo, 8, rgba(10, 12, 16, .88f * grow));
-    dl->AddPolyline(mo, 8, rgba(230, 232, 236, .75f * grow), ImDrawFlags_Closed, 1.6f * u);
-    const float ls = R * .26f * grow;
-    const ImVec2 lsz = font->CalcTextSizeA(ls, 1e9f, 0, "Y");
-    legible(dl, font, ls, ImVec2(c.x - lsz.x * .5f, c.y - lsz.y * .5f), rgba(255, 214, 90, grow), "Y", grow);
+    if (!hud_button(dl, c, R * .5f * grow, 1, grow)) {
+        dl->AddConvexPolyFilled(mo, 8, rgba(10, 12, 16, .88f * grow));
+        dl->AddPolyline(mo, 8, rgba(230, 232, 236, .75f * grow), ImDrawFlags_Closed, 1.6f * u);
+        const float ls = R * .26f * grow;
+        const ImVec2 lsz = font->CalcTextSizeA(ls, 1e9f, 0, "Y");
+        legible(dl, font, ls, ImVec2(c.x - lsz.x * .5f, c.y - lsz.y * .5f), rgba(255, 214, 90, grow), "Y", grow);
+    }
     // the stroke: from the middle toward the finger, tapered; amber and to the place's edge when one is pointed at
     {
         const float dx = f.x - c.x, dy = f.y - c.y, dist = std::sqrt(dx * dx + dy * dy);
@@ -1605,8 +1624,10 @@ void item_bar_draw(ImDrawList *dl, const float z[4], const HuntBagItem it[3], ui
         const ImVec2 p(c.x + side * 52 * u, c.y + 3 * u);
         ImVec2 o[8];
         octagon(o, p, 17 * u);
-        dl->AddConvexPolyFilled(o, 8, rgba(14, 17, 22, .72f));
-        dl->AddPolyline(o, 8, rgba(196, 202, 208, n.slot >= 0 ? .45f : .2f), ImDrawFlags_Closed, 1.3f * u);
+        if (!hud_plate(dl, p, 17 * u, n.slot >= 0 ? .85f : .45f)) {
+            dl->AddConvexPolyFilled(o, 8, rgba(14, 17, 22, .72f));
+            dl->AddPolyline(o, 8, rgba(196, 202, 208, n.slot >= 0 ? .45f : .2f), ImDrawFlags_Closed, 1.3f * u);
+        }
         if (n.slot >= 0) {
             item_icon(dl, p, 14 * u, n, (n.icon == 0x2a), .75f);
             char q[12];
@@ -1621,8 +1642,10 @@ void item_bar_draw(ImDrawList *dl, const float z[4], const HuntBagItem it[3], ui
     octagon(o, c, 29 * u);
     octagon(in, c, 25 * u);
     glow(dl, c, 44 * u, 44 * u, 255, 190, 50, cur.slot >= 0 ? .20f : .08f);
-    dl->AddConvexPolyFilled(o, 8, rgba(12, 14, 18, .88f));
-    dl->AddPolyline(in, 8, rgba(255, 255, 255, .10f), ImDrawFlags_Closed, 1.f * u);
+    if (!hud_plate(dl, c, 29 * u, 1.f)) {
+        dl->AddConvexPolyFilled(o, 8, rgba(12, 14, 18, .88f));
+        dl->AddPolyline(in, 8, rgba(255, 255, 255, .10f), ImDrawFlags_Closed, 1.f * u);
+    }
     dl->AddPolyline(o, 8, rgba(255, 204, 70, 1.f), ImDrawFlags_Closed, 2.6f * u);
     if (cur.slot >= 0) {
         item_icon(dl, c, 22 * u, cur, cur.icon == 0x2a, 1.f);
@@ -1639,6 +1662,7 @@ void item_bar_draw(ImDrawList *dl, const float z[4], const HuntBagItem it[3], ui
     static const char *const GL[2] = {"L", "Y"};
     for (int k = 0; k < 2; k++) {
         const ImVec2 p(c.x + (k ? 26 : -26) * u, c.y + (k ? 22 : -22) * u);
+        if (hud_button(dl, p, 19.f * u, k, 1.f)) continue;
         ImVec2 g[8];
         octagon(g, p, 8.5f * u);
         dl->AddConvexPolyFilled(g, 8, rgba(10, 12, 16, .95f));
@@ -1662,6 +1686,52 @@ void item_bar_draw(ImDrawList *dl, const float z[4], const HuntBagItem it[3], ui
     (void)now;
 }
 
+// ---- the map (MapHud), as Wilds draws it: the game's own picture of the quest's map (HD_map_NNdn, read at run time) in a circle round
+// the hunter, an arrow for him, a compass ring; a red vignette breathes along the rim while a monster has noticed him
+void map_draw(ImDrawList *dl, float w, float h, const decltype(HuntView::map) &m, uint64_t now) {
+    const float R = .118f * h, u = h / 720.f;
+    const ImVec2 c(w - R - .035f * h, R + .05f * h);
+    const double t = (double)now / 1e9;
+    const float breath = .62f + .38f * (float)std::sin(t * 4.2);
+    // a dark pool and the disc
+    glow(dl, c, R * 1.28f, R * 1.28f, 0, 0, 0, .45f);
+    dl->AddCircleFilled(c, R, rgba(14, 18, 20, .86f), 64);
+    char rel[64];
+    std::snprintf(rel, sizeof rel, "map/HD_map_%02ddn_BM_NOMIP.tex", m.id);
+    GameSheet *g = game_sheet(rel);
+    if (g) {
+        // the picture is 256x256; a window 0.42 of it wide lies round the hunter (kept inside it by clamping the window, the disc is
+        // then off-centre at the picture's edge, as the game's own does)
+        const float half = .21f;
+        const float cu = std::clamp(m.u, half, 1.f - half), cv = std::clamp(m.v, half, 1.f - half);
+        const ImVec2 q0(c.x - R * .96f, c.y - R * .96f), q1(c.x + R * .96f, c.y + R * .96f);
+        dl->AddImageRounded(g->tex->GetTexRef(), q0, q1, ImVec2(cu - half, cv - half), ImVec2(cu + half, cv + half), rgba(255, 255, 255, .96f), R * .96f);
+        // the hunter's arrow, at his place inside the window
+        const float px = c.x + (m.u - cu) / half * R * .96f, py = c.y + (m.v - cv) / half * R * .96f;
+        const float ca = std::cos(m.heading), sa = std::sin(m.heading);
+        auto rot = [&](float x, float y) { return ImVec2(px + (x * ca - y * sa) * u, py + (x * sa + y * ca) * u); };
+        dl->AddTriangleFilled(rot(0, -11), rot(-7, 8), rot(7, 8), rgba(0, 0, 0, .8f));
+        dl->AddTriangleFilled(rot(0, -9), rot(-5, 6), rot(0, 3), rgba(255, 214, 90, 1.f));
+        dl->AddTriangleFilled(rot(0, -9), rot(5, 6), rot(0, 3), rgba(255, 244, 200, 1.f));
+    }
+    // the vignette: the disc's inner edge darkens to a soft red in a few rings; stronger and breathing in combat
+    const float vig = m.combat ? .55f * breath : .0f;
+    if (vig > 0.f)
+        for (int i = 0; i < 14; i++) {
+            const float f = i / 13.f;  // 0 at the rim .. 1 inward
+            dl->AddCircle(c, R * (.98f - f * .30f), rgba(210, 22, 24, vig * (1.f - f) * (1.f - f)), 64, R * .045f);
+        }
+    // the rim: a fine light ring and a dark one outside it; amber or red when a fight is on
+    dl->AddCircle(c, R + 1.5f * u, rgba(0, 0, 0, .75f), 64, 3.f * u);
+    dl->AddCircle(c, R, m.combat ? rgba(240, 70, 60, .95f) : rgba(226, 228, 222, .85f), 64, 2.2f * u);
+    // the compass: the north mark at the ring's top, small ticks at the others
+    for (int i = 0; i < 4; i++) {
+        const float a = -1.5707963f + i * 1.5707963f;
+        const ImVec2 a0(c.x + std::cos(a) * R * 1.0f, c.y + std::sin(a) * R * 1.0f), a1(c.x + std::cos(a) * R * (i ? .93f : .88f), c.y + std::sin(a) * R * (i ? .93f : .88f));
+        dl->AddLine(a0, a1, i ? rgba(226, 228, 222, .7f) : rgba(255, 204, 70, 1.f), (i ? 1.6f : 2.6f) * u);
+    }
+}
+
 // What a frame draws, for MHGU_PERF_OVERLAY_REUSE: 0 nothing, ~0 numbers (they move every frame) or an editor, else a
 // hash of the bars and their place
 uint64_t g_drawn;
@@ -1675,7 +1745,7 @@ uint64_t key_of(bool any, bool editing, const HuntView &v, float w, float h) {
     // (a menu of the game's open: the monsters' bars and the numbers stay away from its windows, but the Hunter HUD stays, as the
     // game's own status shows with them; it lies at the top left, off the windows)
     if (!editing && touch_game_menu() && !(v.hunter.hp_ok && v.hunter_hud)) return 0;
-    if (v.nnum || editing || v.hunter.hp_ok || (v.nbar && v.bar_style == 1)) return ~0ull;  // (the Wilds line's waves move)
+    if (v.nnum || editing || v.hunter.hp_ok || v.map.ok || (v.nbar && v.bar_style == 1)) return ~0ull;  // (the Wilds line's waves move)
     uint64_t k = 1469598103934665603ull;  // (FNV-1a)
     auto mix = [&k](const void *p, size_t n) {
         for (size_t i = 0; i < n; i++) k = (k ^ ((const unsigned char *)p)[i]) * 1099511628211ull;
@@ -1747,6 +1817,7 @@ extern "C" void hunt_overlay_draw(float w, float h) {
             g_hunter_hud_replace = g_hunter_hud_replace | (1 << HP_ITEMS);
         }
     }
+    if (!menu && v.map.ok) map_draw(dl, w, h, v.map, now);
     if (v.nnum) numbers(dl, v, p, h, now);
     radial_draw(dl, w, h, now);
     static int cost = -1;  // ((debug) MHGU_HUNT_COST=1: this drawing's time too, every 10 s, as huntaids.c's step)

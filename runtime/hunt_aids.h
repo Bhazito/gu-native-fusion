@@ -85,6 +85,15 @@ typedef struct {
     int hunter_retract, hunter_clock;  // [Hunting Aids] HunterHudRetract, HunterHudClock
     float clock_left, clock_total;    // the quest's time left and the most it had, in seconds (-1: not known)
     int hunter_hud;                  // [Hunting Aids] HunterHud
+    // The map (MapHud): the game's own picture of the quest's map, in a circle round the hunter. Needs where the game keeps the map's number
+    // and the hunter's place (log marks 21/22); until then `ok` stays false and nothing is drawn
+    struct {
+        bool ok;
+        int id;           // the map's number (HD_map_NNdn)
+        float u, v;       // the hunter's place on that picture, 0..1 from its left and top edges
+        float heading;    // where he looks, radians from up, clockwise
+        bool combat;      // a monster has noticed him (the red vignette)
+    } map;
 } HuntView;
 
 // (game's update thread, once a frame, after the game's update: runtime/overlay.cpp overlay_frame) both sides' step:
