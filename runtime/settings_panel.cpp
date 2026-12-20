@@ -987,6 +987,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(hunter_clock);
     SAME(item_radial);
     SAME(item_bar_hud);
+    SAME(map_hud);
     SAME(radial_size);
     SAME(hud_log);
     SAME(ps1_filter);
@@ -4729,6 +4730,11 @@ void hunt_hud_rows(std::vector<Row> &r) {
                           "when a monster is near, or while you hold L. Stamina alone shows when it drops under 35%, so you know when to stop running.",
                           "Fuera de combate las líneas de vida y estamina se recogen en el emblema del que salen y vuelven a "
                           "crecer cuando hay un monstruo cerca o mientras mantienes L. La estamina sola aparece por debajo del 35%, para saber cuándo parar de correr.");
+    add_bool(r, "hunt.hud.map", en_es("Wilds round map", "Mapa redondo estilo Wilds"), &s.draft.map_hud, ini("MapHud"));
+    r.back().help = en_es("Draws the quest's map as Monster Hunter Wilds' minimap does: round, with your arrow, a compass ring and a red vignette when a "
+                          "monster has noticed you. It takes the game's map place and size, so move and size it in the HUD editor like the map.",
+                          "Dibuja el mapa de la misión como el minimapa de Monster Hunter Wilds: redondo, con tu flecha, un anillo de brújula y una viñeta roja "
+                          "cuando un monstruo te ha notado. Toma el lugar y el tamaño del mapa del juego, así que muévelo y cámbialo de tamaño en el editor del HUD como el mapa.");
     add_bool(r, "hunt.hud.clock", en_es("Hunter HUD: Wilds clock", "HUD del cazador: reloj estilo Wilds"), &s.draft.hunter_clock,
              ini("HunterHudClock"));
     r.back().help = en_es("Draws the quest's clock as a ring that runs out with the time left, in place of the game's.",
@@ -4805,6 +4811,7 @@ void reset_hunt_hud() {
     c.hunter_hud = f.hunter_hud;
     c.hunter_retract = f.hunter_retract;
     c.hunter_clock = f.hunter_clock;
+    c.map_hud = f.map_hud;
 }
 MENU_ENTRY("mods/monsters", 10, hunt_monsters_rows, reset_hunt_monsters);
 MENU_ENTRY("mods/numbers", 10, hunt_numbers_rows, reset_hunt_numbers);

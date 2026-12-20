@@ -5107,6 +5107,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 float part_k = 1.0f;        // (its size)
                 bool window_piece = false;  // (a menu window's, layer 97 / 98: hud_on_window)
                 bool hud_hidden = false;    // (a part hidden, or on a menu's window: not drawn)
+                bool hud_replaced = false;  // (hidden only because the Hunter HUD draws it instead: its touch zone stays, a finger still works it)
                 bool meownster_mid = false; // (the Meownster Hunters' map and what is on it: kept in the middle 16:9)
                 bool window_before = false; // (a left window of layer 100 drawn before the menu's own: hudtrace says so)
                 hud_new_frame();
@@ -5394,7 +5395,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                             }
                         }
                     }
-                    if (part >= 0 && (g_hunter_hud_replace >> part & 1)) hud_hidden = true;  // (the Hunter HUD draws it)
+                    if (part >= 0 && (g_hunter_hud_replace >> part & 1)) hud_replaced = part == HP_ITEMS && !hud_hidden, hud_hidden = true;  // (the Hunter HUD draws it; the item bar keeps its touch zone: the radial menu opens on it)
                     if (window_piece) hud_window_piece(new_pos_x, new_pos_y);
                     {  // (a part moved from the game's place: where it went, and not drawn while it lies on a menu's window)
                         // (the touch arrangement moves all but the minimap)
@@ -5417,7 +5418,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     }
 #endif
                     // (where each part's pieces went, its size, whether a finger works it, hidden: runtime/touch.cpp)
-                    if (part >= 0) touch_hud_piece(part, pos_x, pos_y, new_pos_x, new_pos_y, part_k, (part_touch ? 1 : 0) | (hud_hidden ? 2 : 0));
+                    if (part >= 0) touch_hud_piece(part, pos_x, pos_y, new_pos_x, new_pos_y, part_k, (part_touch ? 1 : 0) | (hud_hidden && !hud_replaced ? 2 : 0));
                     // One anchor per window (ui_group_end), on a picture narrower than 16:9. Not for the hunt's status HUD
                     // and item bar (103), the minimap (105), the loading screen, or the bars that belong to an edge (a
                     // cinematic's at y 0 / 720, the Quest Complete border sliding in from y 739).

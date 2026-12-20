@@ -659,6 +659,64 @@ static void bag_update(uint64_t now) {
     for (int i = 0; i < 10; i++) g_bag_n += b[i].slot >= 0;
 }
 
+// ---- the map (MapHud). The game reads each map's picture (HD_map_NNdn) and each area's (HD_mNNaMMdn) from its romfs when a quest loads:
+// the storage service tells here which file it reads (hunt_note_file, the service's thread); the last map read is the quest's. The hunter's place
+// is the hunter block's (+0x190 east, +0x198 south, in the game's units), his direction taken from how he moves. The picture is a sketch, not to
+// scale: where it lies on it is the hunter's place within the box of every place seen on that map (at least MAP_MIN_SPAN wide), until the game's own
+// per-map data is read ("[mappos]" in the log keeps the boxes for that)
+#define MAP_MIN_SPAN 5200.0f
+static uint64_t g_mon_t0;  // (the monster log's clock, below)
+static volatile int g_map_file = -1, g_map_area_file = -1;
+static volatile uint64_t g_map_file_ns;
+void hunt_note_file(const char *path) {
+    const char *m = strstr(path, "HD_map_");
+    if (m && m[7] >= '0' && m[7] <= '9' && m[8] >= '0' && m[8] <= '9' && m[9] == 'd' && m[10] == 'n' && m[11] == '_' && !strstr(m + 11, "_t0")) {
+        g_map_file = (m[7] - '0') * 10 + (m[8] - '0');
+        g_map_file_ns = plat_now_ns();
+        LOG("[mapfile] t=%.2f map %d (%s)\n", g_mon_t0 ? (double)(plat_now_ns() - g_mon_t0) / 1e9 : -1.0, g_map_file, path);
+        return;
+    }
+    m = strstr(path, "HD_m");
+    if (m && m[4] >= '0' && m[4] <= '9' && m[5] >= '0' && m[5] <= '9' && m[6] == 'a' && m[7] >= '0' && m[7] <= '9' && m[8] >= '0' && m[8] <= '9' && m[9] == 'd') {
+        g_map_area_file = (m[4] - '0') * 1000 + (m[5] - '0') * 100 + (m[7] - '0') * 10 + (m[8] - '0');
+        LOG("[mapfile] t=%.2f area file m%02da%02d\n", g_mon_t0 ? (double)(plat_now_ns() - g_mon_t0) / 1e9 : -1.0, m[4] - '0' > 0 ? (m[4] - '0') * 10 + (m[5] - '0') : m[5] - '0', (m[7] - '0') * 10 + (m[8] - '0'));
+    }
+}
+static void map_update(HuntView *v, uint64_t now) {
+    static float box[100][4];  // per map: min/max of the east and south seen
+    static float px, pz, dir_x, dir_z, heading;
+    static uint64_t log_next, combat_until;
+    memset(&v->map, 0, sizeof v->map);
+    if (!config_live_map_hud() || g_map_file < 0 || g_map_file >= 100) return;
+    uint32_t pw = LD32(0x2326f48u), hunter = sane(pw) ? LD32(pw + 0x58) : 0;
+    if (!sane(hunter)) return;
+    float e, so;
+    uint32_t be = LD32(hunter + 0x190), bs = LD32(hunter + 0x198);
+    memcpy(&e, &be, 4), memcpy(&so, &bs, 4);
+    if (!(fabsf(e) < 20000.f && fabsf(so) < 20000.f)) return;
+    float *b = box[g_map_file];
+    if (b[0] == 0.f && b[1] == 0.f && b[2] == 0.f && b[3] == 0.f) b[0] = b[1] = e, b[2] = b[3] = so;
+    b[0] = fminf(b[0], e), b[1] = fmaxf(b[1], e), b[2] = fminf(b[2], so), b[3] = fmaxf(b[3], so);
+    const float dx = e - px, dz = so - pz;
+    if (dx * dx + dz * dz > 4.0f) {  // (moved: the direction he walks, smoothed)
+        dir_x += (dx - dir_x) * .35f, dir_z += (dz - dir_z) * .35f;
+        heading = atan2f(dir_x, -dir_z);
+        px = e, pz = so;
+    }
+    float cx = (b[0] + b[1]) * .5f, cz = (b[2] + b[3]) * .5f;
+    float sx = fmaxf(b[1] - b[0], MAP_MIN_SPAN), sz = fmaxf(b[3] - b[2], MAP_MIN_SPAN);
+    bool fight = false;
+    for (int i = 0; i < v->nbar; i++) fight = fight || (v->bar[i].here && (v->bar[i].state & HUNT_ST_RAGE));
+    if (fight || v->nnum) combat_until = now + 8000000000ull;
+    v->map.ok = true, v->map.id = g_map_file;
+    v->map.u = fminf(fmaxf(.5f + (e - cx) / sx, 0.f), 1.f), v->map.v = fminf(fmaxf(.5f + (so - cz) / sz, 0.f), 1.f);
+    v->map.heading = heading, v->map.combat = now < combat_until;
+    if (now >= log_next) {
+        log_next = now + 10000000000ull;
+        LOG("[mappos] map %d area-file %d pos %.1f %.1f box x %.0f..%.0f z %.0f..%.0f\n", g_map_file, g_map_area_file, e, so, b[0], b[1], b[2], b[3]);
+    }
+}
+
 static void step(uint64_t now) {
     bool map = config_live_monsters_on_map(), numbers = config_live_damage_numbers(), bars = config_live_monster_bars();
     const bool hud = config_live_hunter_hud() != 0;
@@ -888,7 +946,8 @@ static void step(uint64_t now) {
     v->number_scale = config_live_number_scale(), v->flare_scale = config_live_flare_scale();
     v->bar_style = config_live_bar_style(), v->hunter_hud = config_live_hunter_hud();
     v->hunter_retract = config_live_hunter_retract(), v->hunter_clock = config_live_hunter_clock();
-    g_view_any = v->nnum || v->nbar || v->hunter.hp_ok;
+    map_update(v, now);
+    g_view_any = v->nnum || v->nbar || v->hunter.hp_ok || v->map.ok;
 }
 
 
