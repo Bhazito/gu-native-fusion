@@ -1446,11 +1446,11 @@ GameSheet *game_sheet(const char *rel) {
             rt_logf("[hunt] picture sheet %s: format not read\n", rp);
             continue;
         }
-        if (!strncmp(rel, "map/", 4))  // (the game's sketch maps: graded to a cool teal, the land lit and the dotted paths and numbers pale)
+        if (!strncmp(rel, "map/", 4))  // (the game's sketch maps: graded to Wilds' umber and sand, the land lit and the dotted paths and numbers pale)
             for (size_t i = 0; i + 3 < px.size(); i += 4) {
                 const float a = px[i + 3] / 255.f, lum = (.30f * px[i] + .59f * px[i + 1] + .11f * px[i + 2]) / 255.f;
                 const float k = std::clamp(lum * 1.25f, 0.f, 1.f);
-                const float gr = 26.f + 150.f * k, gg = 58.f + 160.f * k, gb = 66.f + 150.f * k;  // (dark teal .. pale teal)
+                const float gr = 34.f + 190.f * k, gg = 28.f + 160.f * k, gb = 22.f + 112.f * k;  // (dark umber .. sand: Wilds' parchment map)
                 const float keep = .22f;  // (a little of the area's own colour stays, to tell them apart)
                 px[i] = (uint8_t)(gr * (1 - keep) + px[i] * keep), px[i + 1] = (uint8_t)(gg * (1 - keep) + px[i + 1] * keep), px[i + 2] = (uint8_t)(gb * (1 - keep) + px[i + 2] * keep);
                 px[i + 3] = (uint8_t)(a * 255.f);
@@ -1695,15 +1695,14 @@ void item_bar_draw(ImDrawList *dl, const float z[4], const HuntBagItem it[3], ui
     (void)now;
 }
 
-// ---- the map (MapHud), as Wilds draws it: the game's own picture of the quest's map (HD_map_NNdn, read at run time and graded to a cool
-// teal here) in a disc round the hunter, with his arrow and view cone, a compass ring and a fog toward the rim; a red vignette breathes along
+// ---- the map (MapHud), as Wilds draws it: the game's own picture of the quest's map (HD_map_NNdn, read at run time and graded to umber and sand here) in a disc round the hunter, with his arrow and view cone, a compass ring and a fog toward the rim; a red vignette breathes along
 // the rim while a monster has noticed him. It stands in the game's map place and size (the HUD editor moves and sizes it)
 void map_draw(ImDrawList *dl, ImVec2 c, float R, const decltype(HuntView::map) &m, uint64_t now) {
     const float u = R / 85.f;  // (one unit: the disc is 170 across at the game's own map size)
     const double t = (double)now / 1e9;
     const float breath = .62f + .38f * (float)std::sin(t * 4.2);
     glow(dl, c, R * 1.22f, R * 1.22f, 0, 0, 0, .40f);
-    dl->AddCircleFilled(c, R, rgba(9, 18, 24, .90f), 72);
+    dl->AddCircleFilled(c, R, rgba(28, 22, 16, .92f), 72);
     char rel[64];
     std::snprintf(rel, sizeof rel, "map/HD_map_%02ddn_BM_NOMIP.tex", m.id);
     GameSheet *g = game_sheet(rel);
@@ -1722,13 +1721,13 @@ void map_draw(ImDrawList *dl, ImVec2 c, float R, const decltype(HuntView::map) &
             dl->AddTriangleFilled(rot(0, -2), rot(-wd, -len), rot(wd, -len), rgba(190, 240, 255, .05f + .03f * f));
         }
         dl->AddTriangleFilled(rot(0, -11), rot(-7.5f, 8), rot(7.5f, 8), rgba(4, 10, 14, .9f));
-        dl->AddTriangleFilled(rot(0, -9), rot(-5.5f, 6.5f), rot(0, 3), rgba(235, 250, 255, 1.f));
-        dl->AddTriangleFilled(rot(0, -9), rot(5.5f, 6.5f), rot(0, 3), rgba(150, 214, 230, 1.f));
+        dl->AddTriangleFilled(rot(0, -9), rot(-5.5f, 6.5f), rot(0, 3), rgba(255, 156, 82, 1.f));
+        dl->AddTriangleFilled(rot(0, -9), rot(5.5f, 6.5f), rot(0, 3), rgba(226, 104, 44, 1.f));
     }
     // fog toward the rim: the edge sinks into the dark, as the map's range does
     for (int i = 0; i < 12; i++) {
         const float f = i / 11.f;
-        dl->AddCircle(c, R * (.985f - f * .26f), rgba(6, 14, 20, .55f * (1.f - f) * (1.f - f)), 72, R * .05f);
+        dl->AddCircle(c, R * (.985f - f * .26f), rgba(20, 14, 8, .55f * (1.f - f) * (1.f - f)), 72, R * .05f);
     }
     // the vignette: a soft red from the rim inward, stronger and breathing while a monster has noticed him
     const float vig = m.combat ? .62f * breath : 0.f;
@@ -1739,13 +1738,13 @@ void map_draw(ImDrawList *dl, ImVec2 c, float R, const decltype(HuntView::map) &
         }
     // the rim: a dark outer line, a light one, and a fine inner one
     dl->AddCircle(c, R + 1.6f * u, rgba(0, 0, 0, .75f), 72, 3.2f * u);
-    dl->AddCircle(c, R, m.combat ? rgba(244, 84, 70, .97f) : rgba(214, 232, 232, .92f), 72, 2.f * u);
-    dl->AddCircle(c, R * .955f, m.combat ? rgba(244, 84, 70, .35f) : rgba(214, 232, 232, .28f), 72, 1.f * u);
+    dl->AddCircle(c, R, m.combat ? rgba(244, 84, 70, .97f) : rgba(222, 196, 120, .95f), 72, 2.f * u);
+    dl->AddCircle(c, R * .955f, m.combat ? rgba(244, 84, 70, .35f) : rgba(222, 196, 120, .30f), 72, 1.f * u);
     // the compass: ticks every thirty degrees, the north one amber and longer
     for (int i = 0; i < 12; i++) {
         const float a = -1.5707963f + i * .5235988f, in = i % 3 ? .93f : .88f;
         dl->AddLine(ImVec2(c.x + std::cos(a) * R * .955f, c.y + std::sin(a) * R * .955f), ImVec2(c.x + std::cos(a) * R * in, c.y + std::sin(a) * R * in),
-                    i == 0 ? rgba(255, 204, 70, 1.f) : rgba(214, 232, 232, i % 3 ? .45f : .8f), (i == 0 ? 2.6f : i % 3 ? 1.f : 1.6f) * u);
+                    i == 0 ? rgba(255, 204, 70, 1.f) : rgba(222, 196, 120, i % 3 ? .45f : .8f), (i == 0 ? 2.6f : i % 3 ? 1.f : 1.6f) * u);
     }
 }
 

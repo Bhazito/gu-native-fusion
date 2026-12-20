@@ -411,14 +411,14 @@ bool in_mode(int i, bool menu) {
 bool in_editor(int i) {
     if (g_kind.load() == KIND_EMU) {  // (the emulator-style layout's: the hidden ones too, faded, for its Show)
         if (emu_ctl(i) || i == C_STICK || i == C_SETTINGS) return true;
-        if (i == C_ITEML || i == C_ITEMR) return config_live_touch_show(TB_ITEM_ARROWS) != 0;
+        if (i == C_ITEML || i == C_ITEMR) return config_live_touch_show(TB_ITEM_ARROWS) && !config_live_item_bar_hud();
         if (i == C_RUNLOCK) return config_live_touch_show(TB_STICK_RUN) != 0;
         if (i == C_LOCKON) return config_live_lock_on() && config_live_touch_show(TB_LOCKON);
         if (i == C_MAPTOG) return config_live_touch_show(TB_MAP_BUTTON) != 0;
         return is_combo(i) && config_live_touch_combo(i - C_COMBO) != 0;
     }
     if (i == C_MPAD || of_mpad(i)) return false;
-    if (i == C_ITEML || i == C_ITEMR) return config_live_touch_show(TB_ITEM_ARROWS) != 0;
+    if (i == C_ITEML || i == C_ITEMR) return config_live_touch_show(TB_ITEM_ARROWS) && !config_live_item_bar_hud();
     if (i == C_RUNLOCK) return config_live_touch_show(TB_STICK_RUN) != 0;
     if (i == C_LOCKON) return config_live_lock_on() && config_live_touch_show(TB_LOCKON);  // (a town's editor too)
     return i < C_LAID && (in_mode(i, false) || in_mode(i, true));
@@ -3029,7 +3029,7 @@ extern "C" bool touch_event(const SDL_Event *e) {
         if ((c == C_R || c == C_DODGE || c == C_CORNER || c == C_RSECOND || c == C_AMMO_UP || c == C_AMMO_DOWN) && item.in(x, y))
             c = -1;  // (narrow screens: their default places, and B's in layouts saved before, reach the item bar)
         int arrow = 0;
-        if (c < 0 && item.ok && !s.menu && config_live_touch_show(TB_ITEM_ARROWS))
+        if (c < 0 && item.ok && !s.menu && (config_live_touch_show(TB_ITEM_ARROWS) && !config_live_item_bar_hud()))
             for (int d = -1; d <= 1; d += 2) {
                 Geo g = place(s.layout, d < 0 ? C_ITEML : C_ITEMR, s.w, s.h);
                 if (hypotf(x - g.c.x, y - g.c.y) < g.r * 1.2f) arrow = d;
@@ -6195,7 +6195,7 @@ extern "C" void touch_draw(float w, float h) {
     // the HUD parts that answer a finger: the item bar's turn, the art performed (the item bar's arrows as
     // in a hunt while a menu is open too: nothing changes as one opens, though they turn nothing then)
     Rect item = zone_rect(z, HP_ITEMS, w, h), arts = zone_rect(z, HP_ARTS, w, h);
-    if (item.ok && config_live_touch_show(TB_ITEM_ARROWS)) {
+    if (item.ok && (config_live_touch_show(TB_ITEM_ARROWS) && !config_live_item_bar_hud())) {
         for (int d = -1; d <= 1; d += 2) {
             bool lit = now < s.item_flash && s.item_dir == d;
             int c = d < 0 ? C_ITEML : C_ITEMR;
