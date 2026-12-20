@@ -668,19 +668,29 @@ static void bag_update(uint64_t now) {
 static uint64_t g_mon_t0;  // (the monster log's clock, below)
 static volatile int g_map_file = -1, g_map_area_file = -1;
 static volatile uint64_t g_map_file_ns;
+// Which map a quest is on: the game reads that map's files when it loads the quest. Any of them says it: the stage's archive (arc/stage/m02d/a03.arc),
+// its picture (HD_map_02dn, HD_m02a03dn) or its layout (GUI/01_quest/map/m02/...). The last read wins; the log shows what was read (a few lines a quest)
+static int two_digits(const char *p) { return p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9' ? (p[0] - '0') * 10 + (p[1] - '0') : -1; }
 void hunt_note_file(const char *path) {
-    const char *m = strstr(path, "HD_map_");
-    if (m && m[7] >= '0' && m[7] <= '9' && m[8] >= '0' && m[8] <= '9' && m[9] == 'd' && m[10] == 'n' && m[11] == '_' && !strstr(m + 11, "_t0")) {
-        g_map_file = (m[7] - '0') * 10 + (m[8] - '0');
-        g_map_file_ns = plat_now_ns();
-        LOG("[mapfile] t=%.2f map %d (%s)\n", g_mon_t0 ? (double)(plat_now_ns() - g_mon_t0) / 1e9 : -1.0, g_map_file, path);
-        return;
+    int map = -1, area = -1;
+    const char *m;
+    if ((m = strstr(path, "arc/stage/")) && !strstr(path, "map_com") && !strstr(path, "table/")) {
+        m += 10;
+        if (!strncmp(m, "mapUI/", 6)) m += 6;
+        if (m[0] == 'm' && (map = two_digits(m + 1)) >= 0 && (m[3] == 'd' || m[3] == 'n') && m[4] == '/' && m[5] == 'a') area = two_digits(m + 6);
+        else map = -1;
+    } else if ((m = strstr(path, "HD_map_")) && m[9] == 'd' && m[10] == 'n' && !strstr(m + 11, "_t0")) {
+        map = two_digits(m + 7);
+    } else if ((m = strstr(path, "HD_m")) && m[4] >= '0' && m[4] <= '9' && m[6] == 'a' && m[9] == 'd') {
+        map = two_digits(m + 4), area = two_digits(m + 7);
+    } else if ((m = strstr(path, "01_quest/map/m")) && (map = two_digits(m + 14)) >= 0 && m[16] == '/' && !strncmp(m + 17, "m", 1) && m[20] == 'a')
+        area = two_digits(m + 21);
+    if (map < 1 || map > 40) return;
+    if (map != g_map_file || (area >= 0 && area != g_map_area_file)) {
+        LOG("[mapfile] t=%.2f map %d area %d (%s)\n", g_mon_t0 ? (double)(plat_now_ns() - g_mon_t0) / 1e9 : -1.0, map, area, path);
     }
-    m = strstr(path, "HD_m");
-    if (m && m[4] >= '0' && m[4] <= '9' && m[5] >= '0' && m[5] <= '9' && m[6] == 'a' && m[7] >= '0' && m[7] <= '9' && m[8] >= '0' && m[8] <= '9' && m[9] == 'd') {
-        g_map_area_file = (m[4] - '0') * 1000 + (m[5] - '0') * 100 + (m[7] - '0') * 10 + (m[8] - '0');
-        LOG("[mapfile] t=%.2f area file m%02da%02d\n", g_mon_t0 ? (double)(plat_now_ns() - g_mon_t0) / 1e9 : -1.0, m[4] - '0' > 0 ? (m[4] - '0') * 10 + (m[5] - '0') : m[5] - '0', (m[7] - '0') * 10 + (m[8] - '0'));
-    }
+    g_map_file = map, g_map_file_ns = plat_now_ns();
+    if (area >= 0) g_map_area_file = area;
 }
 static void map_update(HuntView *v, uint64_t now) {
     static float box[100][4];  // per map: min/max of the east and south seen
