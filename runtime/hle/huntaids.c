@@ -571,7 +571,7 @@ static void bag_update(uint64_t now) {
     if (now < next) return;
     next = now + 100000000ull;
     HuntBagItem b[10], all[24];
-    for (int i = 0; i < 10; i++) b[i].slot = -1, b[i].id = b[i].qty = b[i].icon = 0, b[i].name[0] = 0;
+    for (int i = 0; i < 10; i++) b[i].slot = -1, b[i].id = b[i].qty = b[i].icon = b[i].colour = 0, b[i].name[0] = 0;
     for (int i = 0; i < 24; i++) all[i].slot = -1;
     int n = 0;
     bool bar = false;
@@ -608,14 +608,14 @@ static void bag_update(uint64_t now) {
                 if (!id || !qty || id >= count) continue;
                 const uint8_t *r = g_itm + 8 + (size_t)id * 44;
                 if (r[12] != 1) continue;  // (not usable: a map, a material)
-                all[i].slot = i, all[i].id = (int)id, all[i].qty = (int)qty, all[i].icon = r[16];
+                all[i].slot = i, all[i].id = (int)id, all[i].qty = (int)qty, all[i].icon = r[16], all[i].colour = r[17];
                 snprintf(all[i].name, sizeof all[i].name, "%s", 2 * id < (uint32_t)g_item_names.n ? g_item_names.str[2 * id] : "?");
                 for (char *c = all[i].name; *c; c++)
                     if (*c == '\r' || *c == '\n') *c = ' ';
                 const bool stone = r[16] == 0x2a;
                 HuntBagItem *d = stone ? (whet < 0 ? &b[9] : NULL) : (n < 9 ? &b[n] : NULL);
                 if (!d) continue;
-                d->slot = i, d->id = (int)id, d->qty = (int)qty, d->icon = r[16];
+                d->slot = i, d->id = (int)id, d->qty = (int)qty, d->icon = r[16], d->colour = r[17];
                 snprintf(d->name, sizeof d->name, "%s", 2 * id < (uint32_t)g_item_names.n ? g_item_names.str[2 * id] : "?");
                 for (char *c = d->name; *c; c++)
                     if (*c == '\r' || *c == '\n') *c = ' ';
