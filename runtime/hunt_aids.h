@@ -127,7 +127,8 @@ int config_live_hunter_hud(void);       // [Hunting Aids] HunterHud
 typedef struct {
     int slot;       // the pouch slot (the game's selected-item number); -1: nothing in this place
     int id, qty;    // the item's number and how many
-    int icon;       // the item's icon colour number (itemData.itm +16), for the picture
+    int icon;       // the item's picture: its cell in the game's HD_cmn_icon sheet (itemData.itm +16)
+    int colour;     // the picture's tint number (itemData.itm +17)
     char name[40];  // its name, in the game's language
 } HuntBagItem;
 // Fills ten places: the first nine usable items of the pouch (not whetstones), then the first whetstone; returns how many hold one

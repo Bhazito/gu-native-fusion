@@ -12,15 +12,18 @@
 #include "hud_parts.h"
 #include "config.h"
 #include "font_inter_digits.h"
+#include "gametex_decode.h"
 #include "hunt_aids.h"
 extern "C" volatile int g_radial_open, g_radial_sel;
 extern "C" volatile float g_radial_cx, g_radial_cy, g_radial_fx, g_radial_fy;
 #include "imgui.h"
+#include "imgui_internal.h"  // (ImGui::RegisterUserTexture: the game's own pictures)
 #include "logwriter.h"
 #include "perfstats.h"
 #include "touch.h"
 
 extern "C" uint64_t plat_now_ns(void);
+extern "C" const char *romfs_host_path(const char *rpath);
 
 namespace {
 
@@ -1405,9 +1408,80 @@ void octagon(ImVec2 *o, ImVec2 c, float r) {
     }
 }
 
-// a small picture for an item: a flask with the icon's colour (a whetstone: a slanted stone)
+// ---- the game's own pictures: a .tex read from the player's game files the first time it is wanted (gametex_decode.h), kept as
+// one ImGui texture. Nothing of the art is in this repository. A name is tried in the game's language folders in turn.
+struct GameSheet {
+    ImTextureData *tex = nullptr;
+    bool tried = false;
+    std::vector<uint8_t> used;  // per 32x32 cell: has any picture in it
+};
+GameSheet *game_sheet(const char *file) {
+    static GameSheet sheets[4];
+    static const char *names[4];
+    int k = 0;
+    for (; k < 4 && names[k]; k++)
+        if (names[k] == file) break;
+    if (k == 4) return nullptr;
+    GameSheet &g = sheets[k];
+    if (!names[k]) names[k] = file;
+    if (g.tried) return g.tex ? &g : nullptr;
+    g.tried = true;
+    static const char *const dirs[] = {"eng", "spa", "fre", "ger", "ita", ""};
+    for (const char *d : dirs) {
+        char rp[160];
+        if (*d) snprintf(rp, sizeof rp, "nativeNX/%s/GUI/99_texture/%s", d, file);
+        else snprintf(rp, sizeof rp, "nativeNX/GUI/99_texture/%s", file);
+        const char *host = romfs_host_path(rp);
+        FILE *f = host ? fopen(host, "rb") : nullptr;
+        if (!f) continue;
+        std::vector<uint8_t> raw;
+        uint8_t buf[65536];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0 && raw.size() < (16u << 20)) raw.insert(raw.end(), buf, buf + n);
+        fclose(f);
+        std::vector<uint8_t> px;
+        int w = 0, h = 0;
+        if (!gametex::decode(raw.data(), raw.size(), px, w, h)) {
+            rt_logf("[hunt] picture sheet %s: format not read\n", rp);
+            continue;
+        }
+        ImTextureData *t = IM_NEW(ImTextureData)();
+        t->Create(ImTextureFormat_RGBA32, w, h);
+        t->UseColors = true;
+        memcpy(t->Pixels, px.data(), px.size());
+        ImGui::RegisterUserTexture(t);
+        g.tex = t;
+        g.used.assign((size_t)(w / 32) * (h / 32), 0);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (px[((size_t)y * w + x) * 4 + 3] > 24) g.used[(size_t)(y / 32) * (w / 32) + x / 32] = 1;
+        rt_logf("[hunt] picture sheet %s: %dx%d\n", rp, w, h);
+        return &g;
+    }
+    rt_logf("[hunt] picture sheet %s not found in the game files\n", file);
+    return nullptr;
+}
+// the 32x32 cell of HD_cmn_icon the item's number names, drawn at c with half size r in the item's tint; false: no picture there
+bool game_item_picture(ImDrawList *dl, ImVec2 c, float r, int cell, ImU32 tint) {
+    static const char *const kSheet = "HD_cmn_icon_GSM_NOMIP.tex";
+    GameSheet *g = game_sheet(kSheet);
+    if (!g || cell < 0) return false;
+    const int cols = g->tex->Width / 32, rows = g->tex->Height / 32;
+    if (cell >= cols * rows || !g->used[(size_t)cell]) return false;
+    const float W = (float)g->tex->Width, H = (float)g->tex->Height;
+    const float x0 = (cell % cols) * 32.f, y0 = (cell / cols) * 32.f;
+    dl->AddImage(g->tex->GetTexRef(), ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ImVec2(x0 / W, y0 / H), ImVec2((x0 + 32) / W, (y0 + 32) / H), tint);
+    return true;
+}
+
+// a small picture for an item: the game's own icon when its files are there, else a flask with the icon's colour (a whetstone: a slanted stone)
 void item_icon(ImDrawList *dl, ImVec2 c, float r, const HuntBagItem &it, bool whet, float a) {
-    const float hue = std::fmod((float)it.icon * 0.0709f + .02f, 1.f);
+    const float hue = std::fmod((float)it.colour * 0.0709f + .02f, 1.f);
+    {
+        float tr, tg, tb;
+        ImGui::ColorConvertHSVtoRGB(hue, .45f, 1.f, tr, tg, tb);
+        if (game_item_picture(dl, c, r, it.icon, rgba((int)(tr * 255), (int)(tg * 255), (int)(tb * 255), a))) return;
+    }
     float cr, cg, cb;
     ImGui::ColorConvertHSVtoRGB(hue, .62f, .95f, cr, cg, cb);
     const int R = (int)(cr * 255), G = (int)(cg * 255), B = (int)(cb * 255);
