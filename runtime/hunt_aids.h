@@ -90,6 +90,7 @@ typedef struct {
     struct {
         bool ok;
         int id;           // the map's number (HD_map_NNdn)
+        int area;         // the area's number (HD_mNNaMMdn), -1 not known
         float u, v;       // the hunter's place on that picture, 0..1 from its left and top edges
         float heading;    // where he looks, radians from up, clockwise
         bool combat;      // a monster has noticed him (the red vignette)

@@ -1,6 +1,8 @@
 ## Unreleased (HUD)
 
 
+- Map: uses each area's own picture (HD_mNNaMMdn) with its own bounds, since the game's positions restart in every area; fewer fog rings (lighter to draw).
+
 - Map: now sepia and gold like Wilds, orange arrow; the quest's map is found from the stage archives the game reads (and logged as [mapfile]). The item bar's touch arrows are hidden while the Wilds item bar is on.
 - Map (MapHud, off by default): round Wilds-style map that takes the game's map place and size (move/size it in the HUD editor), teal-graded game map art, view cone, compass ring, red breathing vignette in combat. Fixes: stray red circle in villages (uninitialised view), radial menu dying with the Wilds item bar.
 - The game's own HUD pieces (HD_hud00, read at run time like the item icons): the radial menu's places and the item bar's use the game's dark octagon plate, its Y / L button badges replace the drawn letters. A sprite helper (game_sprite) draws any rectangle of any sheet for the weapons' HUD to come.
