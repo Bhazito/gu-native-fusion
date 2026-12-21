@@ -46,9 +46,8 @@
 #define PD_NAME        0x514u
 #define PD_HR          0x554u
 #define PD_WEAPON      0x14cu
-#define MON_PAIRS      0x1797ea4u
+#define MON_PAIRS      0x1797ea4u  // (monster id, index) x 137: the index is monsterName's string (huntaids.c)
 #define MON_PAIR_COUNT 137
-#define MON_UI         0x182e7f8u
 #define TOWN_NONE      0xffu
 #define TICK_NS        1000000000ull
 #define MENU_NS        15000000000ull
@@ -105,11 +104,10 @@ static const char *monster_name(uint16_t id) {
     if (!tried) tried = true, gmd_load(&names, "nativeNX/eng/GUI/06_msg/monsterName_eng.gmd");
     for (uint32_t i = 0; i < MON_PAIR_COUNT; i++)
         if (LD32(MON_PAIRS + 8 * i) == id) {
-            uint32_t index = LD32(MON_PAIRS + 8 * i + 4), ui = index < MON_PAIR_COUNT ? LD32(MON_UI + 4 * index) : ~0u;
-            // (1.0.2, T05: a UI number past the 137 names is the second list's, another monster's name; the Village's
-            // Valstrax, 0x56, is Valstrax: huntaids.c's monster_name)
-            if (ui >= MON_PAIR_COUNT) ui = id == 0x56 ? 132u : ~0u;
-            return gmd_str(&names, ui);
+            // (the pair's index is its row of monsterName, not the game's UI number for it: huntaids.c's monster_name)
+            uint32_t index = LD32(MON_PAIRS + 8 * i + 4);
+            const char *name = index < MON_PAIR_COUNT ? gmd_str(&names, index) : NULL;
+            return name && *name ? name : NULL;
         }
     return NULL;
 }

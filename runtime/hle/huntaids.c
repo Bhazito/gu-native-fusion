@@ -76,10 +76,8 @@ static int g_equip_class;  // (7 + the weapon model number: the class code the s
 #define G_SPLAYER     0x1a85b58u  // sPlayer *: +0x1c the four players
 #define G_SQUEST      0x1a8ad90u  // sQuest *: +0xa4 the quest being played
 #define G_SELECTOR    0x1a8ae38u  // sQuestSelector *: +0xd750 the quest's join count
-#define MON_PAIRS     0x1797ea4u  // (monster id, index) x 137, then the index's UI number: monsterName's string
-#define MON_UI        0x182e7f8u
+#define MON_PAIRS     0x1797ea4u  // (monster id, index) x 137: the index is monsterName's string (monster_name)
 #define MON_PAIR_COUNT 137
-#define MON_VALSTRAX_UI 132  // (Valstrax's name, 0x407's UI number: also the Village's Valstrax, 0x56: monster_name)
 #define CAM_VIEW      0xe0u
 #define CAM_PROJ      0x120u
 #define EN_INFO       0x1428u
@@ -222,15 +220,16 @@ static const char *monster_name(uint32_t en) {
         }
     }
     uint32_t id = LD8(en + EN_EM) | (uint32_t)LD8(en + EN_EM + 1) << 8 | (uint32_t)LD8(en + EN_SMALL) << 12;
+    // The pair's index is the monster's row of monsterName (the same 137 rows in every language: Basarios 112, Diablos
+    // 114, Bloodbath Diablos 115, Giadrome 122, Valstrax 132). Not the UI number the game keeps for that index (0x182e7f8):
+    // it is the row for the first 105 monsters only, and from 112 on another one's (Basarios read as Fatalis, Diablos as
+    // Congalala, Giadrome as Barroth, the Village's Valstrax past the list), as 1.0.1 to 1.0.2.6 named them. An empty row
+    // (0x57's, 133) is no name.
     for (uint32_t i = 0; i < MON_PAIR_COUNT; i++)
         if (LD32(MON_PAIRS + 8 * i) == id) {
-            uint32_t index = LD32(MON_PAIRS + 8 * i + 4), ui = index < MON_PAIR_COUNT ? LD32(MON_UI + 4 * index) : ~0u;
-            // (1.0.2, T05: a few special monsters' UI numbers, 137 and on, land past the 137 names of the language, in
-            // the file's second list, the names' kanji keys "KANJI_Lioleia"..., where they read as another monster:
-            // the Village's Valstrax, 0x56 (em086, quest 1005 "Beware the Comet of Disaster"), read as "Rathalos".
-            // Valstrax's own name for it (the UI number of 0x407's), no name for the others)
-            if (ui >= MON_PAIR_COUNT) ui = id == 0x56 ? MON_VALSTRAX_UI : ~0u;
-            return ui < (uint32_t)names.n ? names.str[ui] : NULL;
+            uint32_t index = LD32(MON_PAIRS + 8 * i + 4);
+            const char *name = index < MON_PAIR_COUNT && index < (uint32_t)names.n ? names.str[index] : NULL;
+            return name && *name ? name : NULL;
         }
     return NULL;
 }
