@@ -1936,29 +1936,46 @@ static uint32_t hud_nseen[HUD_SEEN_PARTS];
 // piece that changes from the frame before goes to the log as "[hudw]" with its old and new values. What a weapon's gauge draws for each state
 // (a shield's colour, a bottle, an ammo) then shows in the log with no mark pressed, and the HUD can read them at run time
 #define HUDW_MAX 96
-static struct { float v[32]; } hudw_prev[HUDW_MAX], hudw_cur[HUDW_MAX];
+#define HUDW_F 48  // 0-15 the piece's matrix, 16-19 the picture handles of the fragment stage (slots 0-3), 20-35 the vertex stage's second constant block, 36-47 the fragment stage's first
+typedef struct { float v[HUDW_F]; } HudwPiece;
+static HudwPiece hudw_prev[HUDW_MAX], hudw_cur[HUDW_MAX];
 static int hudw_prev_n, hudw_cur_n;
-static uint64_t hudw_frame, hudw_budget = 6000;
+static uint64_t hudw_frame, hudw_budget = 8000;
+static bool hudw_has(const HudwPiece *set, int n, const HudwPiece *p) {
+    for (int i = 0; i < n; i++)
+        if (!memcmp(&set[i], p, sizeof *p)) return true;
+    return false;
+}
+static void hudw_line(char sign, const HudwPiece *p) {
+    char line[700];
+    int o = snprintf(line, sizeof line, "[hudw] %c at %.1f,%.1f size %.4g,%.4g:", sign, p->v[12], p->v[13], p->v[0], p->v[5]);
+    for (int j = 0; j < HUDW_F && o < (int)sizeof line - 24; j++) {
+        uint32_t bits;
+        memcpy(&bits, &p->v[j], 4);
+        if (bits) o += snprintf(line + o, sizeof line - o, " [%d]%.6g/%x", j, p->v[j], bits);
+    }
+    LOG("%s\n", line);
+    hudw_budget--;
+}
+// (the pieces that are new since the frame before get "+", those that went "-": the order the game draws them in moves, so each frame's pieces are
+// compared as a set; a gauge that fills draws one piece of another size, which shows as "-" the old one and "+" the new one)
 static void hudw_flush(void) {
     if (hudw_budget > 0 && hudw_prev_n > 0) {
-        const bool same_count = hudw_cur_n == hudw_prev_n;
-        if (!same_count) LOG("[hudw] t=%.2f the status layer has %d pieces (was %d)\n", (double)(plat_now_ns() % 100000000000ull) / 1e9, hudw_cur_n, hudw_prev_n), hudw_budget--;
-        for (int i = 0; i < hudw_cur_n && i < hudw_prev_n && hudw_budget > 0; i++)
-            if (memcmp(&hudw_cur[i], &hudw_prev[i], sizeof hudw_cur[i])) {
-                const float *a = hudw_prev[i].v, *b = hudw_cur[i].v;
-                LOG("[hudw] t=%.2f piece %d at %.1f,%.1f changed:", (double)(plat_now_ns() % 100000000000ull) / 1e9, i, b[12], b[13]);
-                for (int j = 0; j < 32; j++)
-                    if (a[j] != b[j]) LOG(" [%d] %.4g -> %.4g", j, a[j], b[j]);
-                LOG("\n");
-                hudw_budget--;
+        bool head = false;
+        for (int i = 0; i < hudw_cur_n && hudw_budget > 0; i++)
+            if (!hudw_has(hudw_prev, hudw_prev_n, &hudw_cur[i])) {
+                if (!head) LOG("[hudw] t=%.2f the status layer has %d pieces (was %d)\n", (double)(plat_now_ns() % 100000000000ull) / 1e9, hudw_cur_n, hudw_prev_n), head = true;
+                hudw_line('+', &hudw_cur[i]);
             }
+        for (int i = 0; i < hudw_prev_n && head && hudw_budget > 0; i++)
+            if (!hudw_has(hudw_cur, hudw_cur_n, &hudw_prev[i])) hudw_line('-', &hudw_prev[i]);
     }
     memcpy(hudw_prev, hudw_cur, sizeof hudw_cur[0] * (size_t)(hudw_cur_n < HUDW_MAX ? hudw_cur_n : HUDW_MAX));
     hudw_prev_n = hudw_cur_n, hudw_cur_n = 0;
 }
-static void hudw_piece(const float *ubo32, uint64_t frame) {
+static void hudw_piece(const HudwPiece *piece, uint64_t frame) {
     if (frame != hudw_frame) hudw_flush(), hudw_frame = frame;
-    if (hudw_cur_n < HUDW_MAX) memcpy(&hudw_cur[hudw_cur_n++], ubo32, sizeof hudw_cur[0]);
+    if (hudw_cur_n < HUDW_MAX) hudw_cur[hudw_cur_n++] = *piece;
 }
 
 // Which part of the status (layer 103 above the item bar, not its ammo list) a piece is, by its place on the 16:9 canvas
@@ -5069,9 +5086,16 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
             memcpy(m, G2H((uint32_t)r.addr), 64);
             float pos_x = m[12], pos_y = m[13], pos_z = m[14];
             if (fabsf(pos_z - 103.0f) < 0.5f && plat_now_ns() - g_town_ns >= 500000000ull && (config_live_hunter_hud() || config_live_hud_log() > 0)) {  // (the status layer, watched: hudw_piece)
-                float w32[32] = {0};
-                memcpy(w32, G2H((uint32_t)r.addr), size >= 128 ? 128 : (size_t)size);
-                hudw_piece(w32, g_present_count);
+                HudwPiece hp;
+                memset(&hp, 0, sizeof hp);
+                memcpy(hp.v, m, 64);
+                for (int sl = 0; sl < 4; sl++) {  // (which pictures the piece is drawn with: the fragment stage's handles)
+                    const uint32_t hd = (uint32_t)st.tex[1][sl];
+                    memcpy(&hp.v[16 + sl], &hd, 4);
+                }
+                if (st.ubuf[0][1].addr && guest_range_ok(st.ubuf[0][1].addr, 64)) memcpy(&hp.v[20], G2H((uint32_t)st.ubuf[0][1].addr), 64);
+                if (st.ubuf[1][0].addr && guest_range_ok(st.ubuf[1][0].addr, 48)) memcpy(&hp.v[36], G2H((uint32_t)st.ubuf[1][0].addr), 48);
+                hudw_piece(&hp, g_present_count);
             }
 
             // Ignore fullscreen overlays (e.g. screen fade / full backdrop)
