@@ -6515,6 +6515,23 @@ static bool shadow_skipped(void) {
         }
     }
     renderer_mark_gpu_owned(d);  // (not to be uploaded from the guest's memory when sampled)
+    {   // (MHGU_SHADOW_TRACE=1, research: each target whose depth-only draws this leaves out, once: its size, format,
+        // label and viewport, and the frame)
+        static int trace = -1;
+        if (trace < 0) trace = getenv("MHGU_SHADOW_TRACE") ? atoi(getenv("MHGU_SHADOW_TRACE")) : 0;
+        if (trace) {
+            static const NvnTexture *seen[64];
+            static int nseen;
+            bool known = false;
+            for (int i = 0; i < nseen; i++) known |= seen[i] == d;
+            if (!known && nseen < 64) {
+                seen[nseen++] = d;
+                LOG("[vk] shadows off: draws to %ux%u depth (format %u, levels %u, '%s', at %08llx) left out, viewport %.0f,%.0f "
+                    "%.0fx%.0f, frame %llu\n", d->width, d->height, d->format, d->levels, d->label, (unsigned long long)d->addr,
+                    st.viewport[0][0], st.viewport[0][1], st.viewport[0][2], st.viewport[0][3], (unsigned long long)g_present_count);
+            }
+        }
+    }
     return true;
 }
 

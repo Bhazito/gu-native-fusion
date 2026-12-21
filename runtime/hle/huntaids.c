@@ -906,8 +906,9 @@ static void step(uint64_t now) {
         if (g_log >= 2 && trace_tick == 0) {
             float pos[3];
             body_middle(en, info, pos);
-            LOG("[hunt] monster %08x em %u%s zone %d health %d/%d at %.0f %.0f %.0f\n", en, LD16(en + EN_EM),
-                big ? "" : " small", LD8(en + EN_ZONE), hp, most, pos[0], pos[1], pos[2]);
+            const char *nm = big ? monster_name(en) : NULL;
+            LOG("[hunt] monster %08x em %u%s (%s) zone %d health %d/%d at %.0f %.0f %.0f\n", en, LD16(en + EN_EM),
+                big ? "" : " small", nm ? nm : "-", LD8(en + EN_ZONE), hp, most, pos[0], pos[1], pos[2]);
         }
         int drop = numbers && hp < g_slot[k].hp && g_slot[k].hp - hp <= most ? g_slot[k].hp - hp : 0;
         if (drop) drop = hits_take(en, drop, now);  // (this game's own hits on it take the drop)
