@@ -5807,6 +5807,22 @@ static int ps1_bias(void) {
 }
 static bool ps1_cutout;
 
+// ([Performance] Shadows Off) a shadow atlas whose draws are left out (shadow_skipped) is never read: a texel at the far
+// depth instead (textures.c vk_far_depth_view). The atlas is cleared once when its draws are first left out, but what its
+// memory holds after that is up to the driver and the GPU: on the Steam Deck (radv) and a PowerVR BXM-8-256 the terrain
+// strobed every other frame with Shadows Off, in Dunes and Ruined Pinnacle (Discord 1573077780352999505,
+// 1571717082025041930), and the PC's never showed it. Reading one texel is also cheaper than the 12.6 MB atlas.
+// MHGU_SHADOW_FAR=0: the atlas itself, as before (tests); MHGU_SHADOW_POISON=1 (tests): the skipped atlas is cleared each
+// frame to the near depth on odd frames and the far one on even frames, an atlas whose contents change between frames.
+static uint32_t shadow_off_gen = 1;  // (shadow_skipped: Shadows turned Off again, every atlas cleared again)
+static bool shadow_far(const NvnTexture *t) {
+    static int on = -1;
+    if (on < 0) on = !getenv("MHGU_SHADOW_FAR") || atoi(getenv("MHGU_SHADOW_FAR")) != 0;
+    const TexBackend *b = t->backend;
+    return on && b && b->image && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && b->shadow_off_gen == shadow_off_gen &&
+           b->shadow_off_image == b->image && !config_live_shadows();
+}
+
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out) {
     ShaderTexture *stx = &si->tex[i];
     int slot = ((int)stx->handle_offset - 0x20) / 8;  // 64-bit handles from offset 0x20
@@ -5821,6 +5837,11 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
         if (e->tex) {
             if (ps1_level) tb = e->tex->backend;
             view = vk_view(g_fsr_on ? vk_fsr_map(e->tex, false) : e->tex, &e->view, e->has_view, false, stx->type);  // (FSR)
+            if (shadow_far(e->tex)) {  // (Shadows Off: a skipped atlas, never read)
+                TexBackend *ab = e->tex->backend;
+                VkImageView fv = vk_far_depth_view(ab->format, ab->aspect, stx->type);
+                if (fv) view = fv, tb = NULL;
+            }
             for (int k = 0; k < nfeedback; k++)
                 if (e->tex == feedback_tex[k] && (stx->type == TEXTYPE_2D || stx->type == TEXTYPE_2D_ARRAY)) {
                     if (stx->type == TEXTYPE_2D_ARRAY) view = vk_dummy_view(TEXTYPE_2D_ARRAY);  // (as a copy's has always been)
@@ -6520,13 +6541,14 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
 // atlas has a new TexBackend (0: not cleared), even where its NvnTexture's memory, or its image's handle, was another's.
 // And the same atlas again when its image was made anew. Shadows turned On then Off again: all of them cleared again.
 static bool shadow_skipped(void) {
-    static uint32_t off_gen = 1;
+    uint32_t off_gen;
     static bool was_on = true;
     if (config_live_shadows()) {
         was_on = true;
         return false;
     }
-    if (was_on) was_on = false, off_gen++;
+    if (was_on) was_on = false, shadow_off_gen++;
+    off_gen = shadow_off_gen;
     if (st.rt.ncolor) return false;
     NvnTexture *d = st.rt.depth;
     if (!d || (d->width < 512 && d->height < 512) || (d->width == g_render_size[0] && d->height == g_render_size[1])) return false;
@@ -6542,6 +6564,19 @@ static bool shadow_skipped(void) {
         }
     }
     renderer_mark_gpu_owned(d);  // (not to be uploaded from the guest's memory when sampled)
+    {   // (MHGU_SHADOW_POISON=1, tests: see shadow_far)
+        static int poison = -1;
+        static uint64_t poisoned_frame;
+        static const TexBackend *poisoned;
+        if (poison < 0) poison = getenv("MHGU_SHADOW_POISON") ? atoi(getenv("MHGU_SHADOW_POISON")) : 0;
+        if (poison && b && (poisoned_frame != g_present_count || poisoned != b)) {
+            poisoned_frame = g_present_count, poisoned = b;
+            bool relaxed = ui_relax_scissor;
+            ui_relax_scissor = true;
+            clear(-1, 0, NULL, 0, true, (g_present_count & 1) ? 0.0f : 1.0f, false, 0, 0);
+            ui_relax_scissor = relaxed;
+        }
+    }
     {   // (MHGU_SHADOW_TRACE=1, research: each target whose depth-only draws this leaves out, once: its size, format,
         // label and viewport, and the frame)
         static int trace = -1;

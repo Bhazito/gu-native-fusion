@@ -210,6 +210,7 @@ int64_t vk_bcn_bytes(void);                                      // (textures.c:
 uint64_t vk_ram_mb(void);                                        // (textures.c: the device's memory, MHGU_RAM_MB to test)
 VkFormatFeatureFlags vk_format_features(VkFormat f);             // (textures.c: optimal tiling, MHGU_VK_FMT_MASK applied)
 VkImageUsageFlags vk_usage_supported(VkFormat f, VkImageUsageFlags usage);  // (textures.c: usage the format has)
+VkImageView vk_far_depth_view(VkFormat fmt, VkImageAspectFlags aspect, int textype);  // (textures.c: Shadows Off)
 void vk_exec_mem(uint64_t *staging, int *chunks, uint64_t *vc);  // (exec.c: the staging ring's and vertex cache's bytes)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 // The devices that can run the game (Vulkan 1.1; one per name, in the driver's order) and which of them runs it (-1:
