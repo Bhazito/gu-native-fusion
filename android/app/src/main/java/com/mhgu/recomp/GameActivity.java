@@ -86,6 +86,8 @@ public class GameActivity extends SDLActivity {
         if (hasFocus) {
             hideGameFromAccessibility();
             unbufferedControllerDispatch();
+            // (the notification shade, a dialog of the system's, a call's screen: back from it, the bars hidden again)
+            barsHandler.postDelayed(() -> hideBarsIfShown("the focus back"), 300);
         }
     }
 
@@ -267,13 +269,6 @@ public class GameActivity extends SDLActivity {
     protected void onPause() {
         barsHandler.removeCallbacks(barsCheck);
         super.onPause();
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        // (the notification shade, a dialog of the system's, a call's screen: back from it, the bars hidden again)
-        if (hasFocus) barsHandler.postDelayed(() -> hideBarsIfShown("the focus back"), 300);
     }
 
     // ---- (fix1208) the system bars hidden again after a notification
