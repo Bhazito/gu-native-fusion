@@ -126,7 +126,8 @@ final class Diag {
                 StringWriter s = new StringWriter();
                 PrintWriter w = new PrintWriter(s);
                 w.println("Java crash, " + stamp(System.currentTimeMillis()) + ", " + versionName(app) + ", process "
-                          + processName(app) + ", thread \"" + thread.getName() + "\":");
+                          + processName(app) + ", thread \"" + thread.getName() + "\""
+                          + (sensorThreadBug(thread, error) ? " (Android's controller sensor thread: only it ended, the game went on)" : "") + ":");
                 error.printStackTrace(w);
                 w.flush();
                 File f = new File(AppHome.home(app), CRASH_FILE);
@@ -137,8 +138,22 @@ final class Diag {
                 Log.e(TAG, s.toString());
             } catch (Throwable ignored) {
             }
+            // (fix1208) Android's own input device sensor thread (a controller's gyro and accelerometer, which SDL asks
+            // for) dies when a controller goes away while it looks the device up: InputDeviceSensorManager reads
+            // InputDevice.getDevice(id), null by then, and the whole game closed with it (a player's XX, a PS4 pad).
+            // That thread only feeds the controllers' motion sensors: it is let end, noted above, and the game goes on.
+            if (sensorThreadBug(thread, error)) return;
             if (previous != null) previous.uncaughtException(thread, error);
         });
+    }
+
+    /** Android's InputDeviceSensorManager on its "SensorThread" reading a device that is gone (above). */
+    static boolean sensorThreadBug(Thread thread, Throwable error) {
+        if (!(error instanceof NullPointerException) || !"SensorThread".equals(thread.getName())) return false;
+        for (StackTraceElement e : error.getStackTrace()) {
+            if (e.getClassName().endsWith("InputDeviceSensorManager")) return true;
+        }
+        return false;
     }
 
     private static void noteVersion(Context c) {
