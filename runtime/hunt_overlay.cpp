@@ -1704,11 +1704,18 @@ void map_draw(ImDrawList *dl, ImVec2 c, float R, const decltype(HuntView::map) &
     glow(dl, c, R * 1.22f, R * 1.22f, 0, 0, 0, .40f);
     dl->AddCircleFilled(c, R, rgba(28, 22, 16, .92f), 72);
     char rel[64];
-    std::snprintf(rel, sizeof rel, "map/HD_map_%02ddn_BM_NOMIP.tex", m.id);
-    GameSheet *g = game_sheet(rel);
+    GameSheet *g = nullptr;
+    float half = .21f;
+    if (m.area >= 0) {  // (the area's own picture, which the positions are each area's own for; else the whole map's)
+        std::snprintf(rel, sizeof rel, "map/HD_m%02da%02ddn_BM_NOMIP.tex", m.id, m.area);
+        if ((g = game_sheet(rel))) half = .30f;
+    }
+    if (!g) {
+        std::snprintf(rel, sizeof rel, "map/HD_map_%02ddn_BM_NOMIP.tex", m.id);
+        g = game_sheet(rel);
+    }
     if (g) {
         // a window .42 of the picture wide lies round the hunter, kept inside the picture at its edges
-        const float half = .21f;
         const float cu = std::clamp(m.u, half, 1.f - half), cv = std::clamp(m.v, half, 1.f - half);
         const ImVec2 q0(c.x - R * .97f, c.y - R * .97f), q1(c.x + R * .97f, c.y + R * .97f);
         dl->AddImageRounded(g->tex->GetTexRef(), q0, q1, ImVec2(cu - half, cv - half), ImVec2(cu + half, cv + half), rgba(255, 255, 255, .97f), R * .97f);
@@ -1725,15 +1732,15 @@ void map_draw(ImDrawList *dl, ImVec2 c, float R, const decltype(HuntView::map) &
         dl->AddTriangleFilled(rot(0, -9), rot(5.5f, 6.5f), rot(0, 3), rgba(226, 104, 44, 1.f));
     }
     // fog toward the rim: the edge sinks into the dark, as the map's range does
-    for (int i = 0; i < 12; i++) {
-        const float f = i / 11.f;
+    for (int i = 0; i < 6; i++) {
+        const float f = i / 5.f;
         dl->AddCircle(c, R * (.985f - f * .26f), rgba(20, 14, 8, .55f * (1.f - f) * (1.f - f)), 72, R * .05f);
     }
     // the vignette: a soft red from the rim inward, stronger and breathing while a monster has noticed him
     const float vig = m.combat ? .62f * breath : 0.f;
     if (vig > 0.f)
-        for (int i = 0; i < 16; i++) {
-            const float f = i / 15.f;
+        for (int i = 0; i < 8; i++) {
+            const float f = i / 7.f;
             dl->AddCircle(c, R * (.985f - f * .34f), rgba(214, 20, 24, vig * (1.f - f) * (1.f - f)), 72, R * .05f);
         }
     // the rim: a dark outer line, a light one, and a fine inner one

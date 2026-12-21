@@ -693,7 +693,7 @@ void hunt_note_file(const char *path) {
     if (area >= 0) g_map_area_file = area;
 }
 static void map_update(HuntView *v, uint64_t now) {
-    static float box[100][4];  // per map: min/max of the east and south seen
+    static float box_[100][16][4];  // per map and area: min/max of the east and south seen (the game's positions are each area's own)
     static float px, pz, dir_x, dir_z, heading;
     static uint64_t log_next, combat_until;
     memset(&v->map, 0, sizeof v->map);
@@ -704,7 +704,8 @@ static void map_update(HuntView *v, uint64_t now) {
     uint32_t be = LD32(hunter + 0x190), bs = LD32(hunter + 0x198);
     memcpy(&e, &be, 4), memcpy(&so, &bs, 4);
     if (!(fabsf(e) < 20000.f && fabsf(so) < 20000.f)) return;
-    float *b = box[g_map_file];
+    const int ar = g_map_area_file >= 0 && g_map_area_file < 16 ? g_map_area_file : 0;
+    float *b = box_[g_map_file][ar];
     if (b[0] == 0.f && b[1] == 0.f && b[2] == 0.f && b[3] == 0.f) b[0] = b[1] = e, b[2] = b[3] = so;
     b[0] = fminf(b[0], e), b[1] = fmaxf(b[1], e), b[2] = fminf(b[2], so), b[3] = fmaxf(b[3], so);
     const float dx = e - px, dz = so - pz;
@@ -718,7 +719,7 @@ static void map_update(HuntView *v, uint64_t now) {
     bool fight = false;
     for (int i = 0; i < v->nbar; i++) fight = fight || (v->bar[i].here && (v->bar[i].state & HUNT_ST_RAGE));
     if (fight || v->nnum) combat_until = now + 8000000000ull;
-    v->map.ok = true, v->map.id = g_map_file;
+    v->map.ok = true, v->map.id = g_map_file, v->map.area = g_map_area_file;
     v->map.u = fminf(fmaxf(.5f + (e - cx) / sx, 0.f), 1.f), v->map.v = fminf(fmaxf(.5f + (so - cz) / sz, 0.f), 1.f);
     v->map.heading = heading, v->map.combat = now < combat_until;
     if (now >= log_next) {
