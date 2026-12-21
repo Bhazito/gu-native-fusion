@@ -617,6 +617,39 @@ bool vk_gpu_powervr(void) {
     return v > 0;
 }
 
+// A Huawei Maleoon (its vendor id; its driver says it is Arm's): its compiler crashed building pipelines on three workers
+// at once in the MH4U port (a Maleoon 910 on driver B236: a SIGSEGV in libbishenggpucompiler, at 0:46 and at 3:44 into two
+// sessions; Discord, MH4U 1.0.2.5). Here it gets a PowerVR's one compile at a time on one worker, and nothing else of
+// a PowerVR's. MHGU_VK_MALEOON=1 / 0 says so for a test.
+bool vk_gpu_maleoon(void) {
+    static int v = -1;
+    if (v < 0 && g_vk.props.deviceName[0]) {
+        const char *e = getenv("MHGU_VK_MALEOON");
+        v = e ? atoi(e) != 0 : g_vk.props.vendorID == 0x19E5 || strstr(g_vk.props.deviceName, "Maleoon") != NULL;
+    }
+    return v > 0;
+}
+
+// A PowerVR Rogue (GE8320 on a Helio P22 or P35, driver 1.11@5425693): vkQueueSubmit -2 four times in a row and FATAL,
+// its driver saying "RGXQueueTransfer failed (PVRSRV_ERROR_NOT_SUPPORTED)" for a copy ("Sub-command type 3"), at 0:38 to
+// 6 minutes into every session of two players (Discord: 1572650372432924723, 1575895010056994928, 1577864221000081539,
+// 1573265536006225991; 1.0.1.1 and 1.0.2). In the logs that show it, the submission before had given back 150 MB of the
+// vertex cache's idle ranges (280 to 320 of them) and a staging chunk in one turn. Why that driver refuses a copy then is
+// not known, and no phone here has that GPU: there the trims give idle memory back a little at a time (the vertex cache
+// VC_PVR_STEP, the staging ring one chunk, a turn every 2 s, exec.c), never all at once, unless a submission was refused
+// for memory (submit_again: all of it, as before). MHGU_VK_PVR_TRIM=0: as before there; =1: so on any GPU (a test aid).
+bool vk_pvr_gentle_trim(void) {
+    static int v = -1;
+    if (v < 0) {
+        if (!g_vk.props.deviceName[0]) return false;  // (no device chosen yet)
+        const char *e = getenv("MHGU_VK_PVR_TRIM");
+        v = e ? atoi(e) != 0 : vk_gpu_powervr() && strstr(g_vk.props.deviceName, "Rogue") != NULL;
+        if (v) LOG("[vk] %s: idle staging and vertex cache memory goes back a little at a time%s\n", g_vk.props.deviceName,
+                   e ? " (MHGU_VK_PVR_TRIM)" : "");
+    }
+    return v > 0;
+}
+
 #ifdef VOLK_H_
 static pthread_mutex_t compiler_lock = PTHREAD_MUTEX_INITIALIZER;
 static PFN_vkCreateShaderModule drv_create_module;
@@ -683,13 +716,14 @@ PFN_vkGetDeviceProcAddr vk_device_proc_addr(void) {
 
 static void one_compiler_install(void) {
 #ifdef VOLK_H_
-    if (!vk_gpu_powervr() || drv_create_graphics) return;
+    if (!(vk_gpu_powervr() || vk_gpu_maleoon()) || drv_create_graphics) return;
     drv_create_module = vkCreateShaderModule, vkCreateShaderModule = one_create_module;
     drv_create_graphics = vkCreateGraphicsPipelines, vkCreateGraphicsPipelines = one_create_graphics;
     drv_create_compute = vkCreateComputePipelines, vkCreateComputePipelines = one_create_compute;
     drv_cache_data = vkGetPipelineCacheData, vkGetPipelineCacheData = one_cache_data;
-    LOG("[vk] PowerVR: one shader / pipeline build at a time, on one worker (its compiler crashed building several at once)%s\n",
-        strstr(g_vk.props.deviceName, "PowerVR") ? "" : " (MHGU_VK_POWERVR)");
+    LOG("[vk] %s: one shader / pipeline build at a time, on one worker (its compiler crashed building several at once)%s\n",
+        vk_gpu_powervr() ? "PowerVR" : "Maleoon",
+        strstr(g_vk.props.deviceName, "PowerVR") || strstr(g_vk.props.deviceName, "Maleoon") ? "" : " (a test's variable)");
 #endif
 }
 

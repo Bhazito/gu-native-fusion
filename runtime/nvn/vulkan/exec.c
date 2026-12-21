@@ -273,7 +273,8 @@ void vk_lost_upload(bool image, uint64_t bytes, uint32_t w, uint32_t h, int fmt)
     if ((uint64_t)w * h > (uint64_t)r->big_w * r->big_h) r->big_w = w, r->big_h = h, r->big_fmt = fmt;
 }
 void vk_lost_window_pass(uint32_t w, uint32_t h, int fmt) { lost_pass(w, h, (VkFormat)fmt, 1, (VkFormat)-1, 1); }
-static void lost_report(const char *where);
+static void lost_report_as(const char *what, const char *where);
+#define lost_report(where) lost_report_as("device lost", where)
 volatile int g_fake_lost;  // (test) MHGU_CONTROL "devicelost": the next submission with a pass says the device was lost
 
 // Depth (and stencil) copies: whether the GPU can copy that format at all (textures.c depth_format: a driver may lack it,
@@ -520,6 +521,9 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal) {
     if (g_fake_lost && sr == VK_SUCCESS && s->main_begun && lost_rec[cur_sub].passes) sr = VK_ERROR_DEVICE_LOST;  // (test: "devicelost")
     if (sr != VK_SUCCESS) {
         if (sr == VK_ERROR_DEVICE_LOST) lost_report("vkQueueSubmit");
+        // (a PowerVR GE8320's -2 after 4 tries, its driver's "RGXQueueTransfer ... NOT_SUPPORTED" for a copy: the same
+        // report says what that submission and the ones before it held, its copies and uploads too)
+        if (sr == VK_ERROR_OUT_OF_DEVICE_MEMORY || sr == VK_ERROR_OUT_OF_HOST_MEMORY) lost_report_as("submission refused", "vkQueueSubmit");
         FATAL("vkQueueSubmit(g_vk.queue, 1, &si, fence) failed: %d (%s:%d)\n", sr, __FILE__, __LINE__);
     }
     if (HITCH_ON) hitch_add(HC_SUBMIT, plat_now_ns() - t0, 0);
@@ -572,13 +576,13 @@ static void lost_logcat(void) {
 // of Android 10 (1.1.87, #160, #191) retires a batch that faulted, its fence signalled, and refuses the next submission
 // (KGSL's EPROTO: "the context faulted before"), so 0.1.9.1's report named only that next one, an empty submission.
 #define LOST_FINISHED 4
-static void lost_report(const char *where) {
+static void lost_report_as(const char *what, const char *where) {
     static _Atomic int once;
     if (atomic_exchange(&once, 1)) return;
     uint64_t done = g_vk.has_timeline ? 0 : atomic_load(&fence_done), last = submit_seq + 1;
     if (g_vk.has_timeline && vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &done) != VK_SUCCESS) done = 0;
-    LOG("[vk] device lost (%s): submission %llu was being submitted, %llu known finished; the last finished and the work since:\n",
-        where, (unsigned long long)last, (unsigned long long)done);
+    LOG("[vk] %s (%s): submission %llu was being submitted, %llu known finished; the last finished and the work since:\n",
+        what, where, (unsigned long long)last, (unsigned long long)done);
     uint64_t first = last >= SUBS ? last - SUBS + 1 : 1;
     if (done >= LOST_FINISHED && done + 1 - LOST_FINISHED > first) first = done + 1 - LOST_FINISHED;
     for (uint64_t q = first; q <= last; q++) {
@@ -855,7 +859,8 @@ static void staging_trim(void) {
     next = now + 1000000000ull;
     uint64_t done = vk_completed_seq(), freed = 0, idle = trim_now ? 0 : memory_short(now) ? 2000000000ull : STAGING_IDLE_NS;
     int n = 0;
-    for (int i = nchunks - 1; i >= 0 && nchunks > 1; i--) {
+    const int most = trim_now || !vk_pvr_gentle_trim() ? nchunks : 1;  // (a PowerVR: one chunk a turn, vk_pvr_gentle_trim)
+    for (int i = nchunks - 1; i >= 0 && nchunks > 1 && n < most; i--) {
         Chunk *c = &chunks[i];
         if (i == active || c->seq > done || now - c->picked_ns < idle) continue;
         freed += c->size, n++;
@@ -870,7 +875,8 @@ static void staging_trim(void) {
         nchunks--;
     }
     static int nlog;
-    if (n && nlog++ < 6) LOG("[vk] staging: %d idle chunk(s) given back (%llu MB), %d kept\n", n, (unsigned long long)(freed >> 20), nchunks);
+    if (n && nlog++ < (vk_pvr_gentle_trim() ? 200 : 6))
+        LOG("[vk] staging: %d idle chunk(s) given back (%llu MB), %d kept\n", n, (unsigned long long)(freed >> 20), nchunks);
 #endif
 }
 
@@ -1129,7 +1135,9 @@ void vk_exec_mem(uint64_t *staging, int *nstaging, uint64_t *vc) {
 static void vc_drop(VcEnt *e);
 
 // (phones, every 2 s from vk_submit_extra) entries no submission used in the last VC_IDLE_NS go: their buffers are
-// destroyed once the submissions that used them are done (vk_defer_buffer)
+// destroyed once the submissions that used them are done (vk_defer_buffer). On a PowerVR at most VC_PVR_STEP a turn, the
+// least recently used first (vk_pvr_gentle_trim).
+#define VC_PVR_STEP (24ull << 20)
 static void vc_trim(void) {
 #ifdef __ANDROID__
     static uint64_t next, hist_t[16], hist_seq[16];
@@ -1145,12 +1153,21 @@ static void vc_trim(void) {
         if (now - hist_t[i] >= idle && hist_seq[i] > before) before = hist_seq[i];
     uint64_t freed = 0;
     int n = 0;
-    if (before && vc_bytes)
+    if (before && vc_bytes && !trim_now && vk_pvr_gentle_trim()) {
+        while (freed < VC_PVR_STEP) {  // (the least recently used idle entry, again and again)
+            int lru = -1;
+            for (int i = 0; i < VC_TAB; i++)
+                if (vc_tab[i].buf && vc_tab[i].used_seq < before && (lru < 0 || vc_tab[i].used_seq < vc_tab[lru].used_seq)) lru = i;
+            if (lru < 0) break;
+            freed += vc_tab[lru].size, n++, vc_drop(&vc_tab[lru]);
+        }
+    } else if (before && vc_bytes)
         for (int i = 0; i < VC_TAB; i++)
             if (vc_tab[i].buf && vc_tab[i].used_seq < before) freed += vc_tab[i].size, n++, vc_drop(&vc_tab[i]);
     static int nlog;
-    if (n && nlog++ < 6) LOG("[vk] vertex cache: %d idle range(s) dropped (%llu MB), %llu MB kept\n", n, (unsigned long long)(freed >> 20),
-                             (unsigned long long)(vc_bytes >> 20));
+    if (n && nlog++ < (vk_pvr_gentle_trim() ? 200 : 6))
+        LOG("[vk] vertex cache: %d idle range(s) dropped (%llu MB), %llu MB kept\n", n, (unsigned long long)(freed >> 20),
+            (unsigned long long)(vc_bytes >> 20));
     // (over the budget, VC_HOT_FRAMES: back under it, least recently used first, with what the frames no longer draw from)
     uint64_t over_freed = 0;
     while (vc_bytes > VC_BUDGET) {
@@ -1321,11 +1338,11 @@ static JobQueue translate_q = {NULL, NULL, NULL, NULL, PTHREAD_MUTEX_INITIALIZER
 
 // The compile workers (SPIR-V, modules, pipelines): 3. A desktop has cores to spare: half its logical processors, 3 to
 // 6, so a burst of new pipelines ends sooner; on Windows below the game's threads' priority, so they don't compete.
-// A PowerVR: one, its driver compiling one thing at a time anyway (device.c one_compiler_install).
+// A PowerVR or a Maleoon: one, its driver compiling one thing at a time anyway (device.c one_compiler_install).
 static int compile_workers(void) {
     const char *e = getenv("MHGU_COMPILE_WORKERS");
     if (e && atoi(e) > 0) return atoi(e) < 16 ? atoi(e) : 16;
-    if (vk_gpu_powervr()) return 1;
+    if (vk_gpu_powervr() || vk_gpu_maleoon()) return 1;
 #ifdef __ANDROID__
     return 3;
 #else
