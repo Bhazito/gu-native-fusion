@@ -729,7 +729,17 @@ static bool pad_is_real(SDL_Gamepad *p) {
     const char *name = SDL_GetGamepadName(p);
     if (!name) return true;  // (no name: SDL still maps it as a gamepad)
     for (unsigned i = 0; i < sizeof not_pads / sizeof *not_pads; i++)
-        if (SDL_strcasestr(name, not_pads[i])) return false;
+        if (SDL_strcasestr(name, not_pads[i])) {
+            // (fix1208) a "... Consumer Control" device with a controller's sticks and its four face buttons is the
+            // controller itself: a GamePadPlus V3 (1949:0402) presents itself so, and its player found no controller in the
+            // settings and the touch controls over the game. The name decides only for the rest (media keys have no sticks)
+            if (strcmp(not_pads[i], "consumer control")) return false;
+            SDL_Joystick *j = SDL_GetGamepadJoystick(p);
+            return j && SDL_GetNumJoystickAxes(j) >= 2 && SDL_GamepadHasAxis(p, SDL_GAMEPAD_AXIS_LEFTX) &&
+                   SDL_GamepadHasAxis(p, SDL_GAMEPAD_AXIS_LEFTY) && SDL_GamepadHasButton(p, SDL_GAMEPAD_BUTTON_SOUTH) &&
+                   SDL_GamepadHasButton(p, SDL_GAMEPAD_BUTTON_EAST) && SDL_GamepadHasButton(p, SDL_GAMEPAD_BUTTON_WEST) &&
+                   SDL_GamepadHasButton(p, SDL_GAMEPAD_BUTTON_NORTH);
+        }
     return true;
 }
 
@@ -1390,6 +1400,24 @@ static void input_report(void) {
         const char *nl = strchr(p, '\n');
         int n = nl ? (int)(nl - p) : (int)strlen(p);
         LOG("%.*s\n", n, p);
+        // (fix1208) a controller in its keyboard mode (GameActivity.inputReport, once a device): the player is told what to do
+        static const char kb_mode[] = "[input] keyboard mode: device ";
+        if (n > (int)sizeof kb_mode && !strncmp(p, kb_mode, sizeof kb_mode - 1)) {
+            const char *q1 = memchr(p, '"', (size_t)n), *q2 = q1 ? memchr(q1 + 1, '"', (size_t)(n - (q1 + 1 - p))) : NULL;
+            char who[96] = "";
+            if (q1 && q2) snprintf(who, sizeof who, "%.*s", (int)(q2 - q1 - 1), q1 + 1);
+            bool es = config_language() == 1;
+            char text[480];
+            snprintf(text, sizeof text,
+                     es ? "%s manda teclas de teclado: está en su modo teclado y el juego lee solo algunos de sus botones. Pásalo "
+                          "a su modo mando (Android), en muchos un botón mantenido junto con otro (mira su manual), o asigna sus "
+                          "teclas en el engranaje, Controles, Teclado y ratón, Asignación de teclas."
+                        : "%s sends a keyboard's keys: it is in its keyboard mode, and the game reads only some of its buttons. "
+                          "Switch it to its controller (Android) mode, often a button held with another (see its manual), or "
+                          "bind its keys under the gear, Controls, Keyboard and mouse, Keybinds.",
+                     who[0] ? who : es ? "Tu mando" : "Your controller");
+            overlay_notice(es ? "Mando en modo teclado" : "Controller in keyboard mode", text);
+        }
         p += n + (nl != NULL);
     }
     if (t) (*env)->ReleaseStringUTFChars(env, s, t);
