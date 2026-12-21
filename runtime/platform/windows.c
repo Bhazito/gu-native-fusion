@@ -414,6 +414,17 @@ void plat_fatal_notice_why(const char *why) {
     else if (why && !strcmp(why, "file_cut"))  // (hle/abort.c: whoever has the log, as the memory's)
         box("The game stopped: one of its files is shorter than it should be, or damaged (cut short when it was copied). Copy the "
             "romfs folder again; Verify game files (System, Your game) names the file. The details are in log.txt.", true);
+    else if (why && !strncmp(why, "null_call", 9))  // (dispatch.c null_call_note: "no function at 0")
+        box(!strcmp(why, "null_call_cut")
+                ? "The game stopped: some of its files are cut short or empty (the copy didn't finish). Copy the romfs folder "
+                  "again; Verify game files (System, Your game) names them. log.txt names the first one."
+                : !strcmp(why, "null_call_mods")
+                ? "The game stopped: it tried to use something it had loaded that isn't there, most likely a file a mod or a "
+                  "Forge plugin asks for (missing, or the mod made for another version). Turn the mods off and start again, "
+                  "then turn them on one at a time. log.txt names the files the game read last."
+                : "The game stopped: it tried to use something it had loaded that isn't there, most likely a file of the game's "
+                  "that is missing or damaged. Verify game files (System, Your game) checks them. log.txt names the files the "
+                  "game read last.", true);
     else if (g_own_log) box("The game stopped because of an error. The details are in log.txt, next to MHGU.exe.", true);
 }
 

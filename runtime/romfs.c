@@ -682,8 +682,41 @@ bool romfs_incomplete(double *gb, int *empty) {
     return g_short_gb > 0;
 }
 
+static const char *const *g_overlays;  // (romfs_mods: the mod folders over the game's image, mods_romfs_layers's copies)
+static int g_noverlays;
+
 bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays) {
+    g_overlays = overlays, g_noverlays = noverlays;
     return build(&g_main, base_dir, overlays, noverlays, true);
+}
+
+int romfs_mods(const char **out, int max) {
+    int n = 0;
+    for (int i = 0; g_overlays && i < g_noverlays && n < max; i++) out[n++] = g_overlays[i];
+    return n;
+}
+
+// (fix1208) the game image's files read last, a ring (romfs_image_read; a pointer store per read of another file): what a
+// crash's report names when the game called a function that wasn't loaded ("no function at 0", dispatch.c)
+#define LAST_READS 6
+static File *_Atomic g_last_read[LAST_READS];
+static _Atomic unsigned g_last_reads;
+
+static void note_read(File *f) {
+    unsigned n = atomic_load_explicit(&g_last_reads, memory_order_relaxed);
+    if (n && atomic_load_explicit(&g_last_read[(n - 1) % LAST_READS], memory_order_relaxed) == f) return;
+    n = atomic_fetch_add_explicit(&g_last_reads, 1, memory_order_relaxed);
+    atomic_store_explicit(&g_last_read[n % LAST_READS], f, memory_order_relaxed);
+}
+
+int romfs_last_reads(const char **out, int max) {
+    unsigned n = atomic_load(&g_last_reads);
+    int k = 0;
+    for (unsigned i = 0; i < LAST_READS && i < n && k < max; i++) {
+        File *f = atomic_load(&g_last_read[(n - 1 - i) % LAST_READS]);
+        if (f) out[k++] = f->rpath;
+    }
+    return k;
 }
 
 RomfsImage *romfs_image_open(const char *dir) {
@@ -806,6 +839,7 @@ uint64_t romfs_image_read(const RomfsImage *im, uint8_t *dst, uint64_t off, uint
             int i = file_at(im, rel);
             File *f = i >= 0 ? im->files[i] : NULL;
             if (f && rel < f->data_off + f->size) {
+                if (im == &g_main) note_read(f);
                 uint64_t in = rel - f->data_off, avail = f->size - in;
                 if (n > avail) n = avail;
                 int64_t r = read_file(f, dst + done, in, n);
