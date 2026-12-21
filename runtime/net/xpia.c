@@ -505,7 +505,9 @@ static void chat_write(Cpu *c) {
             for (int k = 0; k < 40; k++) nm[k] = (char)LD8(m + 0xa + k);
             for (int k = 0; k < 120; k++) tx[k] = (char)LD8(m + CHAT_TEXT + k);
             nm[40] = tx[120] = 0;
-            LOG("[xplay] chat out: attr %u group %u speaker \"%s\" text \"%s\"\n", LD8(m + 8), LD8(m + 9), nm, tx);
+            LOG("[xplay] chat out: attr %u group %u, a text of %d characters (not logged)\n", LD8(m + 8), LD8(m + 9),
+                (int)strlen(tx));
+            (void)nm;
         }
     }
     fnhook_call_original(c, FN_CHAT_WRITE);
