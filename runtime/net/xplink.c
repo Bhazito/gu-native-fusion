@@ -30,6 +30,7 @@ typedef int xsock;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "xplink.h"
 
@@ -52,11 +53,12 @@ enum { L_HELLO = 1, L_WELCOME, L_JOIN, L_LEAVE, L_DATA, L_BYE, L_FULL, L_PING };
 #define EVQ 64
 #define LINK_VERSION 2
 // A link's life: each end sends something (a PING when it has nothing else) at least every LINK_PING_MS, and a link
-// that brings nothing for LINK_DEAD_MS is gone (a phone whose Wi-Fi or battery went, with no FIN; a minute, as the hub
-// server allows, so a phone Android holds a while in the background stays); a frame that can't be sent in
-// SEND_TIMEOUT_MS ends the link too. A connection says HELLO within HELLO_MS.
+// that brings nothing for LINK_DEAD_MS is gone (a phone whose Wi-Fi or battery went, with no FIN; 30 s since 1.0.2.7,
+// a minute before: the other players' games waited that long for a player who was gone, the owner's 20-30 s; the
+// pings come from the link's own thread, so a phone Android holds in the background a while still sends them); a frame
+// that can't be sent in SEND_TIMEOUT_MS ends the link too. A connection says HELLO within HELLO_MS.
 #define LINK_PING_MS 5000
-#define LINK_DEAD_MS 60000
+#define LINK_DEAD_MS 30000
 #define SEND_TIMEOUT_MS 8000
 #define HELLO_MS 8000
 // (host) Links being set up (no HELLO yet), from the LAN and through the server each, from one LAN address, and links
@@ -265,6 +267,33 @@ static int frame_recv(xsock s, uint8_t *type, uint8_t *buf, uint32_t cap) {  // 
     if (!recv_all(s, &size, 4) || size < 1 || size > cap + 1 || !recv_all(s, type, 1)) return -1;
     return recv_all(s, buf, size - 1) ? (int)size - 1 : -1;
 }
+// (1.0.2.7) The server's name, looked up within RESOLVE_MS: getaddrinfo has no time limit of its own (a DNS server that
+// went quiet on mobile data held a lookup a minute and more), and a search asks from the game's own thread (xpl_list, from
+// the game's hook), so the lookup runs on a thread of its own and an answer that comes later is dropped. The last good
+// address of the name is used when a lookup fails or is late (a dynamic-DNS name, a DNS that hiccups).
+#define RESOLVE_MS 4000
+typedef struct { char host[128]; struct in_addr a; int ok, done, refs; } XLookup;
+static pthread_mutex_t rs_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t rs_cv = PTHREAD_COND_INITIALIZER;
+static char rs_last_host[128];
+static struct in_addr rs_last;
+static void *lookup_thread(void *arg) {
+    XLookup *q = arg;
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_INET;
+    int ok = !getaddrinfo(q->host, NULL, &hints, &res) && res;
+    struct in_addr a;
+    memset(&a, 0, sizeof a);
+    if (ok) a = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+    if (res) freeaddrinfo(res);
+    pthread_mutex_lock(&rs_mu);
+    q->ok = ok, q->a = a, q->done = 1;
+    if (ok) snprintf(rs_last_host, sizeof rs_last_host, "%s", q->host), rs_last = a;
+    pthread_cond_broadcast(&rs_cv);
+    if (--q->refs == 0) free(q);
+    pthread_mutex_unlock(&rs_mu);
+    return NULL;
+}
 static bool resolve(const char *text, struct sockaddr_in *out) {
     char host[128];
     int port = 39510;
@@ -275,12 +304,28 @@ static bool resolve(const char *text, struct sockaddr_in *out) {
     out->sin_family = AF_INET;
     out->sin_port = htons((uint16_t)port);
     if (inet_pton(AF_INET, host, &out->sin_addr) == 1) return true;
-    struct addrinfo hints = {0}, *res = NULL;
-    hints.ai_family = AF_INET;
-    if (getaddrinfo(host, NULL, &hints, &res) || !res) return false;
-    out->sin_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
-    freeaddrinfo(res);
-    return true;
+    XLookup *q = calloc(1, sizeof *q);
+    if (!q) return false;
+    snprintf(q->host, sizeof q->host, "%s", host);
+    q->refs = 2;
+    pthread_t th;
+    if (pthread_create(&th, NULL, lookup_thread, q)) { free(q); return false; }
+    pthread_detach(th);
+    struct timespec dl;
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += RESOLVE_MS / 1000;
+    dl.tv_nsec += (long)(RESOLVE_MS % 1000) * 1000000;
+    if (dl.tv_nsec >= 1000000000) dl.tv_sec++, dl.tv_nsec -= 1000000000;
+    pthread_mutex_lock(&rs_mu);
+    while (!q->done && pthread_cond_timedwait(&rs_cv, &rs_mu, &dl) != ETIMEDOUT) {}
+    bool ok = q->done && q->ok, late = !q->done, cached = false;
+    if (ok) out->sin_addr = q->a;
+    else if (!strcmp(rs_last_host, host)) out->sin_addr = rs_last, ok = cached = true;
+    if (--q->refs == 0) free(q);
+    pthread_mutex_unlock(&rs_mu);
+    if (cached) XLOG("[xplay] %s: the name lookup %s: its last known address is used\n", host, late ? "is late" : "failed");
+    else if (!ok) XLOG("[xplay] %s: the name lookup %s\n", host, late ? "took over 4 s" : "found no address");
+    return ok;
 }
 static xsock connect_addr(const struct sockaddr_in *a, int timeout_ms) {
     net_init();
