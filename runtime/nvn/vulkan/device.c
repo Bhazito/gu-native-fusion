@@ -749,6 +749,19 @@ static const char *vendor_name(uint32_t v) {
     }
 }
 
+// (fix1208) The driver that made cache/vk_pipelines.bin, as a stamp: the vendor, the device, the whole pipeline cache UUID,
+// the driver's version, id, name and build text. The file begins with "MHGUVKPC" and the stamp, the driver's blob after
+// them; one of another driver (or of 1.0.2.6, which wrote the blob alone) is deleted at start, never given to the driver.
+// (Players back on the system's driver after one of their own got the error screen until they deleted the driver's cache
+// by hand, Discord 1579950869414420501: a blob whose header matches the device can come from another build of the
+// driver, and a driver may fail on it rather than refuse it.)
+static uint64_t pcache_stamp;
+static void pcache_stamp_mix(const void *data, size_t n) {
+    const unsigned char *p = data;
+    for (size_t i = 0; i < n; i++) pcache_stamp = (pcache_stamp ^ p[i]) * 0x100000001b3ull;
+}
+static const char PCACHE_MAGIC[8] = {'M', 'H', 'G', 'U', 'V', 'K', 'P', 'C'};
+
 static void log_device_info(VkExtensionProperties *ep, uint32_t ne) {
     const VkPhysicalDeviceProperties *p = &g_vk.props;
     uint32_t v = p->driverVersion;
@@ -769,6 +782,19 @@ static void log_device_info(VkExtensionProperties *ep, uint32_t ne) {
     bool have_drv = p->apiVersion >= VK_API_VERSION_1_2 || has_ext(ep, ne, "VK_KHR_driver_properties");
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = have_drv ? &drv : NULL};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+    {   // (the pipeline cache's stamp: pcache_stamp above)
+        const uint32_t numbers[4] = {p->vendorID, p->deviceID, p->driverVersion, p->apiVersion};
+        pcache_stamp = 0xcbf29ce484222325ull;
+        pcache_stamp_mix(numbers, sizeof numbers);
+        pcache_stamp_mix(p->pipelineCacheUUID, VK_UUID_SIZE);
+        if (have_drv) {
+            const uint32_t id = (uint32_t)drv.driverID;
+            pcache_stamp_mix(&id, sizeof id);
+            pcache_stamp_mix(drv.driverName, strnlen(drv.driverName, sizeof drv.driverName));
+            pcache_stamp_mix("|", 1);
+            pcache_stamp_mix(drv.driverInfo, strnlen(drv.driverInfo, sizeof drv.driverInfo));
+        }
+    }
     if (have_drv)
         LOG("[vk] driver: id %d, \"%.*s\", \"%.*s\", conformance %u.%u.%u.%u\n", (int)drv.driverID,
             (int)sizeof drv.driverName, drv.driverName, (int)sizeof drv.driverInfo, drv.driverInfo, drv.conformanceVersion.major,
@@ -1076,6 +1102,19 @@ static void create_device(void) {
         if (fread(data, 1, sz, fp) != sz) sz = 0;
         fclose(fp);
     }
+    const char *other = NULL;  // (a file the driver never gets: pcache_stamp)
+    if (sz) {
+        uint64_t stamp = 0;
+        if (sz >= 16) memcpy(&stamp, (const char *)data + 8, 8);
+        if (sz < 16 || memcmp(data, PCACHE_MAGIC, 8)) other = "of an older version of the app";
+        else if (stamp != pcache_stamp) other = "of another driver";
+        if (other) {
+            sz = 0;
+            remove("cache/vk_pipelines.bin");
+        } else {
+            memmove(data, (const char *)data + 16, sz - 16), sz -= 16;
+        }
+    }
     VkPipelineCacheCreateInfo pc = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, .initialDataSize = sz, .pInitialData = data};
     bool taken = true;
     if (vkCreatePipelineCache(g_vk.dev, &pc, NULL, &g_vk.pcache) != VK_SUCCESS) {
@@ -1083,8 +1122,10 @@ static void create_device(void) {
         VK_CHECK(vkCreatePipelineCache(g_vk.dev, &pc, NULL, &g_vk.pcache));
     }
     free(data);
-    LOG("[vk] the driver's pipeline cache: %zu KB from the last run%s\n", sz >> 10,
-        !sz ? "" : taken ? "" : " (refused by the driver: begun empty)");
+    LOG("[vk] the driver's pipeline cache: %zu KB from the last run%s%s%s\n", sz >> 10,
+        !sz ? "" : taken ? "" : " (refused by the driver: begun empty)", other ? " (the file was made " : "",
+        other ? (strcmp(other, "of another driver") ? "by an older version: deleted, begun empty)"
+                                                     : "by another driver: deleted, begun empty)") : "");
 }
 
 // (one write at a time: the background, the exit and the compile workers' saves, exec.c pcache_autosave)
@@ -1118,7 +1159,7 @@ static size_t pipeline_cache_write(void) {
         mkdir("cache", 0755);
         FILE *f = fopen("cache/vk_pipelines.bin.tmp", "wb");
         if (f) {
-            bool ok = fwrite(data, 1, sz, f) == sz;
+            bool ok = fwrite(PCACHE_MAGIC, 1, 8, f) == 8 && fwrite(&pcache_stamp, 1, 8, f) == 8 && fwrite(data, 1, sz, f) == sz;
             ok = !fclose(f) && ok;
             if (ok) { remove("cache/vk_pipelines.bin"); rename("cache/vk_pipelines.bin.tmp", "cache/vk_pipelines.bin"); }
             if (ok) kb = (sz >> 10) ? sz >> 10 : 1;
