@@ -446,6 +446,12 @@ const float KNOB = .45f;             // the stick's knob, in its base's radius
 // port's touch.cpp
 const float RUN_ON = 1.6f, RUN_OFF = 1.45f, LOCK_AT = 2.4f, LOCK_R = .42f, LOCK_GRAB = .55f, LOCK_EDGE = .02f;
 const float LOCK_UP = .7f;  // (the thumb's way within about 45 degrees of straight up: the circle shows)
+// (fix1208) A control's R pressed while the run holds R (the stick's rim, its lock, the Run button) is a press of its own
+// for the game: R lets go for RUN_R_GAP and two of the game's frames (at most RUN_R_GAP_MAX), then comes back with the
+// control's. The run's R held through it was no new press: the Long Sword's Valor Sheathe slashes with R from its stance,
+// which the game counts as sheathed, so a thumb past the stick's rim kept R down and R did nothing (gu-native's Discord,
+// "Joystick (auto run) related bug": spamming R did nothing either). Sprinting, it is a short step of the run
+const uint64_t RUN_R_GAP = 50 * 1000000ull, RUN_R_GAP_MAX = 250 * 1000000ull;
 const uint64_t RUN_X_WAIT = 400 * 1000000ull;  // (X pressed: no run's R until this long after, but for X + A in a run
                                                // whose R was held this long already: touch_input)
 // The lock circle's middle, for a stick at (bx, by) of radius r on a screen h high
@@ -1438,6 +1444,11 @@ struct State {
     bool rim;                // the thumb past the rim runs (RUN_ON, down to RUN_OFF)
     uint64_t run_x_until;    // an attack that draws the weapon (X) was pressed: no run's R until then (#151)
     uint64_t run_t0;         // when the run's R began (held since: a sprint going on, which X + A doesn't stop)
+    bool r_own;              // (fix1208) a control's R in the last update (the run's apart)
+    uint64_t r_gap_until;    // (fix1208) a control's R came while the run held R: no R at all until then and two of the
+    uint64_t r_gap_frame;    // game's frames after r_gap_frame (g_present_count), RUN_R_GAP_MAX at most (r_gap_max),
+    uint64_t r_gap_max;      // so that it comes to the game anew; a tap let go meanwhile is owed (r_gap_owed): given
+    bool r_gap_owed;         // as the gap ends, if neither the run nor a control holds R then
     float fx, fy;            // the stick's thumb where it is (the knob stops at the rim)
     bool lock;               // the lock-on is on (hle/mousecam.c turns the hunt camera to the monster)
     uint64_t hunt_ns;        // when the hunt camera last ran (away 10 s: the lock-on goes off)
@@ -3705,7 +3716,25 @@ extern "C" void touch_input(bool pad_connected, bool typing, uint64_t *buttons, 
     if ((*buttons & B(BTN_X)) && !keep) s.run_x_until = now + RUN_X_WAIT;
     s.run = want && (keep || now >= s.run_x_until);
     if (s.run && !ran) s.run_t0 = now;
-    if (s.run) *buttons |= B(BTN_R);
+    const bool r_own = (*buttons & B(BTN_R)) != 0;  // (fix1208: a control's R, RUN_R_GAP)
+    if (r_own && !s.r_own && ran && s.run && !s.r_gap_until) {
+        s.r_gap_until = now + RUN_R_GAP, s.r_gap_frame = g_present_count, s.r_gap_max = now + RUN_R_GAP_MAX;
+        s.r_gap_owed = false;
+        if (dbg) rt_logf("[touch] run: R pressed by a control while the run held it: R let go a moment (a new press)\n");
+    }
+    s.r_own = r_own;
+    bool gap = false;
+    if (s.r_gap_until) {
+        gap = now < s.r_gap_max && (now < s.r_gap_until || g_present_count < s.r_gap_frame + 2);
+        if (gap) {
+            *buttons &= ~B(BTN_R), s.r_gap_owed |= r_own;
+        } else {
+            if (s.r_gap_owed && !r_own && !s.run) pulse(s, B(BTN_R), 100 * MS);  // (a tap let go in the gap: its R)
+            s.r_gap_until = 0, s.r_gap_owed = false;
+            if (dbg) rt_logf("[touch] run: R back after its gap (%llu frames)\n", (unsigned long long)(g_present_count - s.r_gap_frame));
+        }
+    }
+    if (s.run && !gap) *buttons |= B(BTN_R);
     static bool said_x, said_run, said_keep;  // (the log: once a change, what held R said as it lets go too)
     static const char *said_why = "";
     if (dbg && keep && s.run && !said_keep) rt_logf("[touch] run: R kept with X + A (a sprint: the game's R + X + A)\n");
@@ -3730,7 +3759,7 @@ extern "C" bool touch_busy(void) {
         if (f.kind != F_NONE) return true;
     for (const Pulse &p : s.pulse)
         if (p.until > now) return true;
-    if (s.stick_on || s.run || s.run_lock || s.run_free || s.lock || s.bar_open || s.edit || s.edit_request || s.pinch)
+    if (s.stick_on || s.run || s.run_lock || s.run_free || s.r_gap_until || s.lock || s.bar_open || s.edit || s.edit_request || s.pinch)
         return true;
     if (s.held || s.tapped || s.pad_held || s.cam_dx != 0 || s.cam_dy != 0 || s.smooth_x != 0 || s.smooth_y != 0 || g_tap_due)
         return true;
