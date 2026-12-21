@@ -126,6 +126,8 @@ struct CtlBits {
     uint64_t operator>>(int c) const { return c >= 0 && c < 128 ? w[c >> 6] >> (c & 63) : 0; }
     CtlBits operator~() const { return {{~w[0], ~w[1]}}; }
     CtlBits operator&(const CtlBits &o) const { return {{w[0] & o.w[0], w[1] & o.w[1]}}; }
+    bool operator==(const CtlBits &o) const { return w[0] == o.w[0] && w[1] == o.w[1]; }
+    bool operator!=(const CtlBits &o) const { return !(*this == o); }
     CtlBits &operator|=(const CtlBits &o) { w[0] |= o.w[0]; w[1] |= o.w[1]; return *this; }
     CtlBits &operator&=(const CtlBits &o) { w[0] &= o.w[0]; w[1] &= o.w[1]; return *this; }
     CtlBits &operator^=(const CtlBits &o) { w[0] ^= o.w[0]; w[1] ^= o.w[1]; return *this; }
