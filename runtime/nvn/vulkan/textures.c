@@ -340,15 +340,22 @@ uint64_t vk_ram_mb(void) {
 // A phone with little memory and no BC support: every decoded texture takes four to eight times what it does compressed.
 // There, 3D textures (those with mipmaps: menus and text have none, and stay sharp) lose their largest level, a quarter
 // of the memory for a picture no sharper on such a screen. (Levels line up: the view's first level is the next one.)
+// 1.0.2 (GU#259): [Graphics] FullTextures On keeps them (here and in very_low_memory_textures), at the player's own risk
 static bool low_memory_textures(void) {
     static int on = -1;
     if (on < 0) {
         uint64_t ram = vk_ram_mb() << 20;
         on = ram < 5ull << 30;
+        if (on && g_config.full_textures) {
+            LOG("[vk] %llu MB of memory, Full-size textures on: 3D textures keep their largest levels (the player's own "
+                "risk)\n", (unsigned long long)(ram >> 20));
+            on = 0;
+        }
         if (on) LOG("[vk] %llu MB of memory: 3D textures without their largest level\n", (unsigned long long)(ram >> 20));
     }
     return on;
 }
+bool vk_low_memory_device(void) { return vk_ram_mb() < 5 * 1024; }  // (the menu's Full-size textures row: where it does something)
 
 // 3 GB or less (phones that ran out of GPU memory, vkQueueSubmit failing after minutes): big 3D textures lose two levels
 static bool very_low_memory_textures(void) {
@@ -357,7 +364,7 @@ static bool very_low_memory_textures(void) {
 #ifdef _WIN32
         on = 0;
 #else
-        on = vk_ram_mb() < 3584;
+        on = vk_ram_mb() < 3584 && !g_config.full_textures;
         if (on) LOG("[vk] 3.5 GB or less: big 3D textures without their two largest levels\n");
 #endif
     }
@@ -1903,6 +1910,39 @@ VkImageView vk_dummy_view(int textype) {
     b->layers = cube ? 6 : 1;
     views[textype] = vk_image_view(b, vt, b->format, 0, 1, 0, cube ? 6 : 1, IDENTITY, VK_IMAGE_ASPECT_COLOR_BIT);
     return views[textype];
+}
+
+// ([Performance] Shadows Off, exec.c texture_info) what a skipped shadow atlas is read as: one texel of its depth format
+// at the far depth (1.0), so every lookup finds nothing in the way, whatever the atlas's own memory holds by then. Made
+// once per format and view type.
+VkImageView vk_far_depth_view(VkFormat fmt, VkImageAspectFlags aspect, int textype) {
+    static struct { VkFormat f; int type; TexBackend b; VkImageView v; } far[8];
+    static int nfar;
+    VkImageViewType vt = view_type_for(textype);
+    if (vt != VK_IMAGE_VIEW_TYPE_2D && vt != VK_IMAGE_VIEW_TYPE_2D_ARRAY) return VK_NULL_HANDLE;
+    for (int i = 0; i < nfar; i++)
+        if (far[i].f == fmt && far[i].type == vt) return far[i].v;
+    if (nfar == 8) return VK_NULL_HANDLE;
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = fmt,
+                            .extent = {1, 1, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = vk_usage_supported(fmt, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)};
+    if (!(ci.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return VK_NULL_HANDLE;  // (it could not be cleared to the far depth)
+    TexBackend *b = &far[nfar].b;
+    if (vk_create_image(&ci, &b->image, &b->mem) != VK_SUCCESS) return VK_NULL_HANDLE;
+    VkImageAspectFlags all = aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+    VkCommandBuffer cb = vk_upload_cmd();
+    vk_image_init_layout(cb, b->image, all);
+    VkClearDepthStencilValue v = {1.0f, 0};
+    VkImageSubresourceRange rg = {all, 0, 1, 0, 1};
+    vkCmdClearDepthStencilImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &rg);
+    vk_full_barrier(cb);
+    b->format = fmt, b->width = b->height = b->depth = b->layers = b->levels = b->samples = 1;
+    b->aspect = all, b->base_type = VK_IMAGE_VIEW_TYPE_2D, b->gpu_owned = true;
+    far[nfar].f = fmt, far[nfar].type = vt;
+    far[nfar].v = vk_image_view(b, vt, fmt, 0, 1, 0, 1, IDENTITY, VK_IMAGE_ASPECT_DEPTH_BIT);
+    LOG("[vk] shadows off: the shadow atlas read as one texel at the far depth (format %d)\n", fmt);
+    return far[nfar++].v;
 }
 
 // ================================================================== samplers

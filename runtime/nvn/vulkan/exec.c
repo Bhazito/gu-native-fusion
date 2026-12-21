@@ -273,7 +273,9 @@ void vk_lost_upload(bool image, uint64_t bytes, uint32_t w, uint32_t h, int fmt)
     if ((uint64_t)w * h > (uint64_t)r->big_w * r->big_h) r->big_w = w, r->big_h = h, r->big_fmt = fmt;
 }
 void vk_lost_window_pass(uint32_t w, uint32_t h, int fmt) { lost_pass(w, h, (VkFormat)fmt, 1, (VkFormat)-1, 1); }
-static void lost_report(const char *where);
+static void lost_report_as(const char *what, const char *where);
+static void lost_report_slow(uint64_t seq);
+#define lost_report(where) lost_report_as("device lost", where)
 volatile int g_fake_lost;  // (test) MHGU_CONTROL "devicelost": the next submission with a pass says the device was lost
 
 // Depth (and stencil) copies: whether the GPU can copy that format at all (textures.c depth_format: a driver may lack it,
@@ -314,8 +316,10 @@ static void *fence_thread(void *arg) {
         pthread_mutex_unlock(&fence_lock);
         VkFence f = seq_fence[seq % SUBS];
         VkResult r;
-        while ((r = vkWaitForFences(g_vk.dev, 1, &f, VK_TRUE, 10ull * 1000000000ull)) == VK_TIMEOUT)
+        while ((r = vkWaitForFences(g_vk.dev, 1, &f, VK_TRUE, 10ull * 1000000000ull)) == VK_TIMEOUT) {
             LOG("[vk] GPU did not finish submission %llu within 10 s (device lost?)\n", (unsigned long long)seq);
+            lost_report_slow(seq);
+        }
         if (r != VK_SUCCESS) {
             if (vk_exiting()) return NULL;
             if (r == VK_ERROR_DEVICE_LOST) lost_report("vkWaitForFences");
@@ -378,7 +382,10 @@ void vk_wait_seq(uint64_t seq) {
         if (seq >= submit_seq) atomic_fetch_add(&stat_w_drain[site], 1);
         if (HITCH_ON) hitch_add(HC_GPU_OTHER + site, d_, 0);  // ((debug) MHGU_HITCHLOG: the sites in the same order)
     }
-    if (r == VK_TIMEOUT) LOG("[vk] GPU did not finish submission %llu within 10 s (device lost?)\n", (unsigned long long)seq);
+    if (r == VK_TIMEOUT) {
+        LOG("[vk] GPU did not finish submission %llu within 10 s (device lost?)\n", (unsigned long long)seq);
+        lost_report_slow(seq);
+    }
     else if (r != VK_SUCCESS) {
         if (r == VK_ERROR_DEVICE_LOST) lost_report("vkWaitSemaphores");
         FATAL("vkWaitSemaphores: %d (device lost)\n", r);
@@ -520,6 +527,9 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal) {
     if (g_fake_lost && sr == VK_SUCCESS && s->main_begun && lost_rec[cur_sub].passes) sr = VK_ERROR_DEVICE_LOST;  // (test: "devicelost")
     if (sr != VK_SUCCESS) {
         if (sr == VK_ERROR_DEVICE_LOST) lost_report("vkQueueSubmit");
+        // (a PowerVR GE8320's -2 after 4 tries, its driver's "RGXQueueTransfer ... NOT_SUPPORTED" for a copy: the same
+        // report says what that submission and the ones before it held, its copies and uploads too)
+        if (sr == VK_ERROR_OUT_OF_DEVICE_MEMORY || sr == VK_ERROR_OUT_OF_HOST_MEMORY) lost_report_as("submission refused", "vkQueueSubmit");
         FATAL("vkQueueSubmit(g_vk.queue, 1, &si, fence) failed: %d (%s:%d)\n", sr, __FILE__, __LINE__);
     }
     if (HITCH_ON) hitch_add(HC_SUBMIT, plat_now_ns() - t0, 0);
@@ -572,13 +582,28 @@ static void lost_logcat(void) {
 // of Android 10 (1.1.87, #160, #191) retires a batch that faulted, its fence signalled, and refuses the next submission
 // (KGSL's EPROTO: "the context faulted before"), so 0.1.9.1's report named only that next one, an empty submission.
 #define LOST_FINISHED 4
-static void lost_report(const char *where) {
+static void lost_dump(const char *what, const char *where);
+static void lost_report_as(const char *what, const char *where) {
     static _Atomic int once;
     if (atomic_exchange(&once, 1)) return;
+    lost_dump(what, where);
+}
+// (a waiting thread) a submission the GPU has not finished in 10 s: what it and the ones around it held, once a session.
+// A PowerVR GE8300 (Helio A22, Discord 1575660066529345576) took 35 to 53 s over one, several times a session, in Arctic
+// Ridge's areas 6 and 7 and the Jungle's 6 with Toaster and Shadows Off, and Android then closed the game for memory:
+// nothing in its log said what that submission drew
+static void lost_report_slow(uint64_t seq) {
+    static _Atomic int once;
+    if (atomic_exchange(&once, 1)) return;
+    char what[96];
+    snprintf(what, sizeof what, "submission %llu not finished in 10 s", (unsigned long long)seq);
+    lost_dump(what, "a wait");
+}
+static void lost_dump(const char *what, const char *where) {
     uint64_t done = g_vk.has_timeline ? 0 : atomic_load(&fence_done), last = submit_seq + 1;
     if (g_vk.has_timeline && vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &done) != VK_SUCCESS) done = 0;
-    LOG("[vk] device lost (%s): submission %llu was being submitted, %llu known finished; the last finished and the work since:\n",
-        where, (unsigned long long)last, (unsigned long long)done);
+    LOG("[vk] %s (%s): submission %llu was being submitted, %llu known finished; the last finished and the work since:\n",
+        what, where, (unsigned long long)last, (unsigned long long)done);
     uint64_t first = last >= SUBS ? last - SUBS + 1 : 1;
     if (done >= LOST_FINISHED && done + 1 - LOST_FINISHED > first) first = done + 1 - LOST_FINISHED;
     for (uint64_t q = first; q <= last; q++) {
@@ -855,7 +880,8 @@ static void staging_trim(void) {
     next = now + 1000000000ull;
     uint64_t done = vk_completed_seq(), freed = 0, idle = trim_now ? 0 : memory_short(now) ? 2000000000ull : STAGING_IDLE_NS;
     int n = 0;
-    for (int i = nchunks - 1; i >= 0 && nchunks > 1; i--) {
+    const int most = trim_now || !vk_pvr_gentle_trim() ? nchunks : 1;  // (a PowerVR: one chunk a turn, vk_pvr_gentle_trim)
+    for (int i = nchunks - 1; i >= 0 && nchunks > 1 && n < most; i--) {
         Chunk *c = &chunks[i];
         if (i == active || c->seq > done || now - c->picked_ns < idle) continue;
         freed += c->size, n++;
@@ -870,7 +896,8 @@ static void staging_trim(void) {
         nchunks--;
     }
     static int nlog;
-    if (n && nlog++ < 6) LOG("[vk] staging: %d idle chunk(s) given back (%llu MB), %d kept\n", n, (unsigned long long)(freed >> 20), nchunks);
+    if (n && nlog++ < (vk_pvr_gentle_trim() ? 200 : 6))
+        LOG("[vk] staging: %d idle chunk(s) given back (%llu MB), %d kept\n", n, (unsigned long long)(freed >> 20), nchunks);
 #endif
 }
 
@@ -1129,7 +1156,9 @@ void vk_exec_mem(uint64_t *staging, int *nstaging, uint64_t *vc) {
 static void vc_drop(VcEnt *e);
 
 // (phones, every 2 s from vk_submit_extra) entries no submission used in the last VC_IDLE_NS go: their buffers are
-// destroyed once the submissions that used them are done (vk_defer_buffer)
+// destroyed once the submissions that used them are done (vk_defer_buffer). On a PowerVR at most VC_PVR_STEP a turn, the
+// least recently used first (vk_pvr_gentle_trim).
+#define VC_PVR_STEP (24ull << 20)
 static void vc_trim(void) {
 #ifdef __ANDROID__
     static uint64_t next, hist_t[16], hist_seq[16];
@@ -1145,12 +1174,21 @@ static void vc_trim(void) {
         if (now - hist_t[i] >= idle && hist_seq[i] > before) before = hist_seq[i];
     uint64_t freed = 0;
     int n = 0;
-    if (before && vc_bytes)
+    if (before && vc_bytes && !trim_now && vk_pvr_gentle_trim()) {
+        while (freed < VC_PVR_STEP) {  // (the least recently used idle entry, again and again)
+            int lru = -1;
+            for (int i = 0; i < VC_TAB; i++)
+                if (vc_tab[i].buf && vc_tab[i].used_seq < before && (lru < 0 || vc_tab[i].used_seq < vc_tab[lru].used_seq)) lru = i;
+            if (lru < 0) break;
+            freed += vc_tab[lru].size, n++, vc_drop(&vc_tab[lru]);
+        }
+    } else if (before && vc_bytes)
         for (int i = 0; i < VC_TAB; i++)
             if (vc_tab[i].buf && vc_tab[i].used_seq < before) freed += vc_tab[i].size, n++, vc_drop(&vc_tab[i]);
     static int nlog;
-    if (n && nlog++ < 6) LOG("[vk] vertex cache: %d idle range(s) dropped (%llu MB), %llu MB kept\n", n, (unsigned long long)(freed >> 20),
-                             (unsigned long long)(vc_bytes >> 20));
+    if (n && nlog++ < (vk_pvr_gentle_trim() ? 200 : 6))
+        LOG("[vk] vertex cache: %d idle range(s) dropped (%llu MB), %llu MB kept\n", n, (unsigned long long)(freed >> 20),
+            (unsigned long long)(vc_bytes >> 20));
     // (over the budget, VC_HOT_FRAMES: back under it, least recently used first, with what the frames no longer draw from)
     uint64_t over_freed = 0;
     while (vc_bytes > VC_BUDGET) {
@@ -1321,11 +1359,11 @@ static JobQueue translate_q = {NULL, NULL, NULL, NULL, PTHREAD_MUTEX_INITIALIZER
 
 // The compile workers (SPIR-V, modules, pipelines): 3. A desktop has cores to spare: half its logical processors, 3 to
 // 6, so a burst of new pipelines ends sooner; on Windows below the game's threads' priority, so they don't compete.
-// A PowerVR: one, its driver compiling one thing at a time anyway (device.c one_compiler_install).
+// A PowerVR or a Maleoon: one, its driver compiling one thing at a time anyway (device.c one_compiler_install).
 static int compile_workers(void) {
     const char *e = getenv("MHGU_COMPILE_WORKERS");
     if (e && atoi(e) > 0) return atoi(e) < 16 ? atoi(e) : 16;
-    if (vk_gpu_powervr()) return 1;
+    if (vk_gpu_powervr() || vk_gpu_maleoon()) return 1;
 #ifdef __ANDROID__
     return 3;
 #else
@@ -3005,7 +3043,14 @@ static void begin_pass(void) {
     ui_meownster_pass = false;
     ui_menu_pass = false;
     ui_window_pass = false;
-    ui_menu_open = touch_game_menu();
+    {   // (tests, MHGU_HUD_MENU_TEST=<n>: a menu of the game's taken as open for n frames, then not for n, and so on, as
+        // the touch controls can take a window of the game's in a hunt for one)
+        static int menu_test = -1, said = -1;
+        if (menu_test < 0) menu_test = getenv("MHGU_HUD_MENU_TEST") ? atoi(getenv("MHGU_HUD_MENU_TEST")) : 0;
+        int on = menu_test > 0 && (g_present_count / (uint64_t)menu_test) % 2 == 1;
+        if (menu_test > 0 && on != said) said = on, LOG("[hud] menu test: %s at frame %llu\n", on ? "a menu" : "none", (unsigned long long)g_present_count);
+        ui_menu_open = touch_game_menu() || on;
+    }
     ui_nrecent = 0;
     pass_msaa = false;
     // (MSAA: a colour target 3D models were drawn into lately (ms_expand), while they are; once they are not, it is like
@@ -4403,6 +4448,12 @@ typedef struct {
 #define PIPEREC_MAGIC 0x31504950u  // "PIP1"
 #define PIPECACHE_PATH "cache/pipelines.bin"
 static FILE *pipecache_f;
+// (1.0.2) pipelines.bin only grows (a record for every new pipeline of every run) and all of it is built at the start:
+// at most PIPECACHE_KEEP records are kept, the newest (the file's last); the older ones are let go and the file written
+// again without them (a pipeline of theirs is made again, and recorded again, when a draw needs it). The players' logs
+// so far had 167 to 2,039: nothing changes for them. The MH4U port's list reached 25,000 on an Adreno 610, whose driver
+// keeps two memory map entries a pipeline: 50,000 of them, and the device was lost.
+#define PIPECACHE_KEEP 16384
 
 static void build_pipeline(void *arg);
 static void prewarm_pipelines(Prog *p) {
@@ -4436,6 +4487,12 @@ static void pipecache_init(const CacheHeader *hdr) {
         fh.stamp == hash_words(hdr->stamp, (uint64_t[]){sizeof(PipeRec)}, 8)) {
         good = (long)sizeof fh;
         PipeRec r;
+        // (1.0.2) the records past PIPECACHE_KEEP, the oldest, are skipped and dropped from the file below
+        long total = 0;
+        while (fread(&r, sizeof r, 1, f) == 1 && r.magic == PIPEREC_MAGIC && r.k.ncolor <= 8) total++;
+        const long skip = total > PIPECACHE_KEEP ? total - PIPECACHE_KEEP : 0;
+        good = (long)sizeof fh + skip * (long)sizeof r;
+        fseek(f, good, SEEK_SET);
         while (fread(&r, sizeof r, 1, f) == 1 && r.magic == PIPEREC_MAGIC && r.k.ncolor <= 8) {
             good = ftell(f);
             Prog **c = progcache_slot(r.ck, false);
@@ -4450,6 +4507,18 @@ static void pipecache_init(const CacheHeader *hdr) {
             (*c)->prewarm = pp;
             n++;
         }
+        if (skip) {  // (the kept records moved to the front: the file is the header and them)
+            const long first = (long)sizeof fh, kept = good - first - skip * (long)sizeof r;
+            char *buf = kept > 0 ? malloc((size_t)kept) : NULL;
+            if (buf && fseek(f, first + skip * (long)sizeof r, SEEK_SET) == 0 && fread(buf, (size_t)kept, 1, f) == 1 &&
+                fseek(f, first, SEEK_SET) == 0 && fwrite(buf, (size_t)kept, 1, f) == 1) {
+                good = first + kept;
+                LOG("[vk] pipeline cache: the %ld oldest of %ld records let go (%d kept at most)\n", skip, total,
+                    PIPECACHE_KEEP);
+            }
+            free(buf);
+        }
+        fflush(f);
         fseek(f, good, SEEK_SET);
         if (ftruncate(fileno(f), good)) {}
     } else {
@@ -5242,6 +5311,16 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                         // (a window on this layer, the multiplayer menu or the hub's form: a stretched panel, which the
                         // HUD's parts here never are, in a hunt: the touch controls' menu detection)
                         if (fabsf(m[0]) > 2.0f && fabsf(m[5]) > 2.0f) ui_menu_drawn(), ui_panel_frame = g_present_count;
+                        // (fix1208) the training's advice ("A Word from the Mastah!", Village training: quest 30260) has
+                        // its button guide here, bottom right: Close (A) with its icon at y 640, Toggle Display (X) at y
+                        // 674 (x 1102 in Spanish: the box keeps the right edge, so the icons' x follows the words'
+                        // length). Hidden with X, the window goes and the guide's second row stays, and the game holds
+                        // the hunter until X shows it again and A closes it (runtime/touch.cpp touch_hud_guide: in a
+                        // training quest only)
+                        if (fabsf(m[0] - 1.0f) < 0.01f && fabsf(m[5] - 1.0f) < 0.01f && pos_x > 860.0f && pos_x < 1160.0f) {
+                            if (fabsf(pos_y - 640.0f) < 0.5f) touch_hud_guide(0);
+                            else if (fabsf(pos_y - 674.0f) < 0.5f) touch_hud_guide(1);
+                        }
                         // 100.0: Hunter Arts HUD and bottom right prompts (y > 600) -> Bottom anchor
                         // Target cam selector (right edge, y 42..82: x > 1000, y < 360) -> Top anchor, so it stays by the minimap.
                         // (Windows centered on this layer, x 640, must stay one piece: they keep the Bottom anchor.)
@@ -5343,11 +5422,18 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                         vanchor = V_TOP;
                         // the minimap: its picture (one piece at 1114, 225 in both of its zooms; not drawn under the hunt's
                         // menus) and the icons over it, in its box. Under a menu its icons, which move, go with the map
-                        // while its picture is at its place
+                        // while its picture is at its place: this frame's or the last one's, as the game draws the icons
+                        // before the picture in some areas (Frozen Seaway's 6: the arrow and the monster's mark first) -
+                        // with a window of the game's taken for a menu there, the icons stayed on the screen, the map hidden
+                        // by its button (Discord 1573891942293569686, area 7, the touch controls' arrangement)
                         static uint64_t map_frame;
-                        if (hunt_hud && pos_x >= 975.0f && pos_x <= 1255.0f && pos_y >= 92.0f && pos_y <= 365.0f) {
+                        // (with no menu open every piece of this layer in a hunt is the minimap's, in its box or not: the
+                        // only ones seen here; a zone's own piece of a map not yet revealed may lie past the box)
+                        bool in_box = pos_x >= 975.0f && pos_x <= 1255.0f && pos_y >= 92.0f && pos_y <= 365.0f;
+                        if (hunt_hud && (in_box || (!ui_menu_open && !town))) {
                             bool picture = fabsf(pos_x - 1114.0f) < 3.0f && fabsf(pos_y - 225.0f) < 3.0f;
-                            if (picture ? hud_accept(HP_MAP, pos_z, pos_x, pos_y) : !ui_menu_open || map_frame == g_present_count) {
+                            if (picture ? hud_accept(HP_MAP, pos_z, pos_x, pos_y)
+                                        : !ui_menu_open || (map_frame && map_frame + 1 >= g_present_count)) {
                                 part = HP_MAP;
                                 if (picture) map_frame = g_present_count;
                             }
@@ -5363,6 +5449,12 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                         if (pos_x <= 430.0f) anchor = ANCHOR_LEFT;
                         else if (pos_x >= 650.0f) anchor = ANCHOR_RIGHT;
                         else anchor = ANCHOR_CENTER;
+                        // (1.0.2) In a hunt, the middle of the screen keeps the middle: the mounting gauge, one bar across
+                        // x 640 (its pieces about x 540..745, y 517), was split by place with Edges / 21:9, its monster's end
+                        // past x 650 at the right edge and the rest in the middle (GU#219, GU#261: on a 1600x720 shot the end
+                        // sat 160 pixels right of the bar)
+                        if (hunt_hud && !town && pos_x > 430.0f && pos_x < 850.0f && pos_y >= 400.0f && pos_y <= 620.0f)
+                            anchor = ANCHOR_CENTER;
                         vanchor = pos_y < 240.0f ? V_TOP : pos_y > 480.0f ? V_BOTTOM : V_CENTER;
                         // 99.0: the results screen's rule between its rows (y 266) is drawn here, beside rows of layer 100 that sit
                         // Bottom: no center band, or the line cuts through the numbers.
@@ -5750,6 +5842,22 @@ static int ps1_bias(void) {
 }
 static bool ps1_cutout;
 
+// ([Performance] Shadows Off) a shadow atlas whose draws are left out (shadow_skipped) is never read: a texel at the far
+// depth instead (textures.c vk_far_depth_view). The atlas is cleared once when its draws are first left out, but what its
+// memory holds after that is up to the driver and the GPU: on the Steam Deck (radv) and a PowerVR BXM-8-256 the terrain
+// strobed every other frame with Shadows Off, in Dunes and Ruined Pinnacle (Discord 1573077780352999505,
+// 1571717082025041930), and the PC's never showed it. Reading one texel is also cheaper than the 12.6 MB atlas.
+// MHGU_SHADOW_FAR=0: the atlas itself, as before (tests); MHGU_SHADOW_POISON=1 (tests): the skipped atlas is cleared each
+// frame to the near depth on odd frames and the far one on even frames, an atlas whose contents change between frames.
+static uint32_t shadow_off_gen = 1;  // (shadow_skipped: Shadows turned Off again, every atlas cleared again)
+static bool shadow_far(const NvnTexture *t) {
+    static int on = -1;
+    if (on < 0) on = !getenv("MHGU_SHADOW_FAR") || atoi(getenv("MHGU_SHADOW_FAR")) != 0;
+    const TexBackend *b = t->backend;
+    return on && b && b->image && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && b->shadow_off_gen == shadow_off_gen &&
+           b->shadow_off_image == b->image && !config_live_shadows();
+}
+
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out) {
     ShaderTexture *stx = &si->tex[i];
     int slot = ((int)stx->handle_offset - 0x20) / 8;  // 64-bit handles from offset 0x20
@@ -5764,6 +5872,11 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
         if (e->tex) {
             if (ps1_level) tb = e->tex->backend;
             view = vk_view(g_fsr_on ? vk_fsr_map(e->tex, false) : e->tex, &e->view, e->has_view, false, stx->type);  // (FSR)
+            if (shadow_far(e->tex)) {  // (Shadows Off: a skipped atlas, never read)
+                TexBackend *ab = e->tex->backend;
+                VkImageView fv = vk_far_depth_view(ab->format, ab->aspect, stx->type);
+                if (fv) view = fv, tb = NULL;
+            }
             for (int k = 0; k < nfeedback; k++)
                 if (e->tex == feedback_tex[k] && (stx->type == TEXTYPE_2D || stx->type == TEXTYPE_2D_ARRAY)) {
                     if (stx->type == TEXTYPE_2D_ARRAY) view = vk_dummy_view(TEXTYPE_2D_ARRAY);  // (as a copy's has always been)
@@ -6463,13 +6576,14 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
 // atlas has a new TexBackend (0: not cleared), even where its NvnTexture's memory, or its image's handle, was another's.
 // And the same atlas again when its image was made anew. Shadows turned On then Off again: all of them cleared again.
 static bool shadow_skipped(void) {
-    static uint32_t off_gen = 1;
+    uint32_t off_gen;
     static bool was_on = true;
     if (config_live_shadows()) {
         was_on = true;
         return false;
     }
-    if (was_on) was_on = false, off_gen++;
+    if (was_on) was_on = false, shadow_off_gen++;
+    off_gen = shadow_off_gen;
     if (st.rt.ncolor) return false;
     NvnTexture *d = st.rt.depth;
     if (!d || (d->width < 512 && d->height < 512) || (d->width == g_render_size[0] && d->height == g_render_size[1])) return false;
@@ -6485,6 +6599,36 @@ static bool shadow_skipped(void) {
         }
     }
     renderer_mark_gpu_owned(d);  // (not to be uploaded from the guest's memory when sampled)
+    {   // (MHGU_SHADOW_POISON=1, tests: see shadow_far)
+        static int poison = -1;
+        static uint64_t poisoned_frame;
+        static const TexBackend *poisoned;
+        if (poison < 0) poison = getenv("MHGU_SHADOW_POISON") ? atoi(getenv("MHGU_SHADOW_POISON")) : 0;
+        if (poison && b && (poisoned_frame != g_present_count || poisoned != b)) {
+            poisoned_frame = g_present_count, poisoned = b;
+            bool relaxed = ui_relax_scissor;
+            ui_relax_scissor = true;
+            clear(-1, 0, NULL, 0, true, (g_present_count & 1) ? 0.0f : 1.0f, false, 0, 0);
+            ui_relax_scissor = relaxed;
+        }
+    }
+    {   // (MHGU_SHADOW_TRACE=1, research: each target whose depth-only draws this leaves out, once: its size, format,
+        // label and viewport, and the frame)
+        static int trace = -1;
+        if (trace < 0) trace = getenv("MHGU_SHADOW_TRACE") ? atoi(getenv("MHGU_SHADOW_TRACE")) : 0;
+        if (trace) {
+            static const NvnTexture *seen[64];
+            static int nseen;
+            bool known = false;
+            for (int i = 0; i < nseen; i++) known |= seen[i] == d;
+            if (!known && nseen < 64) {
+                seen[nseen++] = d;
+                LOG("[vk] shadows off: draws to %ux%u depth (format %u, levels %u, '%s', at %08llx) left out, viewport %.0f,%.0f "
+                    "%.0fx%.0f, frame %llu\n", d->width, d->height, d->format, d->levels, d->label, (unsigned long long)d->addr,
+                    st.viewport[0][0], st.viewport[0][1], st.viewport[0][2], st.viewport[0][3], (unsigned long long)g_present_count);
+            }
+        }
+    }
     return true;
 }
 

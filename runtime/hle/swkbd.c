@@ -93,7 +93,7 @@ HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard4CalcEv", ik_calc) {
             callback(c, cb_changed, arg);
             callback(c, cb_moved, arg);
         } else if (ev == TI_ENTER) {
-            LOG("[swkbd] entered \"%s\"\n", text);
+            LOG("[swkbd] entered %d characters (what was typed is not logged)\n", chars);
             textinput_end();
             callback(c, cb_enter, cb_arg(text, chars));
             ik_state = 1;

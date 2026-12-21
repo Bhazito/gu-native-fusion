@@ -281,6 +281,13 @@ void plat_fatal_notice_why(const char *why) {
     if (why && !strcmp(why, "file_cut"))
         plat_error_box("The game stopped: one of its files is shorter than it should be, or damaged (cut short when it was copied). "
                        "Copy the romfs folder again; Verify game files names the file. The details are in log.txt.");
+    else if (why && !strcmp(why, "null_call_cut"))  // (dispatch.c null_call_note: "no function at 0")
+        plat_error_box("The game stopped: some of its files are cut short or empty (the copy didn't finish). Copy the romfs folder "
+                       "again; Verify game files names them. log.txt names the first one.");
+    else if (why && !strncmp(why, "null_call", 9))
+        plat_error_box("The game stopped: it tried to use something it had loaded that isn't there, most likely a file of the "
+                       "game's or a mod's that is missing or damaged. Verify game files checks the game's; turn the mods off to "
+                       "try without them. log.txt names the files the game read last.");
     else if (g_own_log)
         plat_error_box("The game stopped because of an error. The details are in log.txt, next to mhgurecomp.");
 }

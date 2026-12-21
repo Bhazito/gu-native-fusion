@@ -26,11 +26,14 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#include <errno.h>
 #include <string.h>
+#include <time.h>
 
 #include "../../updater/updater.h"  // (sha256)
 #include "../config.h"
@@ -103,7 +106,17 @@ enum { DR_NONE, DR_BY_USER, DR_BY_SYSTEM, DR_DESTROYED_BY_USER, DR_DESTROYED_BY_
 // ---- link protocol
 #define PROTO_MAGIC "MHGL"
 #define PROTO_VERSION 2
-enum { F_HELLO = 1, F_INFO, F_WELCOME, F_REFUSE, F_PACKET, F_DESTROY, F_AUX };  // F_AUX: the port's own messages (emsync.c, hle/hpscale.c, hle/questend.c, the chat)
+enum { F_HELLO = 1, F_INFO, F_WELCOME, F_REFUSE, F_PACKET, F_DESTROY, F_AUX, F_PING };  // F_AUX: the port's own messages (emsync.c, hle/hpscale.c, hle/questend.c, the chat)
+// A link's life (1.0.2.7): each end sends F_PING (empty) every LINK_PING_NS on the TCP link, and an end that brings
+// nothing - no frame, no datagram - for LINK_SILENT_NS is gone: the host takes that player out of the network (the game
+// sees it leave, as it sees a console that went out of range), a station takes the network for lost. Before, a player
+// whose phone lost its network with no FIN stayed in the hub for good: the host's game waited for it, and its packets to
+// it through the TCP link filled the link until a send blocked the game's own thread (it stopped drawing ~8 minutes
+// later: gu-native mp-companero-mudo). A frame that can't be sent in LINK_SEND_TIMEOUT_MS ends the link too. Older
+// versions ignore F_PING (an unknown frame type), and their UDP hellos (every 2 s) and the game's own packets count.
+#define LINK_PING_NS 5000000000ull
+#define LINK_SILENT_NS 30000000000ull
+#define LINK_SEND_TIMEOUT_MS 8000
 typedef struct {
     char magic[4];
     uint16_t version;
@@ -146,6 +159,8 @@ typedef struct {
     struct sockaddr_in uaddr;     // host side: where the station's datagrams come from
     volatile bool udp_up;
     volatile uint64_t udp_rx_ns;  // last datagram from the other end
+    volatile uint64_t rx_ns;      // last frame from the other end on the TCP link (LINK_SILENT_NS)
+    bool send_failed;             // a frame could not be sent: the link was shut (its reader ends it); under wmu
     uint32_t relay_pair;          // through the hub server (0: direct): its pair id and our secret for UDP
     uint64_t relay_secret;
     uint32_t st_n[4], st_max[4];  // game packets for the log (LS_*): how many and the largest (the game's bytes)
@@ -225,7 +240,7 @@ int ldn_crossplay(void) {
 bool ldn_crossplay_vanilla(void) { return ldn_crossplay() != XPLAY_OFF || xpia_on(); }
 
 // Scan results: where each found network's host is (hub: on the hub server at addr, 0: the host's own address).
-#define MAX_FOUND 32
+#define MAX_FOUND 160  // (1.0.2.7: 16 of the LAN and LOBBY_LIST_MAX of a hub server; 32 before)
 static struct { uint8_t bssid[6], session[16]; struct sockaddr_in addr; uint64_t hub; } found[MAX_FOUND];
 static uint8_t found_info[MAX_FOUND][NETINFO_SIZE];  // (crossplay: each one's NetworkInfo, for the backend's connect)
 static int nfound;
@@ -274,13 +289,44 @@ static bool info_sane(uint8_t *info) {
 #define ONCE(...) do { static int once_; if (!once_++) LOG(__VA_ARGS__); } while (0)
 
 // ---- frames
+#ifdef MSG_NOSIGNAL
+#define HSEND_FLAGS MSG_NOSIGNAL  // (a send on a link the other end closed fails, with no SIGPIPE)
+#else
+#define HSEND_FLAGS 0
+#endif
 static bool send_all(hsock s, const void *b, size_t n) {
     for (const char *p = b; n;) {
-        int k = send(s, p, (int)n, 0);
+        int k = send(s, p, (int)n, HSEND_FLAGS);
         if (k <= 0) return false;
         p += k, n -= (size_t)k;
     }
     return true;
+}
+// A link's socket: a send that can't go on for LINK_SEND_TIMEOUT_MS fails (the other end stopped reading) instead of
+// holding the sender - often the game's own thread - for good
+static void hset_send_timeout(hsock s, int ms) {
+#ifdef _WIN32
+    DWORD v = (DWORD)ms;
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&v, sizeof v);
+#else
+    struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
+}
+// 1: s has something to read (or was closed), 0: not within ms, -1: an error
+static int wait_readable(hsock s, int ms) {
+#ifdef _WIN32
+    fd_set f;  // (Windows' select takes any socket: no FD_SETSIZE limit on its numbers)
+    FD_ZERO(&f);
+    FD_SET(s, &f);
+    struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    int k = select(0, &f, NULL, NULL, &tv);
+#else
+    struct pollfd p = {s, POLLIN, 0};
+    int k = poll(&p, 1, ms);
+    if (k < 0 && errno == EINTR) return 0;
+#endif
+    return k < 0 ? -1 : k > 0;
 }
 static bool recv_all(hsock s, void *b, size_t n) {
     for (char *p = b; n;) {
@@ -299,8 +345,16 @@ static bool frame_send(hsock s, uint8_t type, const void *a, uint32_t alen, cons
 }
 static bool link_send(Link *l, uint8_t type, const void *a, uint32_t alen, const void *b, uint32_t blen) {
     pthread_mutex_lock(&l->wmu);
-    bool ok = l->alive && frame_send(l->s, type, a, alen, b, blen);
+    bool ok = l->alive && !l->send_failed && frame_send(l->s, type, a, alen, b, blen);
+    // (a frame that could not go - the other end stopped reading for LINK_SEND_TIMEOUT_MS, or the link broke - leaves the
+    // stream cut mid-frame: the link is shut, its reader sees it end and takes the player out as for a closed link)
+    bool failed_now = !ok && l->alive && !l->send_failed;
+    if (failed_now) {
+        l->send_failed = true;
+        shutdown(l->s, 2);
+    }
     pthread_mutex_unlock(&l->wmu);
+    if (failed_now) LOG("[ldn] a frame could not be sent to %s: the link is closed\n", l->ip ? ipstr(l->ip) : "the host");
     return ok;
 }
 // -1: closed / error; else the payload size (buf holds MAX_FRAME bytes)
@@ -319,9 +373,29 @@ static void link_close(Link *l) {  // (caller: not holding L.mu if l has a threa
     pthread_mutex_unlock(&l->wmu);
 }
 
+// Why the last connect_to on this thread failed (1.0.2.7, for the log: a hub server that "can't be reached" on mobile
+// data for minutes said nothing more): 0, CONN_TIMEOUT (no answer in time), or the system's error (refused, no route...)
+#define CONN_TIMEOUT (-1)
+static __thread int t_conn_err;
+static const char *conn_err_text(int e) {
+    static __thread char other[32];
+    if (e == CONN_TIMEOUT) return "no answer in time";
+#ifdef _WIN32
+    if (e == WSAECONNREFUSED) return "refused (nothing listens on that port)";
+    if (e == WSAENETUNREACH || e == WSAEHOSTUNREACH) return "no route to it";
+#else
+    if (e == ECONNREFUSED) return "refused (nothing listens on that port)";
+    if (e == ENETUNREACH || e == EHOSTUNREACH) return "no route to it";
+    if (e == ETIMEDOUT) return "timed out";
+#endif
+    snprintf(other, sizeof other, "error %d", e);
+    return other;
+}
+
 static hsock connect_to(const struct sockaddr_in *a, int timeout_ms) {
     hsock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == BADSOCK) return BADSOCK;
+    t_conn_err = 0;
+    if (s == BADSOCK) { t_conn_err = 1; return BADSOCK; }
     hset_nonblock(s, true);
     connect(s, (const struct sockaddr *)a, sizeof *a);
     fd_set w, e;
@@ -330,10 +404,13 @@ static hsock connect_to(const struct sockaddr_in *a, int timeout_ms) {
     FD_SET(s, &w);
     FD_SET(s, &e);
     struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
-    int err = 1;
+    int err = 0;
     socklen_t el = sizeof err;
-    if (select((int)s + 1, NULL, &w, &e, &tv) <= 0 || !FD_ISSET(s, &w) ||
-        getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el) || err) {
+    int k = select((int)s + 1, NULL, &w, &e, &tv);
+    // (the socket's error says why: a refused connect is in the error set on Windows, writable elsewhere)
+    if (k > 0 && getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el)) err = 1;
+    if (k <= 0 || err || !FD_ISSET(s, &w)) {
+        t_conn_err = k == 0 ? CONN_TIMEOUT : err ? err : 1;
         hclose(s);
         return BADSOCK;
     }
@@ -357,21 +434,113 @@ static void relay_register(hsock s, const Link *l) {
     sendto(s, (const char *)buf, (int)relay_prefix(buf, l), 0, (const struct sockaddr *)&l->uaddr, sizeof l->uaddr);
 }
 
-// "host[:port]" (port: def without one) -> its IPv4 address
-static bool resolve_host(const char *text, int def, struct sockaddr_in *out) {
+// "host[:port]" (port: def without one) -> its IPv4 addresses (up to MAX_ADDRS), within timeout_ms (1.0.2.7).
+// getaddrinfo has no time limit of its own (Android's resolver can wait a minute and more for a DNS server that went
+// quiet, as on mobile data), and the game's own threads ask for names: its search (the hub server's list, joined by
+// Scan) and the Join addresses. So the lookup runs on a thread of its own and is waited for timeout_ms at most; an answer
+// that comes later is dropped. The last good answer for each name is kept and used when a lookup fails or takes too long
+// (a DNS that hiccups; a dynamic-DNS name of a community server).
+#define MAX_ADDRS 4
+typedef struct {
     char host[256];
-    int port = def;
-    snprintf(host, sizeof host, "%s", text);
-    char *colon = strrchr(host, ':');
-    if (colon) { *colon = 0; port = atoi(colon + 1); }
+    struct sockaddr_in a[MAX_ADDRS];
+    int n, err, refs;
+    bool done;
+} Lookup;
+static pthread_mutex_t rs_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t rs_cv = PTHREAD_COND_INITIALIZER;
+static struct { char host[256]; struct sockaddr_in a[MAX_ADDRS]; int n; } rs_cache[8];
+static int rs_next;
+
+static void lookup_release(Lookup *q) {  // (caller holds rs_mu)
+    if (--q->refs == 0) free(q);
+}
+static void *lookup_thread(void *arg) {
+    plat_thread_name("ldn-dns");
+    Lookup *q = arg;
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
-    if (port < 1 || port > 65535 || getaddrinfo(host, NULL, &hints, &res) || !res) return false;
-    *out = *(struct sockaddr_in *)res->ai_addr;
-    out->sin_port = htons((uint16_t)port);
-    freeaddrinfo(res);
+    int err = getaddrinfo(q->host, NULL, &hints, &res), n = 0;
+    struct sockaddr_in a[MAX_ADDRS];
+    for (struct addrinfo *r = err ? NULL : res; r && n < MAX_ADDRS; r = r->ai_next)
+        if (r->ai_family == AF_INET && r->ai_addr) a[n++] = *(struct sockaddr_in *)r->ai_addr;
+    if (res) freeaddrinfo(res);
+    pthread_mutex_lock(&rs_mu);
+    memcpy(q->a, a, sizeof a);
+    q->n = n, q->err = n ? 0 : err ? err : -1, q->done = true;
+    if (n) {  // (remembered: a later lookup that fails falls back on it)
+        int slot = -1;
+        for (int i = 0; i < 8 && slot < 0; i++)
+            if (!strcmp(rs_cache[i].host, q->host)) slot = i;
+        if (slot < 0) slot = rs_next++ % 8;
+        snprintf(rs_cache[slot].host, sizeof rs_cache[slot].host, "%s", q->host);
+        memcpy(rs_cache[slot].a, a, sizeof a);
+        rs_cache[slot].n = n;
+    }
+    pthread_cond_broadcast(&rs_cv);
+    lookup_release(q);
+    pthread_mutex_unlock(&rs_mu);
+    return NULL;
+}
+// 0: no address (*why says what happened); else how many, port set
+static int resolve_addrs(const char *text, int def, struct sockaddr_in *out, int timeout_ms, const char **why) {
+    char host[256];
+    int port = def;
+    static __thread char why_buf[64];
+    if (why) *why = "not a name";
+    snprintf(host, sizeof host, "%s", text);
+    char *colon = strrchr(host, ':');
+    if (colon) { *colon = 0; port = atoi(colon + 1); }
+    if (port < 1 || port > 65535 || !host[0]) return 0;
+    struct in_addr literal;
+    if (inet_pton(AF_INET, host, &literal) == 1) {  // (an address: no lookup)
+        memset(out, 0, sizeof *out);
+        out->sin_family = AF_INET, out->sin_addr = literal, out->sin_port = htons((uint16_t)port);
+        return 1;
+    }
+    Lookup *q = calloc(1, sizeof *q);
+    if (!q) return 0;
+    snprintf(q->host, sizeof q->host, "%s", host);
+    q->refs = 2;
+    pthread_t th;
+    if (pthread_create(&th, NULL, lookup_thread, q)) { free(q); return 0; }
+    pthread_detach(th);
+    struct timespec dl;
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += timeout_ms / 1000;
+    dl.tv_nsec += (long)(timeout_ms % 1000) * 1000000;
+    if (dl.tv_nsec >= 1000000000) dl.tv_sec++, dl.tv_nsec -= 1000000000;
+    pthread_mutex_lock(&rs_mu);
+    while (!q->done && pthread_cond_timedwait(&rs_cv, &rs_mu, &dl) != ETIMEDOUT) {}
+    int n = q->done ? q->n : 0;
+    if (n) memcpy(out, q->a, sizeof q->a);
+    else if (q->done) snprintf(why_buf, sizeof why_buf, "the name has no address (lookup error %d)", q->err);
+    else snprintf(why_buf, sizeof why_buf, "the name lookup took over %d s", timeout_ms / 1000);
+    bool cached = false;
+    if (!n)  // (the last good answer, if there was one)
+        for (int i = 0; i < 8 && !n; i++)
+            if (rs_cache[i].n && !strcmp(rs_cache[i].host, host))
+                n = rs_cache[i].n, cached = true, memcpy(out, rs_cache[i].a, sizeof rs_cache[i].a);
+    lookup_release(q);
+    pthread_mutex_unlock(&rs_mu);
+    if (!n && why) *why = why_buf;
+    if (cached) LOG("[ldn] %s: %s: its last known address is used\n", host, why_buf);
+    for (int i = 0; i < n; i++) out[i].sin_port = htons((uint16_t)port);
+    return n;
+}
+static bool resolve_host(const char *text, int def, struct sockaddr_in *out) {
+    struct sockaddr_in a[MAX_ADDRS];
+    if (!resolve_addrs(text, def, a, 4000, NULL)) return false;
+    *out = a[0];
     return true;
+}
+// A connection to the first of n addresses that takes one (a name with more than one address: the next when one fails)
+static hsock connect_any(const struct sockaddr_in *a, int n, int timeout_ms, struct sockaddr_in *used) {
+    hsock s = BADSOCK;
+    for (int i = 0; i < n && s == BADSOCK; i++)
+        if ((s = connect_to(&a[i], timeout_ms)) != BADSOCK && used) *used = a[i];
+    return s;
 }
 
 // One datagram on link l: header [+ packet]. to = NULL: s is connected (a station's socket).
@@ -607,9 +776,11 @@ static void *station_thread(void *arg) {
         return NULL;
     }
     Link *l = &L.nodes[slot];
+    hset_send_timeout(acc.s, LINK_SEND_TIMEOUT_MS);
     l->s = acc.s, l->ip = L.subnet | (uint32_t)(slot + 1), l->alive = true, l->has_thread = true;
     l->th = pthread_self();
     l->token = arc4random() | 1, l->udp_up = false, l->udp_rx_ns = 0;
+    l->send_failed = false, l->rx_ns = plat_now_ns();
     l->relay_pair = acc.relay_pair, l->relay_secret = acc.relay_secret;
     memset(l->st_n, 0, sizeof l->st_n), memset(l->st_max, 0, sizeof l->st_max), l->st_since = plat_now_ns();
     l->uaddr = acc.from;  // (relayed: the server, whose UDP port is its TCP port)
@@ -629,12 +800,31 @@ static void *station_thread(void *arg) {
     link_send(l, F_WELCOME, welcome, sizeof welcome, NULL, 0);
     push_info_locked(slot);
     pthread_mutex_unlock(&L.mu);
-    hset_timeout(acc.s, 0);
+    hset_timeout(acc.s, (int)(LINK_SILENT_NS / 1000000));  // (a frame begun and not finished: that long at most)
     LOG("[ldn] %.32s joined %s as %s (node %d)\n", h.name, acc.relay_pair ? "through the hub server" : "from the LAN / by address",
         ipstr(l->ip), slot);
     signal_change();
 
-    while ((n = frame_recv(acc.s, &type, buf)) >= 0) {
+    uint64_t ping_at = plat_now_ns() + LINK_PING_NS;
+    for (;;) {
+        int w = l->alive ? wait_readable(acc.s, 1000) : -1;
+        uint64_t now = plat_now_ns();
+        if (now >= ping_at) {  // (the station's end counts it: a host that says nothing is gone for it too)
+            link_send(l, F_PING, NULL, 0, NULL, 0);
+            ping_at = now + LINK_PING_NS;
+        }
+        if (w < 0) break;
+        if (w == 0) {
+            uint64_t last = l->rx_ns > l->udp_rx_ns ? l->rx_ns : l->udp_rx_ns;
+            if (last < now && now - last > LINK_SILENT_NS) {  // (last may be newer than now: another thread saw a datagram)
+                LOG("[ldn] node %d (%s): nothing from it for %d s: the player is taken for gone\n", slot, ipstr(l->ip),
+                    (int)((now - last) / 1000000000ull));
+                break;
+            }
+            continue;
+        }
+        if (!l->alive || (n = frame_recv(acc.s, &type, buf)) < 0) break;  // (alive: not closed meanwhile by host_stop)
+        l->rx_ns = plat_now_ns();
         if (type == F_PACKET && n >= (int)sizeof(VPacket)) {
             VPacket p;
             memcpy(&p, buf, sizeof p);
@@ -935,9 +1125,13 @@ static void *lobby_thread(void *arg) {
     // (the game sets a new network's advertise data right after making it - until then it holds the last network's:
     // a moment for it before telling a hub from Hunter Search's network)
     if (!lobby_wait(gen, 1000)) return NULL;
+    // (1.0.2.7: a server that can't be reached is asked again after 5, 10, 20 and then every 30 s - a mobile network
+    // whose first connection fails while the radio wakes, or a community server back after a restart, lists the hub in
+    // seconds instead of half a minute - and its connection is given 6 s, each of the name's addresses in turn)
+    int retry_s = 5;
     while (lobby_gen == gen) {
         char srv[LOBBY_NAME];
-        struct sockaddr_in addr;
+        struct sockaddr_in addr, addrs[MAX_ADDRS];
         hsock s = BADSOCK;
         if (!lobby_server(srv)) break;
         if (!online_ok(srv, 0)) {  // (listed once the notice is closed)
@@ -950,13 +1144,18 @@ static void *lobby_thread(void *arg) {
             if (!lobby_wait(gen, 2000)) break;
             continue;
         }
-        bool named = resolve_host(srv, LOBBY_PORT, &addr);
-        if (named) s = connect_to(&addr, 3000);
+        const char *why = NULL;
+        int na = resolve_addrs(srv, LOBBY_PORT, addrs, 10000, &why);
+        if (na) s = connect_any(addrs, na, 6000, &addr);
         if (s == BADSOCK) {
-            LOG("[ldn] hub server %s %s: this hub is not listed online (trying again in 30 s)\n", srv,
-                named ? "unreachable" : "not found");
-            if (lobby_gen == gen) hub_report(NOTE_HOST, srv, named ? HUB_UNREACHABLE : HUB_NOT_FOUND, -1, -1);
-            if (!lobby_wait(gen, 30000)) break;
+            if (na) LOG("[ldn] hub server %s unreachable at %s (%s%s): this hub is not listed online (trying again in %d s)\n",
+                        srv, inet_ntoa(addrs[na - 1].sin_addr), conn_err_text(t_conn_err), na > 1 ? ", and its other addresses" : "",
+                        retry_s);
+            else LOG("[ldn] hub server %s not found (%s): this hub is not listed online (trying again in %d s)\n", srv, why,
+                     retry_s);
+            if (lobby_gen == gen) hub_report(NOTE_HOST, srv, na ? HUB_UNREACHABLE : HUB_NOT_FOUND, -1, -1);
+            if (!lobby_wait(gen, retry_s * 1000)) break;
+            retry_s = retry_s >= 20 ? 30 : retry_s * 2;
             continue;
         }
         bool keyed = lobby_header(req, NULL);
@@ -970,14 +1169,16 @@ static void *lobby_thread(void *arg) {
         if (frame_send(s, S_HOST, req, sizeof req, NULL, 0)) n = frame_recv(s, &type, buf);
         if (n < 8 || type != S_HOSTED) {
             bool error = n >= 4 && type == S_ERROR;
-            LOG("[ldn] hub server %s: can't list this hub (%s); trying again in 30 s\n", srv,
-                error ? lobby_error(rd32(buf)) : "no answer");
+            LOG("[ldn] hub server %s: can't list this hub (%s); trying again in %d s\n", srv,
+                error ? lobby_error(rd32(buf)) : "no answer", error ? 30 : retry_s);
             hclose(s);
             if (lobby_gen == gen) hub_report(NOTE_HOST, srv, error ? lobby_state(rd32(buf)) : HUB_NO_ANSWER, -1, -1);
-            if (!lobby_wait(gen, 30000)) break;
+            if (!lobby_wait(gen, (error ? 30 : retry_s) * 1000)) break;  // (a server's refusal holds: as before)
+            if (!error) retry_s = retry_s >= 20 ? 30 : retry_s * 2;
             continue;
         }
-        LOG("[ldn] hub listed on the hub server %s: %s\n", srv,
+        retry_s = 5;
+        LOG("[ldn] hub listed on the hub server %s (%s): %s\n", srv, inet_ntoa(addr.sin_addr),
             keyed ? "players with the same matchmaking key see it" : "public, every player sees it");
         hub_report(NOTE_HOST, srv, HUB_ONLINE, (int)((plat_now_ns() - asked) / 1000000), -1);
         uint64_t now = plat_now_ns(), last_rx = now, next_ping = now + LOBBY_PING_NS;
@@ -998,11 +1199,9 @@ static void *lobby_thread(void *arg) {
                 next_ping = now + LOBBY_PING_NS;
             }
             if (now - last_rx > 3 * LOBBY_PING_NS) break;
-            fd_set r;
-            FD_ZERO(&r);
-            FD_SET(s, &r);
-            struct timeval tv = {0, 200000};
-            if (select((int)s + 1, &r, NULL, NULL, &tv) <= 0) continue;
+            int w = wait_readable(s, 200);
+            if (w < 0) break;
+            if (w == 0) continue;
             if ((n = frame_recv(s, &type, buf)) < 0) break;
             last_rx = plat_now_ns();
             if (type == S_INCOMING && n >= 8) {
@@ -1035,49 +1234,93 @@ static void lobby_host_start(void) {
 static void lobby_host_stop(void) { lobby_gen++; }
 
 // Station: the hubs the server lists for a key (NULL: ini Key). A HUB_* state; ms: the request's round trip.
-#define LOBBY_LIST_MAX 24
+// (1.0.2.7: every hub of the answer is kept, up to LOBBY_LIST_MAX - before, 24, as many as the game's search takes, so
+// a server that answers more always showed the same first 24; Scan now chooses which go to the game - and the answer
+// is read whatever its size, up to LIST_FRAME_MAX, as mh4n's hubs.cpp does)
+#define LOBBY_LIST_MAX 128
+#define LIST_FRAME_MAX (1 << 20)
 typedef struct {
     uint8_t infos[LOBBY_LIST_MAX][NETINFO_SIZE];
     uint64_t ids[LOBBY_LIST_MAX];
-    int n, state, ms;
+    int n, listed, state, ms;  // listed: how many the server answered (n of them kept)
     struct sockaddr_in addr;
     char server[LOBBY_NAME];
+    char why[96];              // (not reached: why, for the log)
 } LobbyList;
 
 static int lobby_list(const char *srv, const char *key, int connect_ms, LobbyList *r) {
-    static __thread uint8_t buf[MAX_FRAME];
-    r->n = 0, r->ms = -1;
-    if (!resolve_host(srv, LOBBY_PORT, &r->addr)) return HUB_NOT_FOUND;
-    hsock s = connect_to(&r->addr, connect_ms);
-    if (s == BADSOCK) return HUB_UNREACHABLE;
-    uint8_t req[LOBBY_HEADER], type;
+    r->n = 0, r->listed = 0, r->ms = -1, r->why[0] = 0;
+    struct sockaddr_in addrs[MAX_ADDRS];
+    const char *why = NULL;
+    int na = resolve_addrs(srv, LOBBY_PORT, addrs, 5000, &why);
+    if (!na) { snprintf(r->why, sizeof r->why, "%s", why ? why : ""); return HUB_NOT_FOUND; }
+    r->addr = addrs[0];
+    hsock s = connect_any(addrs, na, connect_ms, &r->addr);
+    if (s == BADSOCK) {
+        snprintf(r->why, sizeof r->why, "%s at %s", conn_err_text(t_conn_err), inet_ntoa(addrs[na - 1].sin_addr));
+        return HUB_UNREACHABLE;
+    }
+    uint8_t req[LOBBY_HEADER], type = 0;
     lobby_header(req, key);
-    hset_timeout(s, 2000);
+    hset_timeout(s, 3000);
     uint64_t asked = plat_now_ns();
-    int n = frame_send(s, S_LIST, req, sizeof req, NULL, 0) ? frame_recv(s, &type, buf) : -1;
+    uint32_t size = 0;
+    uint8_t *buf = NULL;
+    int n = -1;
+    if (frame_send(s, S_LIST, req, sizeof req, NULL, 0) && recv_all(s, &size, 4) && size >= 1 && size <= LIST_FRAME_MAX &&
+        recv_all(s, &type, 1) && (buf = malloc(size)) && recv_all(s, buf, size - 1))
+        n = (int)size - 1;
     r->ms = (int)((plat_now_ns() - asked) / 1000000);
     hclose(s);
-    if (n >= 4 && type == S_ERROR) return lobby_state(rd32(buf));
-    if (n < 4 || type != S_HUBS) return HUB_NO_ANSWER;
-    uint32_t count = rd32(buf);
-    for (uint32_t i = 0; i < count && r->n < LOBBY_LIST_MAX && 4 + (i + 1) * (8 + NETINFO_SIZE) <= (uint32_t)n; i++) {
-        const uint8_t *e = buf + 4 + i * (8 + NETINFO_SIZE);
-        r->ids[r->n] = rd64(e);
-        memcpy(r->infos[r->n++], e + 8, NETINFO_SIZE);
+    int state = HUB_ONLINE;
+    if (n >= 4 && type == S_ERROR) state = lobby_state(rd32(buf));
+    else if (n < 4 || type != S_HUBS) state = HUB_NO_ANSWER;
+    else {
+        uint32_t count = rd32(buf);
+        r->listed = (int)count;
+        for (uint32_t i = 0; i < count && r->n < LOBBY_LIST_MAX && 4 + (uint64_t)(i + 1) * (8 + NETINFO_SIZE) <= (uint32_t)n; i++) {
+            const uint8_t *e = buf + 4 + (size_t)i * (8 + NETINFO_SIZE);
+            r->ids[r->n] = rd64(e);
+            memcpy(r->infos[r->n++], e + 8, NETINFO_SIZE);
+        }
     }
-    return HUB_ONLINE;
+    free(buf);
+    return state;
+}
+
+// A search's question to the hub server (1.0.2.7): Scan waits for it a while (SCAN_LIST_WAIT_MS after the LAN's search)
+// and goes on without it if it is late - the game's search thread, and with it a village's Hunter Search and every
+// trip, waited before for as long as the lookup and the connection took, which on a bad network has no end. A late
+// answer is dropped by the thread that gets it.
+#define SCAN_LIST_WAIT_MS 4500
+typedef struct {
+    LobbyList r;
+    bool done;
+    int refs;
+} ListJob;
+static pthread_mutex_t lj_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lj_cv = PTHREAD_COND_INITIALIZER;
+static void list_job_release(ListJob *j) {  // (caller holds lj_mu)
+    if (--j->refs == 0) free(j);
 }
 
 static void *lobby_list_thread(void *arg) {  // (while the LAN is searched; r->server set)
     plat_thread_name("ldn-list");
-    LobbyList *r = arg;
+    ListJob *j = arg;
+    LobbyList *r = &j->r;
     static int last = HUB_ONLINE;
-    r->state = lobby_list(r->server, NULL, 1500, r);
+    r->state = lobby_list(r->server, NULL, 3000, r);
     if (r->state != last && r->state != HUB_ONLINE)
-        LOG("[ldn] hub server %s: %s: only LAN / Join hubs are searched\n", r->server,
-            r->state == HUB_NOT_FOUND ? "not found" : r->state == HUB_UNREACHABLE ? "unreachable" : "no list");
+        LOG("[ldn] hub server %s: %s%s%s%s: only LAN / Join hubs are searched\n", r->server,
+            r->state == HUB_NOT_FOUND ? "not found" : r->state == HUB_UNREACHABLE ? "unreachable" : "no list",
+            r->why[0] ? " (" : "", r->why, r->why[0] ? ")" : "");
     last = r->state;
     hub_report(NOTE_SEARCH, r->server, r->state, r->ms, r->state == HUB_ONLINE ? r->n : -1);
+    pthread_mutex_lock(&lj_mu);
+    j->done = true;
+    pthread_cond_broadcast(&lj_cv);
+    list_job_release(j);
+    pthread_mutex_unlock(&lj_mu);
     return NULL;
 }
 
@@ -1227,7 +1470,28 @@ static void *uplink_thread(void *arg) {
     static __thread uint8_t buf[MAX_FRAME];
     uint8_t type;
     int n, reason = DR_SIGNAL_LOST;
-    while ((n = frame_recv(L.up.s, &type, buf)) >= 0) {
+    hsock s = L.up.s;
+    hset_timeout(s, (int)(LINK_SILENT_NS / 1000000));  // (a frame begun and not finished: that long at most)
+    L.up.rx_ns = plat_now_ns();
+    uint64_t ping_at = plat_now_ns() + LINK_PING_NS;
+    for (;;) {
+        int w = L.up.alive ? wait_readable(s, 1000) : -1;
+        uint64_t now = plat_now_ns();
+        if (now >= ping_at) {  // (the host counts it: a station that says nothing is taken out of the network)
+            link_send(&L.up, F_PING, NULL, 0, NULL, 0);
+            ping_at = now + LINK_PING_NS;
+        }
+        if (w < 0) break;
+        if (w == 0) {
+            uint64_t last = L.up.rx_ns > L.up.udp_rx_ns ? L.up.rx_ns : L.up.udp_rx_ns;
+            if (last < now && now - last > LINK_SILENT_NS) {  // (last may be newer than now: another thread saw a datagram)
+                LOG("[ldn] nothing from the host for %d s: the network is taken for lost\n", (int)((now - last) / 1000000000ull));
+                break;
+            }
+            continue;
+        }
+        if (!L.up.alive || (n = frame_recv(s, &type, buf)) < 0) break;  // (alive: not closed meanwhile by station_leave)
+        L.up.rx_ns = plat_now_ns();
         if (type == F_PACKET && n >= (int)sizeof(VPacket)) {
             VPacket p;
             memcpy(&p, buf, sizeof p);
@@ -1323,8 +1587,15 @@ static void station_leave(void) {  // (caller: not holding L.mu)
 #include <pthread.h>
 // Android's Wi-Fi drops broadcasts to save battery unless an app asks otherwise: on while the local play service is up
 // (GameActivity.lanSearch), and (1.0.2.6) while Play with MHXX players is on (xplink.c's LAN hubs: ldn_lan_wifi_xplay)
-static bool lw_ldn, lw_xplay;
-static pthread_mutex_t lw_mu = PTHREAD_MUTEX_INITIALIZER;  // (the two are set from different threads: the lock in order)
+// (1.0.2.7) The setting is applied by a thread of its own, never on the caller's: nn::ldn's Initialize and Finalize run on
+// the game's network thread, a village's Hunter Search makes and ends a network every 10 s, and a call into Java there
+// (a binder call to the system's Wi-Fi service, under the class's lock) that waits holds the game's network thread - and
+// with it every trip, which waits for that thread (gu-native viaje-trabado: the cycle stopped right after a network was
+// destroyed, the next Finalize never logged "broadcasts off", and the game could not travel). The thread applies the
+// latest wish: quick off-and-on pairs (each Hunter Search turn) leave the lock held, as they should.
+static bool lw_ldn, lw_xplay, lw_applied, lw_started;
+static pthread_mutex_t lw_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lw_cv = PTHREAD_COND_INITIALIZER;
 static void lan_wifi_set(bool on) {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     jobject act = env ? (jobject)SDL_GetAndroidActivity() : NULL;
@@ -1336,16 +1607,45 @@ static void lan_wifi_set(bool on) {
     if (cls) (*env)->DeleteLocalRef(env, cls);
     (*env)->DeleteLocalRef(env, act);
 }
+static void *lan_wifi_thread(void *arg) {
+    (void)arg;
+    plat_thread_name("ldn-lanwifi");
+    pthread_mutex_lock(&lw_mu);
+    for (;;) {
+        while ((lw_ldn || lw_xplay) == lw_applied) pthread_cond_wait(&lw_cv, &lw_mu);
+        bool want = lw_ldn || lw_xplay;
+        pthread_mutex_unlock(&lw_mu);
+        uint64_t t0 = plat_now_ns();
+        lan_wifi_set(want);
+        uint64_t ms = (plat_now_ns() - t0) / 1000000;
+        if (ms >= 2000) LOG("[ldn] the system took %llu ms to turn Wi-Fi broadcasts %s\n", (unsigned long long)ms, want ? "on" : "off");
+        pthread_mutex_lock(&lw_mu);
+        lw_applied = want;
+    }
+    return NULL;
+}
+static void lan_wifi_want(void) {  // (caller holds lw_mu)
+    if (!lw_started) {
+        pthread_t th;
+        lw_started = !pthread_create(&th, NULL, lan_wifi_thread, NULL);
+        if (lw_started) pthread_detach(th);
+        else {  // (no thread: as before, on the caller's)
+            lan_wifi_set(lw_applied = lw_ldn || lw_xplay);
+            return;
+        }
+    }
+    pthread_cond_signal(&lw_cv);
+}
 static void lan_wifi(bool on) {
     pthread_mutex_lock(&lw_mu);
     lw_ldn = on;
-    lan_wifi_set(lw_ldn || lw_xplay);
+    lan_wifi_want();
     pthread_mutex_unlock(&lw_mu);
 }
 void ldn_lan_wifi_xplay(bool on) {
     pthread_mutex_lock(&lw_mu);
     lw_xplay = on;
-    lan_wifi_set(lw_ldn || lw_xplay);
+    lan_wifi_want();
     pthread_mutex_unlock(&lw_mu);
 }
 // The probe to each network's own broadcast address as well: 255.255.255.255 follows the default route, and on a phone
@@ -1518,9 +1818,102 @@ static bool xplay_ready(const XBackend *b, int wait_ms) {
     return false;
 }
 
+// ---- (1.0.2.7) The game's calls, watched. A trip in a village, or the multiplayer menu, waits for the game's network
+// thread, and players saw the game "stuck" for minutes after a network was destroyed (gu-native viaje-trabado, 7 players;
+// the log said nothing more). The calls that change the network are timed: one still running after WATCH_STALL_NS, or a
+// network destroyed with nothing asked after it for WATCH_IDLE_NS (the game makes or closes the next one at once), logs
+// the last calls with their times and, once a session, every guest thread's state (what it waits on, its lr and callers).
+#define WATCH_RING 16
+#define WATCH_STALL_NS 10000000000ull
+#define WATCH_IDLE_NS 20000000000ull
+static pthread_mutex_t w_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { const char *fn; uint64_t at; uint32_t ms; } w_ring[WATCH_RING];  // (the last calls, oldest first from w_next)
+static unsigned w_next;
+static struct { const char *fn; uint32_t th; uint64_t at; int said; } w_now[8];  // (the calls running now)
+static const char *w_last_fn;
+static uint64_t w_last_end;
+static bool w_idle_said, w_dumped, w_started;
+typedef struct { int slot; } WatchTok;
+static WatchTok watch_enter(const char *fn) {
+    WatchTok t = {-1};
+    pthread_mutex_lock(&w_mu);
+    for (int i = 0; i < 8 && t.slot < 0; i++)
+        if (!w_now[i].fn) t.slot = i, w_now[i].fn = fn, w_now[i].at = plat_now_ns(), w_now[i].said = 0,
+                          w_now[i].th = kernel_current_thread_handle();
+    pthread_mutex_unlock(&w_mu);
+    return t;
+}
+static void watch_leave(WatchTok *t) {
+    if (t->slot < 0) return;
+    uint64_t now = plat_now_ns();
+    pthread_mutex_lock(&w_mu);
+    const char *fn = w_now[t->slot].fn;
+    uint64_t took = now - w_now[t->slot].at;
+    w_ring[w_next % WATCH_RING].fn = fn, w_ring[w_next % WATCH_RING].at = w_now[t->slot].at;
+    w_ring[w_next % WATCH_RING].ms = (uint32_t)(took / 1000000);
+    w_next++;
+    w_last_fn = fn, w_last_end = now, w_idle_said = false;
+    int said = w_now[t->slot].said;
+    w_now[t->slot].fn = NULL;
+    pthread_mutex_unlock(&w_mu);
+    if (said) LOG("[ldn] the game's %s returned after %llu s\n", fn, (unsigned long long)(took / 1000000000ull));
+}
+#define LDN_WATCH() WatchTok wt_ __attribute__((cleanup(watch_leave))) = watch_enter(__func__ + 4)  // ("ldn_destroy" -> "destroy")
+static void watch_recent(char *out, size_t size, uint64_t now) {  // (caller holds w_mu)
+    size_t at = 0;
+    out[0] = 0;
+    for (unsigned i = w_next > WATCH_RING ? w_next - WATCH_RING : 0; i < w_next && at + 48 < size; i++)
+        at += (size_t)snprintf(out + at, size - at, " %s (%.1f s ago, %u ms)", w_ring[i % WATCH_RING].fn,
+                               (double)(now - w_ring[i % WATCH_RING].at) / 1e9, w_ring[i % WATCH_RING].ms);
+}
+static void *watch_thread(void *arg) {
+    (void)arg;
+    plat_thread_name("ldn-watch");
+    for (;;) {
+        plat_sleep_until_ns(plat_now_ns() + 1000000000ull);
+        uint64_t now = plat_now_ns();
+        char what[160] = "", recent[1024];
+        pthread_mutex_lock(&w_mu);
+        for (int i = 0; i < 8 && !what[0]; i++) {
+            uint64_t age = w_now[i].fn ? now - w_now[i].at : 0;
+            if (w_now[i].fn && ((age > WATCH_STALL_NS && w_now[i].said == 0) || (age > 6 * WATCH_STALL_NS && w_now[i].said == 1))) {
+                w_now[i].said++;
+                snprintf(what, sizeof what, "the game's %s (thread %x) has not returned for %llu s", w_now[i].fn, w_now[i].th,
+                         (unsigned long long)(age / 1000000000ull));
+            }
+        }
+        bool busy = false;
+        for (int i = 0; i < 8; i++) busy |= w_now[i].fn != NULL;
+        if (!what[0] && !busy && !w_idle_said && w_last_fn && !strcmp(w_last_fn, "destroy") && L.state == ST_ACCESS_POINT &&
+            now - w_last_end > WATCH_IDLE_NS) {
+            w_idle_said = true;
+            snprintf(what, sizeof what, "a network was destroyed %llu s ago and the game has asked nothing since",
+                     (unsigned long long)((now - w_last_end) / 1000000000ull));
+        }
+        if (what[0]) watch_recent(recent, sizeof recent, now);
+        bool dump = what[0] && !w_dumped;
+        if (dump) w_dumped = true;
+        pthread_mutex_unlock(&w_mu);
+        if (!what[0]) continue;
+        LOG("[ldn] stall: %s; state %d; the last calls:%s\n", what, L.state, recent);
+        if (dump) kernel_dump_threads("the game's network calls stalled (net/ldn.c)");
+    }
+    return NULL;
+}
+static void watch_start(void) {
+    pthread_mutex_lock(&w_mu);
+    if (!w_started) {
+        pthread_t th;
+        w_started = !pthread_create(&th, NULL, watch_thread, NULL);
+        if (w_started) pthread_detach(th);
+    }
+    pthread_mutex_unlock(&w_mu);
+}
+
 // ---- nn::ldn
 
-HLE_FUNC("_ZN2nn3ldn10InitializeEv", ldn_initialize) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn10InitializeEv", ldn_initialize) { NTRACE(); LDN_WATCH();
+    watch_start();
     lan_wifi(true);
     pthread_mutex_lock(&L.mu);
     if (!L.ev) L.ev = kernel_create_event_pair(&(uint32_t){0}, &L.ev_r);
@@ -1557,7 +1950,7 @@ static void to_initialized(void) {
     L.own_ip = L.subnet = 0;
 }
 
-HLE_FUNC("_ZN2nn3ldn8FinalizeEv", ldn_finalize) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn8FinalizeEv", ldn_finalize) { NTRACE(); LDN_WATCH();
     lan_wifi(false);
     to_initialized();
     L.state = ST_NONE;
@@ -1567,7 +1960,7 @@ HLE_FUNC("_ZN2nn3ldn8GetStateEv", ldn_get_state) { NTRACE(); RET(L.state); }
 HLE_FUNC("_ZN2nn3ldn19GetDisconnectReasonEv", ldn_get_reason) { NTRACE(); RET(L.reason); }
 
 // AttachStateChangeEvent(SystemEventType *): the event fires on every change of the state or the network
-HLE_FUNC("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ldn_attach_event) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ldn_attach_event) { NTRACE(); LDN_WATCH();
     if (!L.ev) L.ev = kernel_create_event_pair(&(uint32_t){0}, &L.ev_r);
     c->r[1] = L.ev_r;
     c->r[2] = 0;  // not managed: the handle stays ours
@@ -1609,13 +2002,13 @@ HLE_FUNC("_ZN2nn3ldn16GetNetworkConfigEPNS0_13NetworkConfigE", ldn_get_net_confi
 }
 
 // ---- access point (host)
-HLE_FUNC("_ZN2nn3ldn15OpenAccessPointEv", ldn_open_ap) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn15OpenAccessPointEv", ldn_open_ap) { NTRACE(); LDN_WATCH();
     if (L.state != ST_INITIALIZED) { RET(R_INVALID_STATE); return; }
     L.state = ST_ACCESS_POINT;
     signal_change();
     RET(0);
 }
-HLE_FUNC("_ZN2nn3ldn16CloseAccessPointEv", ldn_close_ap) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn16CloseAccessPointEv", ldn_close_ap) { NTRACE(); LDN_WATCH();
     if (L.state != ST_ACCESS_POINT && L.state != ST_AP_CREATED) { RET(R_INVALID_STATE); return; }
     to_initialized();
     L.state = ST_INITIALIZED;
@@ -1699,16 +2092,17 @@ static uint32_t create_network(const uint8_t *cfg, const uint8_t *sec, const uin
 }
 
 // CreateNetwork(const NetworkConfig &, const SecurityConfig &, const UserConfig &)
-HLE_FUNC("_ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE", ldn_create) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE", ldn_create) { NTRACE(); LDN_WATCH();
     RET(create_network(ARGP(0), ARGP(1), NULL, ARGP(2)));
 }
 // CreateNetworkPrivate(config, security, SecurityParameter, user, address entry count, const AddressEntry *)
 HLE_FUNC("_ZN2nn3ldn20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiPKNS0_12AddressEntryE",
          ldn_create_private) {
+    LDN_WATCH();
     RET(create_network(ARGP(0), ARGP(1), ARGP(2), ARGP(3)));
 }
 
-HLE_FUNC("_ZN2nn3ldn14DestroyNetworkEv", ldn_destroy) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn14DestroyNetworkEv", ldn_destroy) { NTRACE(); LDN_WATCH();
     if (L.state != ST_AP_CREATED) { RET(R_INVALID_STATE); return; }
     if (X_be) X_be->destroy(), X_be = NULL;
     else host_stop(DR_DESTROYED_BY_USER);
@@ -1721,7 +2115,7 @@ HLE_FUNC("_ZN2nn3ldn14DestroyNetworkEv", ldn_destroy) { NTRACE();
     RET(0);
 }
 
-HLE_FUNC("_ZN2nn3ldn16SetAdvertiseDataEPKvj", ldn_set_advertise) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn16SetAdvertiseDataEPKvj", ldn_set_advertise) { NTRACE(); LDN_WATCH();
     uint32_t n = ARG(1) < ADV_MAX ? ARG(1) : ADV_MAX;
     pthread_mutex_lock(&L.mu);
     memcpy(L.adv, ARGP(0), n);
@@ -1736,7 +2130,7 @@ HLE_FUNC("_ZN2nn3ldn16SetAdvertiseDataEPKvj", ldn_set_advertise) { NTRACE();
     RET(0);
 }
 
-HLE_FUNC("_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", ldn_set_accept) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", ldn_set_accept) { NTRACE(); LDN_WATCH();
     pthread_mutex_lock(&L.mu);
     L.accept_policy = (int)ARG(0);
     if (L.state == ST_AP_CREATED) { L.info[NI_ACCEPT_POLICY] = (uint8_t)ARG(0); push_info_locked(0); }
@@ -1745,7 +2139,7 @@ HLE_FUNC("_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", ldn_set_accep
 }
 
 // Reject(Ipv4Address): the host sends a player away
-HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) { NTRACE(); LDN_WATCH();
     if (X_be) { X_be->reject(ARG(0)); RET(0); return; }
     uint32_t r = DR_REJECTED;
     for (int i = 1; i < MAX_NODES; i++)
@@ -1757,13 +2151,13 @@ HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) { NTRACE();
 }
 
 // ---- station (joining)
-HLE_FUNC("_ZN2nn3ldn11OpenStationEv", ldn_open_station) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn11OpenStationEv", ldn_open_station) { NTRACE(); LDN_WATCH();
     if (L.state != ST_INITIALIZED) { RET(R_INVALID_STATE); return; }
     L.state = ST_STATION;
     signal_change();
     RET(0);
 }
-HLE_FUNC("_ZN2nn3ldn12CloseStationEv", ldn_close_station) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn12CloseStationEv", ldn_close_station) { NTRACE(); LDN_WATCH();
     if (L.state != ST_STATION && L.state != ST_STATION_CONNECTED && L.state != ST_ERROR) { RET(R_INVALID_STATE); return; }
     to_initialized();
     L.state = ST_INITIALIZED;
@@ -1785,19 +2179,17 @@ static bool filter_ok(const uint8_t *info, const uint8_t *f) {
 }
 
 // Scan(NetworkInfo *out, int *count, int max, const ScanFilter &, int channel)
-HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan) { NTRACE(); LDN_WATCH();
     uint32_t out = ARG(0), pcount = ARG(1);
     int max = (int)ARG(2);
     const uint8_t *filter = ARGP(3);
     if (L.state != ST_STATION && L.state != ST_ACCESS_POINT) { RET(R_INVALID_STATE); return; }
     static uint8_t infos[MAX_FOUND][NETINFO_SIZE];
-    static LobbyList online;
     struct sockaddr_in addrs[MAX_FOUND];
     uint64_t hubs[MAX_FOUND] = {0};
-    pthread_t lt;
     const XBackend *xb = xplay_backend();
     if (xb) {  // crossplay: the room's / server's networks only
-        int n = xplay_ready(xb, 10000) ? xb->scan(filter, infos, MAX_FOUND) : 0, k = 0;
+        int n = xplay_ready(xb, 10000) ? xb->scan(filter, infos, 32) : 0, k = 0;
         nfound = 0;
         for (int i = 0; i < n; i++) {
             if (!info_sane(infos[i]) || !filter_ok(infos[i], filter)) continue;
@@ -1815,36 +2207,92 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
         return;
     }
     hnet_init();  // (before the thread's first socket call)
-    bool asked = lobby_server(online.server) && online_ok(online.server, 60000) &&
-                 !pthread_create(&lt, NULL, lobby_list_thread, &online);
-    int n = discover(infos, addrs, 16), k = 0;
-    if (asked) {  // the server's hubs after the LAN's (a hub found both ways is joined directly)
-        pthread_join(lt, NULL);
-        for (int j = 0; j < online.n && n < MAX_FOUND; j++) {
+    ListJob *job = NULL;
+    char srv[LOBBY_NAME];
+    if (lobby_server(srv) && online_ok(srv, 60000) && (job = calloc(1, sizeof *job))) {
+        snprintf(job->r.server, sizeof job->r.server, "%s", srv);
+        job->refs = 2;  // (this search's and the thread's: the last one frees it)
+        pthread_t lt;
+        if (pthread_create(&lt, NULL, lobby_list_thread, job)) free(job), job = NULL;
+        else pthread_detach(lt);
+    }
+    int n = discover(infos, addrs, 16), nlan = n, k = 0;
+    const LobbyList *online = NULL;
+    static int late_said;
+    if (job) {  // the server's hubs after the LAN's (a hub found both ways is joined directly), if they come in time
+        struct timespec dl;
+        clock_gettime(CLOCK_REALTIME, &dl);
+        dl.tv_sec += SCAN_LIST_WAIT_MS / 1000;
+        dl.tv_nsec += (long)(SCAN_LIST_WAIT_MS % 1000) * 1000000;
+        if (dl.tv_nsec >= 1000000000) dl.tv_sec++, dl.tv_nsec -= 1000000000;
+        pthread_mutex_lock(&lj_mu);
+        while (!job->done && pthread_cond_timedwait(&lj_cv, &lj_mu, &dl) != ETIMEDOUT) {}
+        bool late = !job->done;
+        pthread_mutex_unlock(&lj_mu);
+        if (!late) online = &job->r, late_said = 0;
+        if (late && !late_said++)
+            LOG("[ldn] hub server %s: no answer within %d s: this search shows LAN / Join hubs only (said once)\n", srv,
+                SCAN_LIST_WAIT_MS / 1000);
+        for (int j = 0; online && j < online->n && n < MAX_FOUND; j++) {
             bool dup = false;
-            for (int i = 0; i < n; i++) dup |= !memcmp(infos[i] + NI_BSSID, online.infos[j] + NI_BSSID, 6);
+            for (int i = 0; i < n; i++) dup |= !memcmp(infos[i] + NI_BSSID, online->infos[j] + NI_BSSID, 6);
             if (dup) continue;
-            memcpy(infos[n], online.infos[j], NETINFO_SIZE);
-            addrs[n] = online.addr;
-            hubs[n++] = online.ids[j];
+            memcpy(infos[n], online->infos[j], NETINFO_SIZE);
+            addrs[n] = online->addr;
+            hubs[n++] = online->ids[j];
         }
     }
+    // What goes to the game (1.0.2.7): it takes `max` networks (24: three pages), and a hub server can list more. Before,
+    // the first 24 went, always the same ones, and the others never showed (gu-native salas-tope-24). Now the LAN's
+    // networks first, then the server's hubs with a free place, then the full ones; a Hunter Search network another
+    // version listed is left out (the game shows those nowhere). When the free hubs don't all fit, each search gives the
+    // next ones (a window that turns over them), so searching again shows the rest. Every network found is remembered for
+    // a join (found[]), shown or not.
+    static int order[MAX_FOUND];
+    int nlan_ok = 0, nfree = 0, nfull = 0;
     nfound = 0;
-    for (int i = 0; i < n; i++) {
-        if (!info_sane(infos[i]) || !filter_ok(infos[i], filter)) continue;
-        memcpy(found[nfound].bssid, infos[i] + NI_BSSID, 6);
-        memcpy(found[nfound].session, infos[i] + NI_SESSION_ID, 16);
-        found[nfound].hub = hubs[i];
-        found[nfound++].addr = addrs[i];
-        if (k < max) memcpy((uint8_t *)G2H(out) + (size_t)k++ * NETINFO_SIZE, infos[i], NETINFO_SIZE);
+    for (int pass = 0; pass < 3; pass++)  // (0: LAN, 1: the server's free hubs, 2: its full ones)
+        for (int i = pass ? nlan : 0; i < (pass ? n : nlan); i++) {
+            if (!info_sane(infos[i]) || !filter_ok(infos[i], filter)) continue;
+            if (pass && hunter_search_net(infos[i])) continue;
+            bool full = infos[i][NI_NODE_COUNT] >= infos[i][NI_NODE_MAX];
+            if (pass && (pass == 1) == full) continue;
+            memcpy(found[nfound].bssid, infos[i] + NI_BSSID, 6);
+            memcpy(found[nfound].session, infos[i] + NI_SESSION_ID, 16);
+            found[nfound].hub = hubs[i];
+            found[nfound].addr = addrs[i];
+            order[nfound++] = i;
+            *(pass == 0 ? &nlan_ok : pass == 1 ? &nfree : &nfull) += 1;
+        }
+    static unsigned turn;  // (the window's start among the free hubs, moved on by each search that can't show them all)
+    int room = max > nlan_ok ? max - nlan_ok : 0, from = -1;
+    for (int i = 0; i < nlan_ok && k < max; i++) memcpy((uint8_t *)G2H(out) + (size_t)k++ * NETINFO_SIZE, infos[order[i]], NETINFO_SIZE);
+    if (nfree > room && room > 0) {
+        from = (int)(turn % (unsigned)nfree);
+        for (int j = 0; j < room; j++)
+            memcpy((uint8_t *)G2H(out) + (size_t)k++ * NETINFO_SIZE, infos[order[nlan_ok + (from + j) % nfree]], NETINFO_SIZE);
+        turn += (unsigned)room;
+    } else {
+        for (int j = nlan_ok; j < nfound && k < max; j++)
+            memcpy((uint8_t *)G2H(out) + (size_t)k++ * NETINFO_SIZE, infos[order[j]], NETINFO_SIZE);
     }
     if (pcount) ST32(pcount, k);
     static int last = -1, last_online = -1, last_max = -1;
-    int listed = asked && online.state == HUB_ONLINE ? online.n : 0;
-    if (nfound != last || listed != last_online || max != last_max) {
-        LOG("[ldn] scan: %d network(s) found (%d listed on the hub server), %d given to the game (room for %d)\n",
-            nfound, listed, k, max);
+    int listed = online && online->state == HUB_ONLINE ? online->listed : 0;
+    static uint64_t turn_said;  // (the window's line: when the counts change, else once a minute at most)
+    if (nfound != last || listed != last_online || max != last_max || (from >= 0 && plat_now_ns() - turn_said > 60000000000ull)) {
+        if (from >= 0) turn_said = plat_now_ns();
+        char more[96] = "";
+        if (from >= 0) snprintf(more, sizeof more, "; %d hubs with a free place, more than fit: this search shows from number %d on", nfree, from + 1);
+        LOG("[ldn] scan: %d network(s) found (%d listed on the hub server, %d of them full), %d given to the game (room "
+            "for %d)%s\n",
+            nfound, listed, nfull, k, max, more);
         last = nfound, last_online = listed, last_max = max;
+    }
+    if (job) {
+        pthread_mutex_lock(&lj_mu);
+        list_job_release(job);
+        pthread_mutex_unlock(&lj_mu);
     }
     RET(0);
 }
@@ -1917,6 +2365,7 @@ static uint32_t connect_network(const uint8_t *info, const uint8_t *user, uint16
         return R_CONNECT_FAILURE;
     }
     hset_timeout(s, 0);
+    hset_send_timeout(s, LINK_SEND_TIMEOUT_MS);
     pthread_mutex_lock(&L.mu);
     memcpy(L.info, buf + 8, NETINFO_SIZE);
     L.own_ip = rd32(node_at(L.info, node) + NODE_IP);
@@ -1924,6 +2373,7 @@ static uint32_t connect_network(const uint8_t *info, const uint8_t *user, uint16
     pthread_mutex_init(&L.up.wmu, NULL);
     L.up.s = s, L.up.alive = true, L.up.ip = L.subnet | 1;
     L.up.token = rd32(buf + 4), L.up.udp_up = false, L.up.udp_rx_ns = 0;
+    L.up.send_failed = false, L.up.rx_ns = plat_now_ns();
     L.up.relay_pair = pair, L.up.relay_secret = secret;
     memset(L.up.st_n, 0, sizeof L.up.st_n), memset(L.up.st_max, 0, sizeof L.up.st_max), L.up.st_since = plat_now_ns();
     L.state = ST_STATION_CONNECTED, L.reason = DR_NONE;
@@ -1947,10 +2397,10 @@ static uint32_t connect_network(const uint8_t *info, const uint8_t *user, uint16
 }
 
 // Connect(const NetworkInfo &, const SecurityConfig &, const UserConfig &, int version, ConnectOption)
-HLE_FUNC("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", ldn_connect) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", ldn_connect) { NTRACE(); LDN_WATCH();
     RET(connect_network(ARGP(0), ARGP(2), (uint16_t)ARG(3)));
 }
-HLE_FUNC("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEi", ldn_connect2) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEi", ldn_connect2) { NTRACE(); LDN_WATCH();
     RET(connect_network(ARGP(0), ARGP(2), (uint16_t)ARG(3)));
 }
 // ConnectPrivate(config, security, SecurityParameter, user, int version, ConnectOption): a network known by its
@@ -1968,10 +2418,11 @@ static uint32_t connect_private(Cpu *c) {
 }
 HLE_FUNC("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE",
          ldn_connect_private) {
+    LDN_WATCH();
     RET(connect_private(c));
 }
 
-HLE_FUNC("_ZN2nn3ldn10DisconnectEv", ldn_disconnect) { NTRACE();
+HLE_FUNC("_ZN2nn3ldn10DisconnectEv", ldn_disconnect) { NTRACE(); LDN_WATCH();
     if (L.state != ST_STATION_CONNECTED && L.state != ST_ERROR) { RET(R_INVALID_STATE); return; }
     if (X_be) X_be->disconnect(), X_be = NULL, vsock_network_down();
     else station_leave();

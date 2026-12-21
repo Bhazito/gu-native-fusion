@@ -1232,6 +1232,10 @@ void plat_fatal_notice_why(const char *why) {
         msg = settings_text(config_language(), "The game stopped: one of its files is shorter than it should be, or damaged (cut "
                                                "short when it was copied). Copy the romfs folder to the device again; System › "
                                                "Your game › Verify game files names the file.");
+    // (dispatch.c null_call_note, "no function at 0": the error screen says what to do, LogShareActivity; this only for the log)
+    else if (why && !strncmp(why, "null_call", 9))
+        msg = "The game stopped: it tried to use something it had loaded that isn't there, most likely a file of the game's or of "
+              "a mod's that is missing, empty or cut short. log.txt names the files the game read last.";
     if (crash_screen(why)) {
         fprintf(stderr, "\n*** %s\n", msg);
         usleep(300000);  // (the log's last lines on their way to the file: stderr is a pipe, log_tee)

@@ -960,6 +960,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(draw_distance);
     SAME(smooth_gradients);
     SAME(frame_gen);
+    SAME(full_textures);
     SAME(upscale_sharp);
     SAME(msaa);
     SAME(fxaa);
@@ -1674,8 +1675,8 @@ void crossplay_rows(std::vector<Row> &r) {
         {
             static std::vector<XLobbyRoom> listed;
             static bool asked;  // (the list opens by itself when the answer comes after a tap)
-            XLobbyRoom found[XLOBBY_MAX];
-            int lstate = XL_NONE, n = xlobby_rooms(found, XLOBBY_MAX, &lstate);
+            std::vector<XLobbyRoom> found(XLOBBY_MAX);  // (1.2: 256 of them, off the stack)
+            int lstate = XL_NONE, n = xlobby_rooms(found.data(), XLOBBY_MAX, &lstate);
             Row row;
             row.id = "xplay.lobby";
             row.title = xl("Public rooms", "Salas públicas");
@@ -1690,9 +1691,9 @@ void crossplay_rows(std::vector<Row> &r) {
                           "\"contraseña\" necesitan la suya.");
             Row copy = row;
             auto open_list = [copy]() {
-                XLobbyRoom all[XLOBBY_MAX];
-                int st = XL_NONE, k = xlobby_rooms(all, XLOBBY_MAX, &st);
-                listed.assign(all, all + k);
+                std::vector<XLobbyRoom> all(XLOBBY_MAX);
+                int st = XL_NONE, k = xlobby_rooms(all.data(), XLOBBY_MAX, &st);
+                listed.assign(all.begin(), all.begin() + std::max(k, 0));
                 if (!k) return;
                 std::vector<std::string> names;
                 for (const XLobbyRoom &x : listed)
@@ -4862,6 +4863,24 @@ void rows_graphics_advanced_70(std::vector<Row> &r) {  // [Graphics] FrameGen (n
 }
 void reset_graphics_advanced_70() { s.draft.frame_gen = config_defaults().frame_gen; }
 MENU_ENTRY("graphics/advanced", 70, rows_graphics_advanced_70, reset_graphics_advanced_70);
+// Full-size textures (1.0.2, GU#259; the MH4U port has its own): where the device has under 5 GB, its 3D textures keep
+// their largest levels (nvn/vulkan/textures.c low_memory_textures), at the player's own risk; a start-up setting
+extern "C" bool vk_low_memory_device(void);
+void rows_graphics_advanced_65(std::vector<Row> &r) {
+    add_bool(r, "fulltex", en_es("Full-size textures", "Texturas a tamaño completo"), &s.draft.full_textures, ini("FullTextures"));
+    r.back().warn = s.draft.full_textures;
+    r.back().help = en_es("On a phone with little memory the game's 3D textures leave out their largest size, so it doesn't "
+                          "run out of memory and close: monsters seen up close look softer. On: they keep it, but the game "
+                          "can close for lack of memory; at your own risk. Low-end mode still makes them smaller. Needs a "
+                          "restart.",
+                          "En un teléfono con poca memoria, las texturas 3D del juego dejan afuera su tamaño más grande para "
+                          "que no se quede sin memoria y se cierre: los monstruos de cerca se ven más suaves. Activado: lo "
+                          "conservan, pero el juego puede cerrarse por falta de memoria; bajo tu responsabilidad. El modo "
+                          "gama baja igual las achica. Requiere reiniciar.");
+}
+void reset_graphics_advanced_65() { s.draft.full_textures = config_defaults().full_textures; }
+bool shown_graphics_advanced_65() { return vk_low_memory_device(); }
+MENU_ENTRY("graphics/advanced", 65, rows_graphics_advanced_65, reset_graphics_advanced_65, shown_graphics_advanced_65);
 #else
 void rows_graphics_advanced_30(std::vector<Row> &r) {  // [Display] GPU: Automatic, or a device by its name
     const Config &c = s.draft;                                  // (nvn/vulkan/device.c pick_device), at the next start
@@ -5382,12 +5401,29 @@ std::vector<Row> page_rows(const std::string &id) {
     }
     return r;
 }
+// (1.1) Whether a page holds options of its own: a row that sets one (not an action, a link to a page or a heading), or
+// an entry that puts some back (its pages' too). System > Game code is a single action, Your game and DLC and event
+// quests are actions too: nothing there to save or to reset, and the controller's Save row there was greyed for good
+// (the Anbernic, v11-telefono)
+bool page_has_options(const std::string &id, const std::vector<Row> &rows) {
+    for (const Row &row : rows)
+        if (!row.action && !row.header)
+            return true;
+    for (const MenuEntry &e : menu_entries())
+        if (e.reset && in_page(e.page, id))  // (shown or not: Reset puts it back all the same, reset_section)
+            return true;
+    return false;
+}
 std::vector<Row> main_rows() {
     const std::string id = current_page();
     std::vector<Row> r = page_rows(id);
-    if (!touch_ui() || SDL_HasGamepad())  // (a finger has the header's Save; a controller can't reach that one)
+    const bool options = page_has_options(id, r);
+    // (a finger has the header's Save; a controller can't reach that one. Not on a page with nothing of its own to save:
+    // what other pages changed is saved there by the header's Save, the controller's top button or Ctrl+S, page_keys,
+    // and asked about on the way out)
+    if ((!touch_ui() || SDL_HasGamepad()) && options)
         action(r, "save", tr("Save"), []() { s.command = Command::Save; }, dirty());
-    if (s.page != ABOUT_PAGE)  // (Credits & Licenses: nothing to reset)
+    if (s.page != ABOUT_PAGE && options)  // (Credits & Licenses, and a page of actions alone: nothing to reset)
         action(r, "reset", tr(s.view == View::Page ? "Reset this page" : "Reset this section"), [id]() {
             s.reset_at = id;
             push(View::Reset, "dialog.cancel");
@@ -6017,7 +6053,8 @@ const PhoneHelp PHONE_HELP[] = {
     {"Controls", "Auto: they show while no controller is connected. Never: only the settings button stays.",
      "Automático: se ven mientras no haya un mando conectado. Nunca: solo queda el botón de opciones."},
     {"MoveHUD", "On: with the touch controls the HUD has an arrangement of its own, out of your thumbs' way. Off: the same HUD as without them.", "Activado: con los controles táctiles el HUD tiene un acomodo propio, lejos de los pulgares. Desactivado: el mismo HUD que sin ellos."},
-    {"CameraSpeed", "How far the camera turns for a drag.", "Cuánto gira la cámara al arrastrar."},
+    {"CameraSpeed", "How far the camera turns for a drag: at 1.00x about 90 degrees for a drag the screen's height, the same in the four ports; up to 5.00x.",
+     "Cuánto gira la cámara al arrastrar: con 1,00x unos 90 grados por un arrastre del alto de la pantalla, igual en los cuatro ports; hasta 5,00x."},
     {"Opacity", "How solid the touch controls look.", "Qué tan sólidos se ven los controles táctiles."},
     {"Vibration", "A short vibration when you press a touch control.", "Una vibración corta al tocar un control."},
     {"PhoneRumble", "The game's rumble on the phone too, with or without a controller.", "La vibración del juego también en el teléfono, con o sin mando."},

@@ -210,6 +210,7 @@ int64_t vk_bcn_bytes(void);                                      // (textures.c:
 uint64_t vk_ram_mb(void);                                        // (textures.c: the device's memory, MHGU_RAM_MB to test)
 VkFormatFeatureFlags vk_format_features(VkFormat f);             // (textures.c: optimal tiling, MHGU_VK_FMT_MASK applied)
 VkImageUsageFlags vk_usage_supported(VkFormat f, VkImageUsageFlags usage);  // (textures.c: usage the format has)
+VkImageView vk_far_depth_view(VkFormat fmt, VkImageAspectFlags aspect, int textype);  // (textures.c: Shadows Off)
 void vk_exec_mem(uint64_t *staging, int *chunks, uint64_t *vc);  // (exec.c: the staging ring's and vertex cache's bytes)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 // The devices that can run the game (Vulkan 1.1; one per name, in the driver's order) and which of them runs it (-1:
@@ -217,6 +218,10 @@ void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 int vk_gpu_list(const char **names, int max, int *in_use);
 // A PowerVR (or MHGU_VK_POWERVR=1): one driver compile at a time, on one worker (device.c one_compiler_install)
 bool vk_gpu_powervr(void);
+// A Huawei Maleoon (or MHGU_VK_MALEOON=1): the same one compile at a time on one worker, nothing else of a PowerVR's
+bool vk_gpu_maleoon(void);
+// A PowerVR Rogue (or MHGU_VK_PVR_TRIM=1): the phone's trims give idle memory back a little at a time (exec.c)
+bool vk_pvr_gentle_trim(void);
 bool vk_shader_progress(int *done, int *total);  // (exec.c) the start's shader builds not done yet, and how far: the overlay's plate
 // An Arm Mali (MHGU_VK_MALI=1 / 0 for tests)
 bool vk_gpu_mali(void);

@@ -91,6 +91,9 @@ void touch_hud_front(void);  // (render thread) and it is the front end's (the t
 // (render thread) a model drawn in a window of the game's this frame (the smithy's weapon, the item box's hunter: a
 // depth-tested draw in a viewport smaller than the picture), which the game turns with the sticks
 void touch_hud_preview(void);
+// (render thread, fix1208) a row of the training advice's button guide drawn this frame: 0 Close (A), 1 Toggle Display
+// (X). The second alone, no menu window: the advice hidden with X, the hunter still held (runtime/touch.cpp)
+void touch_hud_guide(int row);
 // (any thread) where a part (HP_*) was drawn last, in display pixels, its art and a margin: x0, y0, x1, y1. Moved or
 // not, the touch controls shown or not; false while it isn't drawn (no hunt, a menu over it, a cutscene)
 bool touch_hud_zone(int part, float display_w, float display_h, float rect[4]);

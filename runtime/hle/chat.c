@@ -103,7 +103,7 @@ static void send_text(Cpu *c, const char *text) {
         ST32(sp, 1);
         c->r[13] = sp;
         call(c, FN_SEND_CHAT, object, CHAT_TYPE + (uint32_t)index, data + 0x514, buf);
-        LOG("[chat] sent \"%s\"\n", text);
+        LOG("[chat] sent (%d characters; what was written is not logged)\n", (int)strlen(text));
     }
     memcpy(c->r, saved, sizeof saved);
 }

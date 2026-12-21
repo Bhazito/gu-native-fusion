@@ -17,6 +17,10 @@ bool romfs_incomplete(double *gb, int *empty);
 uint64_t romfs_read(uint8_t *dst, uint64_t off, uint64_t size);
 // The RomFS path (e.g. "nativeNX/arc/...") of the file holding image offset off, or NULL.
 const char *romfs_file_at(uint64_t off);
+// (fix1208, a crash's report: dispatch.c) The files the game read last from its image, newest first (RomFS paths), and the
+// mod folders layered over it (their host paths), as many as fit in max: how many
+int romfs_last_reads(const char **out, int max);
+int romfs_mods(const char **out, int max);
 // The host file behind a RomFS path ("nativeNX/movie/movie00.mp4", a leading '/' allowed; a mod's copy if one
 // replaces it), or NULL.
 const char *romfs_host_path(const char *rpath);

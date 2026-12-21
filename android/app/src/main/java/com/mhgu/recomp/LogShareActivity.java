@@ -104,6 +104,30 @@ public class LogShareActivity extends Activity {
                                                                       LinearLayout.LayoutParams.WRAP_CONTENT);
         gap.setMargins(0, dp(12), 0, 0);
         // (runtime/hle/abort.c: the game's file system gave up on one of its files, GU#232) what to do, before the log
+        // (fix1208, runtime/dispatch.c null_call_note: "no function at 0") the game used something it loaded that isn't there
+        String why = crash ? getIntent().getStringExtra(EXTRA_WHY) : null;
+        if ("null_call_cut".equals(why))
+            box.addView(text(es ? "Algunos archivos del juego están cortados o vacíos: la copia no terminó. Vuelve a copiar la "
+                                  + "carpeta romfs al dispositivo. En el juego, Sistema › Tu partida › Verificar archivos del juego "
+                                  + "dice cuáles son; el registro nombra el primero."
+                                : "Some of the game's files are cut short or empty: the copy didn't finish. Copy the romfs folder "
+                                  + "to the device again. In the game, System › Your game › Verify game files names them; the "
+                                  + "log names the first one.", 15, GOLD, false), gap);
+        else if ("null_call_mods".equals(why))
+            box.addView(text(es ? "El juego quiso usar algo que cargó y no está: casi siempre un archivo que pide un mod o un "
+                                  + "plugin de Forge (que falta, o el mod es para otra versión). Apaga los mods, vuelve a entrar y "
+                                  + "después actívalos de a uno. El registro nombra los últimos archivos que leyó el juego."
+                                : "The game tried to use something it had loaded that isn't there: nearly always a file a mod or "
+                                  + "a Forge plugin asks for (missing, or the mod is for another version). Turn the mods off, start "
+                                  + "again, then turn them on one at a time. The log names the files the game read last.",
+                             15, GOLD, false), gap);
+        else if ("null_call".equals(why))
+            box.addView(text(es ? "El juego quiso usar algo que cargó y no está: casi siempre un archivo del juego que falta o está "
+                                  + "dañado. En el juego, Sistema › Tu partida › Verificar archivos del juego los revisa. El "
+                                  + "registro nombra los últimos archivos que leyó el juego."
+                                : "The game tried to use something it had loaded that isn't there: nearly always a file of the "
+                                  + "game's that is missing or damaged. In the game, System › Your game › Verify game files checks "
+                                  + "them. The log names the files the game read last.", 15, GOLD, false), gap);
         if (crash && "file_cut".equals(getIntent().getStringExtra(EXTRA_WHY)))
             box.addView(text(es ? "Uno de los archivos del juego es más corto de lo que debería, o está dañado: se cortó al "
                                   + "copiarlo. Vuelve a copiar la carpeta romfs al dispositivo. En el juego, Sistema › Tu "

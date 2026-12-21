@@ -139,7 +139,7 @@ HLE_FUNC("_ZN2nn3hid14InitializeNpadEv", hid_init_npad) { (void)c; }
 HLE_FUNC("_ZN2nn3hid18InitializeKeyboardEv", hid_init_keyboard) { (void)c; }
 HLE_FUNC("_ZN2nn3hid16GetKeyboardStateEPNS0_13KeyboardStateE", hid_keyboard_state) {
     int64_t n = __atomic_add_fetch(&sampling, 1, __ATOMIC_RELAXED);
-    memset(ARGP(0), 0, 0x38);
+    memset(ARGP(0), 0, 0x30);
     memcpy(ARGP(0), &n, 8);
 }
 HLE_FUNC("_ZN2nn3hid22SetSupportedNpadIdTypeEPKjj", hid_set_ids) { (void)c; }
@@ -190,12 +190,24 @@ HLE_FUNC("_ZN2nn3hid21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19Si
 // ---- vibration: the SDK's vibration player / mixer graph stays recompiled and sends its values every 5 ms through
 // hid SendVibrationValues (runtime/services/misc.c), which sets the rumble the window loop gives the controller.
 static volatile uint32_t g_rumble;
+static volatile uint64_t g_rumble_ns;  // (when the game last sent its values: input_rumble)
+uint64_t plat_now_ns(void);
 void input_set_rumble(uint16_t low, uint16_t high) {
     uint32_t v = (uint32_t)low << 16 | high;
+    __atomic_store_n(&g_rumble_ns, plat_now_ns(), __ATOMIC_RELAXED);
     // (a change wakes the window loop at once: it may be waiting between events, MHGU_PERF_INPUT_WAKE, runtime/ui.c)
     if (__atomic_exchange_n(&g_rumble, v, __ATOMIC_RELAXED) != v) ui_loop_wake();
 }
-uint32_t input_rumble(void) { return __atomic_load_n(&g_rumble, __ATOMIC_RELAXED); }
+// (fix1208) The game sends its values every 5 ms while it runs. When it stops sending them (the game held by a menu of the
+// port's, the app in the background, a long load, the game stopped) the last value would stay, and the window loop renews
+// it every 100 ms: a PS4 controller over Bluetooth vibrated until it was disconnected (a Galaxy A16, 1.0.2). A value older
+// than RUMBLE_STALE_NS counts as none: the controller and the phone stop.
+#define RUMBLE_STALE_NS 250000000ull
+uint32_t input_rumble(void) {
+    uint32_t v = __atomic_load_n(&g_rumble, __ATOMIC_RELAXED);
+    if (v && plat_now_ns() - __atomic_load_n(&g_rumble_ns, __ATOMIC_RELAXED) > RUMBLE_STALE_NS) return 0;
+    return v;
+}
 HLE_FUNC("_ZN2nn3hid25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE", hid_init_vibration) { (void)c; }
 HLE_FUNC("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", hid_vibration_handles) {
     int n = (int)ARG(1) < 2 ? (int)ARG(1) : 2;

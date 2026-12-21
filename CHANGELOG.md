@@ -1,6 +1,8 @@
 ## Unreleased (HUD)
 
 
+- From khorne's 1.0.2 to 1.2.1 (picked one by one, only what applied without touching our HUD, touch or map code): fixes for monster names, controller mapping and rumble, touch run and training advice, crossplay and chat text (UTF-8/CJK), 256 public rooms, pipeline cache, PowerVR/Android robustness, settings file negative numbers, and more. From morerokk: FSR 3.1.6 reprojection fix, keyboard state size, menu pointer, ImGui cursors. Left out: heat limit, item wheel, weapon tree (ours stays).
+
 - Colours: the settings menu's three themes and the touch controls are back to the game's own palette (bronze and gold on dark leather; Hunter: wine red and yellow) instead of the monochrome grey; the same structure.
 
 - Map: the area he is in is taken from where his position jumps (the game reads the next area's archive before he gets there), so each area's bounds stay its own.

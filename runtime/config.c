@@ -228,6 +228,13 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "FrameGen = Off\n"
     "\n"
+    "; Full-size textures: on a phone with little memory (under 5 GB) the game's 3D textures leave out their largest\n"
+    "; size (under 3.5 GB, their two largest), so it doesn't run out of memory and close. On: they keep them, sharper up\n"
+    "; close, but the game can close for lack of memory; at your own risk. Low-end mode still makes them smaller. Needs a\n"
+    "; restart\n"
+    "; Default: Off\n"
+    "FullTextures = Off\n"
+    "\n"
     "; PS1 filter: the look of the 3D games of the late 90s, style only (no other setting changes): the 3D world's\n"
     "; textures in sharp blocks, the 3D picture at about 240 lines with a TV of then's stronger colours, in 15-bit colour\n"
     "; with a pattern of dots, wobbly polygons, and scanlines that flicker as on an old TV. The HUD stays readable and this\n"
@@ -643,6 +650,11 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "LagCompensation = On\n"
     "\n"
+    "; Once a session, as the game first reaches the hub server, a notice names the mods and cheats on (the other hunters\n"
+    "; in the hub see what they change) and can turn the cheats off at once. It never stops you from going online\n"
+    "; Default: On\n"
+    "ModsWarning = On\n"
+    "\n"
     "; Crossplay with emulators, PC and phones: Off plays in this app's hubs (above). Rooms: the multiplayer rooms of\n"
     "; Eden, Citron, Sudachi, Suyu and yuzu (Room below). Ryujinx: Ryujinx's LDN servers (RyujinxServer below).\n"
     "; Everyone needs the game's version 1.4.0. While it is on the game plays as the original: no small monster\n"
@@ -728,6 +740,11 @@ static const char DEFAULT_INI[] =
     "; Each hit on a large monster shows its damage as a number over the monster, which rises and fades in a second\n"
     "; Default: Off\n"
     "DamageNumbers = Off\n"
+    "\n"
+    "; In the weapon tree (the Smithy's button), every upgrade of the line shows with its name, stats and materials,\n"
+    "; instead of only the next step as \"?\". Off: as the series does it, the upgrades you haven't reached hidden\n"
+    "; Default: Off\n"
+    "WeaponTreeReveal = Off\n"
     "\n"
     "; How big the damage numbers are: Small, Medium or Large (4, 7.5 or 10 % of the screen's height)\n"
     "; Default: Medium\n"
@@ -875,6 +892,14 @@ void config_path(char *buf, size_t size) {
 static void squash(char *s) {
     char *d = s;
     for (; *s; s++) if (!isspace((unsigned char)*s) && *s != '_' && *s != '-') *d++ = (char)tolower((unsigned char)*s);
+    *d = 0;
+}
+
+// A number's value: lower case and spaces removed, its '-' kept ("-15" stays -15; squash made it 15, so every negative
+// [Colour] value came back positive at the next start: 1.0.2, GU#268)
+static void squash_number(char *s) {
+    char *d = s;
+    for (; *s; s++) if (!isspace((unsigned char)*s) && *s != '_') *d++ = (char)tolower((unsigned char)*s);
     *d = 0;
 }
 
@@ -1030,6 +1055,7 @@ const ConfigSetting g_settings[] = {
     {"Graphics", "DrawDistance", SET_FLOAT, F(draw_distance), 0, 0.0f, 10.0f, NULL, NULL, false, ERR_DRAW},
     ON_OFF("Graphics", "SmoothGradients", smooth_gradients, false),
     ON_OFF("Graphics", "FrameGen", frame_gen, false),
+    ON_OFF("Graphics", "FullTextures", full_textures, true),
     ON_OFF("Graphics", "PS1Filter", ps1_filter, false),
     ON_OFF("Graphics", "ReShadeHUDProtect", reshade_hud_protect, false),
     ON_OFF("Graphics", "TextOutline", text_outline, false),
@@ -1301,7 +1327,8 @@ static bool parse_bool(const char *v, int *out) {
 bool config_parse(const ConfigSetting *s, const char *value, Config *c) {
     char v[256], *end;
     snprintf(v, sizeof v, "%s", value);
-    squash(v);
+    if (s->kind == SET_INT || s->kind == SET_FLOAT) squash_number(v);
+    else squash(v);
     int index;
     float f[4];
     switch (s->kind) {

@@ -33,6 +33,8 @@ mkdir -p "$OUT"
 # (the compiler's own files named llvm-mingw/..., not by where it sits on this computer: libc++'s headers put their paths in
 # the program's assertion messages, and MHGU.exe carried this computer's folder names over a hundred times)
 PREFIX_MAP="-ffile-prefix-map=$(m "$LLVM_MINGW")=llvm-mingw"
+# (1.0.3: the same for the dependencies' folder, deps/out/win64/...: MHGU.exe named it by this computer's path 28 times)
+PREFIX_MAP="$PREFIX_MAP -ffile-prefix-map=$(m "$DEPS")=deps/out/win64"
 
 "$CMAKE" -S "$(m "$HERE")" -B "$(m "$OUT")" -G Ninja -DCMAKE_MAKE_PROGRAM="$(m "$NINJA")" \
   -DCMAKE_C_FLAGS="$PREFIX_MAP" -DCMAKE_CXX_FLAGS="$PREFIX_MAP" \

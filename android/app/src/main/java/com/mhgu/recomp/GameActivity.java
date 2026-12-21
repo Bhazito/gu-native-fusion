@@ -259,6 +259,75 @@ public class GameActivity extends SDLActivity {
     protected void onResume() {
         super.onResume();
         pickRefreshRate();
+        barsHandler.removeCallbacks(barsCheck);
+        barsHandler.postDelayed(barsCheck, BARS_CHECK_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        barsHandler.removeCallbacks(barsCheck);
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // (the notification shade, a dialog of the system's, a call's screen: back from it, the bars hidden again)
+        if (hasFocus) barsHandler.postDelayed(() -> hideBarsIfShown("the focus back"), 300);
+    }
+
+    // ---- (fix1208) the system bars hidden again after a notification
+    /**
+     * After a notification the status bar stayed over the game on some phones (an Infinix Note 30, XOS 13: a black band at
+     * the top, MH3U; the player saw it in the other ports too): SDL hides the bars once, and again 2 s after the old
+     * visibility listener says they came back, which those phones never call. Here they are hidden again when the window
+     * gets its focus back, and every BARS_CHECK_MS while it has it if the window's insets say a bar shows: from Android 11
+     * through the insets controller, a swipe from the edge showing them for a moment (BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE),
+     * before with SDL's own immersive flags. Not in split screen or a window of its own (DeX, freeform): the bars belong to
+     * the system there.
+     */
+    static final long BARS_CHECK_MS = 3000;
+    private final android.os.Handler barsHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int barsTold;
+    private final Runnable barsCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (hasWindowFocus()) hideBarsIfShown("a check");
+            barsHandler.postDelayed(this, BARS_CHECK_MS);
+        }
+    };
+
+    private void hideBarsIfShown(String when) {
+        try {
+            if (!mFullscreenModeActive || isInMultiWindowMode() || !hasWindowFocus()) return;
+            View decor = getWindow().getDecorView();
+            boolean shown;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsets in = decor.getRootWindowInsets();
+                shown = in != null && (in.isVisible(android.view.WindowInsets.Type.statusBars())
+                                       || in.isVisible(android.view.WindowInsets.Type.navigationBars()));
+            } else {
+                int want = View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+                shown = (decor.getSystemUiVisibility() & want) != want;
+            }
+            if (!shown) return;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController c = getWindow().getInsetsController();
+                if (c != null) {
+                    c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    c.hide(android.view.WindowInsets.Type.systemBars());
+                }
+            }
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.INVISIBLE);
+            if (barsTold < 5 && watching) {
+                barsTold++;
+                Diag.event("the system bars showed over the game (" + when + "): hidden again" + (barsTold == 5 ? " (no more of these lines)" : ""));
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "system bars: " + e);
+        }
     }
 
     /**

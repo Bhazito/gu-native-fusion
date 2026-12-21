@@ -75,6 +75,7 @@ extern "C" {
 uint64_t plat_now_ns(void);
 extern volatile uint64_t g_town_ns;  // (hle/quickhunt.c: a town's walking-around update)
 extern volatile uint64_t g_present_count;  // (frames presented: the log's lines of the menu pad)
+extern volatile uint32_t g_place_quest;    // (fix1208, hle/presence.c: the quest the hunter is in, 0 none)
 int weapon_drawn(void);  // (hle/weapon.c: 1 the weapon out, 0 sheathed, -1 not known)
 #include "hle/input.h"
 #include "hle/itembar.h"
@@ -125,6 +126,8 @@ struct CtlBits {
     uint64_t operator>>(int c) const { return c >= 0 && c < 128 ? w[c >> 6] >> (c & 63) : 0; }
     CtlBits operator~() const { return {{~w[0], ~w[1]}}; }
     CtlBits operator&(const CtlBits &o) const { return {{w[0] & o.w[0], w[1] & o.w[1]}}; }
+    bool operator==(const CtlBits &o) const { return w[0] == o.w[0] && w[1] == o.w[1]; }
+    bool operator!=(const CtlBits &o) const { return !(*this == o); }
     CtlBits &operator|=(const CtlBits &o) { w[0] |= o.w[0]; w[1] |= o.w[1]; return *this; }
     CtlBits &operator&=(const CtlBits &o) { w[0] &= o.w[0]; w[1] &= o.w[1]; return *this; }
     CtlBits &operator^=(const CtlBits &o) { w[0] ^= o.w[0]; w[1] ^= o.w[1]; return *this; }
@@ -446,6 +449,12 @@ const float KNOB = .45f;             // the stick's knob, in its base's radius
 // port's touch.cpp
 const float RUN_ON = 1.6f, RUN_OFF = 1.45f, LOCK_AT = 2.4f, LOCK_R = .42f, LOCK_GRAB = .55f, LOCK_EDGE = .02f;
 const float LOCK_UP = .7f;  // (the thumb's way within about 45 degrees of straight up: the circle shows)
+// (fix1208) A control's R pressed while the run holds R (the stick's rim, its lock, the Run button) is a press of its own
+// for the game: R lets go for RUN_R_GAP and two of the game's frames (at most RUN_R_GAP_MAX), then comes back with the
+// control's. The run's R held through it was no new press: the Long Sword's Valor Sheathe slashes with R from its stance,
+// which the game counts as sheathed, so a thumb past the stick's rim kept R down and R did nothing (gu-native's Discord,
+// "Joystick (auto run) related bug": spamming R did nothing either). Sprinting, it is a short step of the run
+const uint64_t RUN_R_GAP = 50 * 1000000ull, RUN_R_GAP_MAX = 250 * 1000000ull;
 const uint64_t RUN_X_WAIT = 400 * 1000000ull;  // (X pressed: no run's R until this long after, but for X + A in a run
                                                // whose R was held this long already: touch_input)
 // The lock circle's middle, for a stick at (bx, by) of radius r on a screen h high
@@ -1143,6 +1152,13 @@ std::atomic<uint64_t> g_menu_press_ns;  // (SDL_GetTicksNS) when Plus or Minus w
 // stayed there with no menu pad, the stick walked nobody and moved no cursor, so only the highlighted place could be
 // taken. In a town no Hunter Art comes of the d-pad, and no cursor runs but a menu's (RG406V, Bherna and its house: none
 // while walking about, one in every update with the map or the list up)
+std::atomic<int> g_frames_since_advice{1000};  // (fix1208, touch_hud_frame: 0 when the frame had the hidden advice's guide)
+// The training's advice hidden with X, the hunter held (its guide's Toggle Display row without Close, no menu window), in
+// a Village training quest (30000-39999: hle/villagehub.c's groups; hle/presence.c g_place_quest), the only place it is
+bool advice_hidden() {
+    const uint32_t q = g_place_quest;
+    return g_frames_since_advice.load() <= 3 && q >= 30000 && q < 40000;
+}
 bool town_cursor_menu(bool quest) {
     return !quest && menu_cursor_age() <= 1 && plat_now_ns() - g_town_ns < 500 * 1000000ull;
 }
@@ -1438,6 +1454,14 @@ struct State {
     bool rim;                // the thumb past the rim runs (RUN_ON, down to RUN_OFF)
     uint64_t run_x_until;    // an attack that draws the weapon (X) was pressed: no run's R until then (#151)
     uint64_t run_t0;         // when the run's R began (held since: a sprint going on, which X + A doesn't stop)
+    bool r_own;              // (fix1208) a control's R in the last update (the run's apart)
+    uint64_t r_gap_until;    // (fix1208) a control's R came while the run held R: no R at all until then and two of the
+    uint64_t r_gap_frame;    // game's frames after r_gap_frame (g_present_count), RUN_R_GAP_MAX at most (r_gap_max),
+    uint64_t r_gap_max;      // so that it comes to the game anew; a tap let go meanwhile is owed (r_gap_owed): given
+    bool r_gap_owed;         // as the gap ends, if neither the run nor a control holds R then
+    bool advice_a;           // (fix1208) A in the last update (touch_input: the training's hidden advice)
+    uint64_t advice_seq;     // (fix1208) X then A sent for it: the fingers' own A left out until then
+    uint64_t advice_stick;   // (fix1208) when the stick may show it again
     float fx, fy;            // the stick's thumb where it is (the knob stops at the rim)
     bool lock;               // the lock-on is on (hle/mousecam.c turns the hunt camera to the monster)
     uint64_t hunt_ns;        // when the hunt camera last ran (away 10 s: the lock-on goes off)
@@ -1483,6 +1507,7 @@ struct State {
     bool preview;                        // a model in a menu of the game's turns with the sticks: they are the game's there
     float w, h;              // the screen, pixels
     Layout layout, saved;
+    Layout base;  // (an editor: its layout as it was last loaded, saved or made new - what differs is not saved yet)
     bool loaded, touched, auto_wait;
     float smooth_x, smooth_y;  // a drag's turn not given to the camera yet, counts ([Touch] CameraSmoothing: touch_input)
     uint64_t smooth_ns;        // ...and the pass that gave the last of it
@@ -2156,19 +2181,46 @@ bool profile_store(const Layout &l) {
     if (!make_folder(dir)) return false;
     return save_layout_file(profile_path(l.profile).c_str(), l, nullptr);
 }
+// Two layouts the same, as their files would be (an editor's changes not saved yet: same_layout(s.layout, s.base) false)
+bool same_hud(const HudVals &a, const HudVals &b) {
+    return a.dx == b.dx && a.dy == b.dy && a.k == b.k && a.alpha == b.alpha && a.hidden == b.hidden;
+}
+bool same_layout(const Layout &a, const Layout &b) {
+    if (memcmp(a.x, b.x, sizeof a.x) || memcmp(a.y, b.y, sizeof a.y) || memcmp(a.scale, b.scale, sizeof a.scale)) return false;
+    if (a.style != b.style || a.kind != b.kind || a.off != b.off || a.hold != b.hold || a.fps_x != b.fps_x ||
+        a.fps_y != b.fps_y || a.bars_x != b.bars_x || a.bars_y != b.bars_y || a.bars_k != b.bars_k)
+        return false;
+    for (int p = 0; p < HUD_PROFILES; p++)
+        for (int k = 0; k < HP_COUNT; k++)
+            if (!same_hud(a.hud[p][k], b.hud[p][k])) return false;
+    return !memcmp(a.image, b.image, sizeof a.image) && !strcmp(a.knob, b.knob);
+}
+// (T39, 1.0.2) The profile in use is about to be left (another one used or made new, from the settings or the editor):
+// one whose file was never written - a new install's profile 1, a layout from before the profiles - gets it now, the
+// layout in use as it is, so that going back to it finds it and not an empty slot (that New would make the defaults)
+void keep_in_use(const Layout &in_use) {
+    if (is_file(profile_path(in_use.profile))) return;
+    Layout l = in_use;
+    l.profile_line = true;
+    if (profile_store(l))
+        rt_logf("[touch] profiles: profile %d had no file: the layout in use written into it before leaving it\n", l.profile);
+    else
+        rt_logf("[touch] profiles: profile %d had no file and it couldn't be written (%s)\n", l.profile, profiles_dir().c_str());
+}
 
 void edit_begin(State &s) {
     s.edit = true, s.edit_request = false, s.sel = -1, s.pinch = false;
     g_edit_set = g_ranged.load() != 0;  // (the layout in use; the panel's button changes it)
     s.edit_prof = config_live_touch_hud() ? HUD_TOUCH : HUD_PLAIN;  // (the HUD in use with the touch controls)
     g_hud_edit_prof = s.edit_prof;
-    s.saved = s.layout, s.epanel_open = s.epanel, s.rep_btn = -1;
+    s.saved = s.base = s.layout, s.epanel_open = s.epanel, s.rep_btn = -1;
     s.open_slot = s.layout.profile, s.prof_open = s.img_open = false, s.note_until = 0;
     drop_fingers(s);
     rt_logf("[touch] layout editor (profile %d)\n", s.layout.profile);
 }
 void edit_end(State &s, bool keep) {
     if (keep) {  // (the layout in use, and its profile's file: a save folder that can't be reached keeps only the first)
+        if (s.layout.profile != s.saved.profile) keep_in_use(s.saved);  // (another profile in use from now: T39)
         s.layout.profile_line = true;
         save_layout(s.layout, s.epanel), s.saved = s.layout;
         if (!profile_store(s.layout)) {
@@ -2234,9 +2286,12 @@ void prof_action(State &s, int a) {
         Layout l;
         if (!used) prof_say(s, "Profile %d is empty: New makes a layout in it", n);
         else if (n == s.layout.profile) prof_say(s, "You are editing profile %d already", n);
+        else if (!same_layout(s.layout, s.base) && !again)  // (T39: the editor's changes, lost without a word before)
+            s.prof_arm = a, prof_say(s, "Profile %d has changes you haven't saved: tap again to leave them", s.layout.profile);
         else if (!load_layout_file(profile_path(n).c_str(), &l, nullptr)) prof_say(s, "Profile %d can't be read. Is the save folder there?", n);
         else {
-            slot_into_editor(s, n, l), s.prof_open = false;
+            keep_in_use(s.saved);
+            slot_into_editor(s, n, l), s.prof_open = false, s.base = s.layout;
             char t[200];
             snprintf(t, sizeof t, T("Profile %d loaded: Save plays with it, Cancel goes back"), n);
             edit_note(s, t);
@@ -2251,11 +2306,13 @@ void prof_action(State &s, int a) {
         }
         Layout l = s.layout;
         l.profile = n, l.profile_line = true;
+        if (n != s.saved.profile) keep_in_use(s.saved);
         if (!make_folder(profiles_dir()) || !save_layout_file(profile_path(n).c_str(), l, nullptr)) {
             prof_say(s, "Profile %d couldn't be saved. Is the save folder there?", n);
             break;
         }
         s.layout.profile = n, s.layout.profile_line = true;
+        s.base = s.layout;
         prof_refresh(s);
         rt_logf("[touch] profiles: the editor's layout saved in profile %d\n", n);
         prof_say(s, "Saved in profile %d, which the editor edits now: its Save plays with it", n);
@@ -2268,8 +2325,14 @@ void prof_action(State &s, int a) {
             prof_say(s, "Profile %d holds a layout: tap New again to start it over", n);
             break;
         }
+        if (!same_layout(s.layout, s.base) && !again) {  // (T39)
+            s.prof_arm = a;
+            prof_say(s, "Profile %d has changes you haven't saved: tap again to leave them", s.layout.profile);
+            break;
+        }
+        keep_in_use(s.saved);
         Layout l = defaults(a == PA_NEW_EMU ? KIND_EMU : KIND_OURS);
-        slot_into_editor(s, n, l), s.prof_open = false;
+        slot_into_editor(s, n, l), s.prof_open = false, s.base = s.layout;
         char t[200];
         snprintf(t, sizeof t, T("A new layout in profile %d: Save keeps it and plays with it"), n);
         edit_note(s, t);
@@ -2730,7 +2793,7 @@ void hud_edit_begin(State &s) {
     s.open_slot = s.layout.profile, s.prof_open = s.img_open = false, s.note_until = 0;
     // (the HUD without the touch controls, shown live as it is edited: part_size and part_pickup go by edit_prof)
     s.edit_prof = HUD_PLAIN, g_hud_edit_prof = HUD_PLAIN;
-    s.saved = s.layout;
+    s.saved = s.base = s.layout;
     drop_fingers(s);
     s.hud_px = s.hud_py = -1e9f;  // (where the pointer is: the button under it lights at once)
     SDL_Window *win = ui_window();
@@ -2746,6 +2809,7 @@ void hud_edit_begin(State &s) {
 }
 void hud_edit_end(State &s, bool keep) {
     if (keep) {  // (the layout in use and its profile, as the touch layout editor's Save)
+        if (s.layout.profile != s.saved.profile) keep_in_use(s.saved);  // (another profile in use from now: T39)
         s.layout.profile_line = true;
         save_layout(s.layout, s.epanel), s.saved = s.layout;
         if (!profile_store(s.layout)) {
@@ -3564,6 +3628,34 @@ extern "C" void touch_input(bool pad_connected, bool typing, uint64_t *buttons, 
     *buttons |= s.held | s.tapped;
     s.tapped = 0;
     if (s.menu) g_menu_buttons |= s.pad_held;
+    // (fix1208) The training's advice hidden with its Toggle Display (X; touch_hud_guide): the game holds the hunter and
+    // takes only X, to show it again, and its A closes it only while it shows. A press of A then is the player's Close:
+    // X first (the advice back), A a moment later (closed), so A closes it hidden or not (gu-native's Discord, "Bug Stuck
+    // Reports", quest 30260 Valor style's training: stuck, the advice coming and going with every button)
+    {
+        const uint64_t a = (*buttons | g_menu_buttons) & B(BTN_A);
+        if (a && !s.advice_a && advice_hidden() && !s.advice_seq) {
+            *buttons &= ~B(BTN_A), g_menu_buttons &= ~B(BTN_A);
+            pulse(s, B(BTN_X), 100 * MS), pulse(s, B(BTN_A), 100 * MS, 300 * MS);
+            s.advice_seq = now + 600 * MS;
+            rt_logf("[touch] A on the training's hidden advice: X to show it, then A to close it\n");
+        } else if (now < s.advice_seq) {
+            *buttons &= ~B(BTN_A), g_menu_buttons &= ~B(BTN_A);  // (the finger's own A held meanwhile: the pulse's alone)
+            for (const Pulse &p : s.pulse)
+                if ((p.buttons & B(BTN_A)) && now >= p.from && now < p.until) *buttons |= B(BTN_A);
+        }
+        if (now >= s.advice_seq) s.advice_seq = 0;
+        s.advice_a = a != 0;
+        // (the stick pushed there walks nobody: the advice is shown again, with its Close, once every 1.5 s at most)
+        if (advice_hidden() && s.stick_on && !s.advice_seq && now >= s.advice_stick && s.h > 0) {
+            const float r = DEFS[C_STICK].r * s.layout.scale[C_STICK] * s.h;
+            if (hypotf(s.kx - s.bx, s.ky - s.by) > .3f * r) {
+                pulse(s, B(BTN_X), 100 * MS);
+                s.advice_stick = now + 1500 * MS;
+                rt_logf("[touch] the stick on the training's hidden advice: X to show it (A closes it)\n");
+            }
+        }
+    }
     // (a press that can open a menu, and a locked shot's aim: on every input's buttons, touch_lock_buttons and
     // touch_lock_shot)
     // In a menu where the hunter isn't played (the title, the main menu, a talk: nothing walks there) the stick moves the
@@ -3665,7 +3757,29 @@ extern "C" void touch_input(bool pad_connected, bool typing, uint64_t *buttons, 
     if ((*buttons & B(BTN_X)) && !keep) s.run_x_until = now + RUN_X_WAIT;
     s.run = want && (keep || now >= s.run_x_until);
     if (s.run && !ran) s.run_t0 = now;
-    if (s.run) *buttons |= B(BTN_R);
+    const bool r_own = (*buttons & B(BTN_R)) != 0;  // (fix1208: a control's R, RUN_R_GAP)
+    // (v12) Not for X and A in a sprint whose R is kept (keep, above): a combined button's R + X + A reached the game as
+    // X + A for the gap and R after it, and with the stick's run the A+X+R button did X + A's move instead of what R + X
+    // + A does, as it did with the Run button or a controller's R held (Discord 1581345982015082677, MHXX). The run's R
+    // held through is the press's R then, as a controller's R held through a sprint
+    if (r_own && !s.r_own && ran && s.run && !s.r_gap_until && !keep) {
+        s.r_gap_until = now + RUN_R_GAP, s.r_gap_frame = g_present_count, s.r_gap_max = now + RUN_R_GAP_MAX;
+        s.r_gap_owed = false;
+        if (dbg) rt_logf("[touch] run: R pressed by a control while the run held it: R let go a moment (a new press)\n");
+    }
+    s.r_own = r_own;
+    bool gap = false;
+    if (s.r_gap_until) {
+        gap = now < s.r_gap_max && (now < s.r_gap_until || g_present_count < s.r_gap_frame + 2);
+        if (gap) {
+            *buttons &= ~B(BTN_R), s.r_gap_owed |= r_own;
+        } else {
+            if (s.r_gap_owed && !r_own && !s.run) pulse(s, B(BTN_R), 100 * MS);  // (a tap let go in the gap: its R)
+            s.r_gap_until = 0, s.r_gap_owed = false;
+            if (dbg) rt_logf("[touch] run: R back after its gap (%llu frames)\n", (unsigned long long)(g_present_count - s.r_gap_frame));
+        }
+    }
+    if (s.run && !gap) *buttons |= B(BTN_R);
     static bool said_x, said_run, said_keep;  // (the log: once a change, what held R said as it lets go too)
     static const char *said_why = "";
     if (dbg && keep && s.run && !said_keep) rt_logf("[touch] run: R kept with X + A (a sprint: the game's R + X + A)\n");
@@ -3690,7 +3804,7 @@ extern "C" bool touch_busy(void) {
         if (f.kind != F_NONE) return true;
     for (const Pulse &p : s.pulse)
         if (p.until > now) return true;
-    if (s.stick_on || s.run || s.run_lock || s.run_free || s.lock || s.bar_open || s.edit || s.edit_request || s.pinch)
+    if (s.stick_on || s.run || s.run_lock || s.run_free || s.r_gap_until || s.lock || s.bar_open || s.edit || s.edit_request || s.pinch)
         return true;
     if (s.held || s.tapped || s.pad_held || s.cam_dx != 0 || s.cam_dy != 0 || s.smooth_x != 0 || s.smooth_y != 0 || g_tap_due)
         return true;
@@ -4101,6 +4215,8 @@ bool g_build_front;  // (render thread) the front end's backdrop in this frame
 extern "C" void touch_hud_front(void) { g_build_front = true; }
 bool g_build_preview;  // (render thread) a model in a window in this frame
 extern "C" void touch_hud_preview(void) { g_build_preview = true; }
+bool g_build_guide[2];  // (render thread, fix1208) the training advice's guide rows in this frame: Close, Toggle Display
+extern "C" void touch_hud_guide(int row) { if (row == 0 || row == 1) g_build_guide[row] = true; }
 // (render thread, frame generation: nvn/vulkan/framegen.c, before touch_hud_frame) this frame's menu window (bit 0) and
 // the front end's backdrop (bit 1), and its HUD parts drawn, not hidden, on the 1280x720 canvas: their pieces' places and
 // how far their art reaches past them (HUD_PAD, sized with them), the minimap by its box. Their pixels stay unwarped.
@@ -4170,6 +4286,15 @@ extern "C" void touch_hud_frame(void) {
     if (g_build_preview) g_frames_since_preview = 0;
     else if (g_frames_since_preview.load() < 1000) g_frames_since_preview = g_frames_since_preview.load() + 1;
     g_build_preview = false;
+    {  // (fix1208: the training's advice hidden, advice_hidden)
+        const bool hidden = g_build_guide[1] && !g_build_guide[0] && !g_build_menu;
+        static bool said;
+        if (hidden) g_frames_since_advice = 0;
+        else if (g_frames_since_advice.load() < 1000) g_frames_since_advice = g_frames_since_advice.load() + 1;
+        if (hidden != said) rt_logf("[touch] the training's advice %s\n", hidden ? "hidden (Toggle Display): the hunter held, A closes it" : "no longer hidden");
+        said = hidden;
+        g_build_guide[0] = g_build_guide[1] = false;
+    }
     // (the menu pad: frames presented since the last one with a menu window, and when the second without one came)
     if (g_build_menu) {
         g_menu_ns = SDL_GetTicksNS();
@@ -6030,6 +6155,7 @@ extern "C" bool touch_profile_use(int n) {
     Layout l;
     if (n < 1 || n > PROFILES_N || editing(s) || !load_layout_file(profile_path(n).c_str(), &l, nullptr)) return false;
     l.profile = n;
+    if (n != s.layout.profile) keep_in_use(s.layout);  // (T39)
     profile_in_use(s, l, "the settings' Use");
     return true;
 }
@@ -6040,6 +6166,7 @@ extern "C" bool touch_profile_store(int n) {
     if (n < 1 || n > PROFILES_N || editing(s)) return false;
     Layout l = s.layout;
     l.profile = n;
+    if (n != s.layout.profile) keep_in_use(s.layout);  // (T39)
     if (!profile_store(l)) return false;
     profile_in_use(s, l, "the settings' Save the current layout here");
     return true;
@@ -6051,6 +6178,7 @@ extern "C" bool touch_profile_new(int n, int kind) {
     if (n < 1 || n > PROFILES_N || editing(s)) return false;
     Layout l = defaults(kind == KIND_EMU ? KIND_EMU : KIND_OURS);
     l.profile = n;
+    if (n != s.layout.profile) keep_in_use(s.layout);  // (T39)
     if (!profile_store(l)) return false;
     profile_in_use(s, l, "the settings' New");
     return true;
