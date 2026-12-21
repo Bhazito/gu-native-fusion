@@ -1149,6 +1149,9 @@ std::atomic<uint64_t> g_menu_press_ns;  // (SDL_GetTicksNS) when Plus or Minus w
 // stayed there with no menu pad, the stick walked nobody and moved no cursor, so only the highlighted place could be
 // taken. In a town no Hunter Art comes of the d-pad, and no cursor runs but a menu's (RG406V, Bherna and its house: none
 // while walking about, one in every update with the map or the list up)
+std::atomic<int> g_frames_since_advice{1000};  // (fix1208, touch_hud_frame: 0 when the frame had the hidden advice's guide)
+// The training's advice hidden with X, the hunter held (its guide's Toggle Display row without Close, no menu window)
+bool advice_hidden() { return g_frames_since_advice.load() <= 3; }
 bool town_cursor_menu(bool quest) {
     return !quest && menu_cursor_age() <= 1 && plat_now_ns() - g_town_ns < 500 * 1000000ull;
 }
@@ -1449,6 +1452,9 @@ struct State {
     uint64_t r_gap_frame;    // game's frames after r_gap_frame (g_present_count), RUN_R_GAP_MAX at most (r_gap_max),
     uint64_t r_gap_max;      // so that it comes to the game anew; a tap let go meanwhile is owed (r_gap_owed): given
     bool r_gap_owed;         // as the gap ends, if neither the run nor a control holds R then
+    bool advice_a;           // (fix1208) A in the last update (touch_input: the training's hidden advice)
+    uint64_t advice_seq;     // (fix1208) X then A sent for it: the fingers' own A left out until then
+    uint64_t advice_stick;   // (fix1208) when the stick may show it again
     float fx, fy;            // the stick's thumb where it is (the knob stops at the rim)
     bool lock;               // the lock-on is on (hle/mousecam.c turns the hunt camera to the monster)
     uint64_t hunt_ns;        // when the hunt camera last ran (away 10 s: the lock-on goes off)
@@ -3615,6 +3621,34 @@ extern "C" void touch_input(bool pad_connected, bool typing, uint64_t *buttons, 
     *buttons |= s.held | s.tapped;
     s.tapped = 0;
     if (s.menu) g_menu_buttons |= s.pad_held;
+    // (fix1208) The training's advice hidden with its Toggle Display (X; touch_hud_guide): the game holds the hunter and
+    // takes only X, to show it again, and its A closes it only while it shows. A press of A then is the player's Close:
+    // X first (the advice back), A a moment later (closed), so A closes it hidden or not (gu-native's Discord, "Bug Stuck
+    // Reports", quest 30260 Valor style's training: stuck, the advice coming and going with every button)
+    {
+        const uint64_t a = (*buttons | g_menu_buttons) & B(BTN_A);
+        if (a && !s.advice_a && advice_hidden() && !s.advice_seq) {
+            *buttons &= ~B(BTN_A), g_menu_buttons &= ~B(BTN_A);
+            pulse(s, B(BTN_X), 100 * MS), pulse(s, B(BTN_A), 100 * MS, 300 * MS);
+            s.advice_seq = now + 600 * MS;
+            rt_logf("[touch] A on the training's hidden advice: X to show it, then A to close it\n");
+        } else if (now < s.advice_seq) {
+            *buttons &= ~B(BTN_A), g_menu_buttons &= ~B(BTN_A);  // (the finger's own A held meanwhile: the pulse's alone)
+            for (const Pulse &p : s.pulse)
+                if ((p.buttons & B(BTN_A)) && now >= p.from && now < p.until) *buttons |= B(BTN_A);
+        }
+        if (now >= s.advice_seq) s.advice_seq = 0;
+        s.advice_a = a != 0;
+        // (the stick pushed there walks nobody: the advice is shown again, with its Close, once every 1.5 s at most)
+        if (advice_hidden() && s.stick_on && !s.advice_seq && now >= s.advice_stick && s.h > 0) {
+            const float r = DEFS[C_STICK].r * s.layout.scale[C_STICK] * s.h;
+            if (hypotf(s.kx - s.bx, s.ky - s.by) > .3f * r) {
+                pulse(s, B(BTN_X), 100 * MS);
+                s.advice_stick = now + 1500 * MS;
+                rt_logf("[touch] the stick on the training's hidden advice: X to show it (A closes it)\n");
+            }
+        }
+    }
     // (a press that can open a menu, and a locked shot's aim: on every input's buttons, touch_lock_buttons and
     // touch_lock_shot)
     // In a menu where the hunter isn't played (the title, the main menu, a talk: nothing walks there) the stick moves the
@@ -4170,6 +4204,8 @@ bool g_build_front;  // (render thread) the front end's backdrop in this frame
 extern "C" void touch_hud_front(void) { g_build_front = true; }
 bool g_build_preview;  // (render thread) a model in a window in this frame
 extern "C" void touch_hud_preview(void) { g_build_preview = true; }
+bool g_build_guide[2];  // (render thread, fix1208) the training advice's guide rows in this frame: Close, Toggle Display
+extern "C" void touch_hud_guide(int row) { if (row == 0 || row == 1) g_build_guide[row] = true; }
 // (render thread, frame generation: nvn/vulkan/framegen.c, before touch_hud_frame) this frame's menu window (bit 0) and
 // the front end's backdrop (bit 1), and its HUD parts drawn, not hidden, on the 1280x720 canvas: their pieces' places and
 // how far their art reaches past them (HUD_PAD, sized with them), the minimap by its box. Their pixels stay unwarped.
@@ -4239,6 +4275,15 @@ extern "C" void touch_hud_frame(void) {
     if (g_build_preview) g_frames_since_preview = 0;
     else if (g_frames_since_preview.load() < 1000) g_frames_since_preview = g_frames_since_preview.load() + 1;
     g_build_preview = false;
+    {  // (fix1208: the training's advice hidden, advice_hidden)
+        const bool hidden = g_build_guide[1] && !g_build_guide[0] && !g_build_menu;
+        static bool said;
+        if (hidden) g_frames_since_advice = 0;
+        else if (g_frames_since_advice.load() < 1000) g_frames_since_advice = g_frames_since_advice.load() + 1;
+        if (hidden != said) rt_logf("[touch] the training's advice %s\n", hidden ? "hidden (Toggle Display): the hunter held, A closes it" : "no longer hidden");
+        said = hidden;
+        g_build_guide[0] = g_build_guide[1] = false;
+    }
     // (the menu pad: frames presented since the last one with a menu window, and when the second without one came)
     if (g_build_menu) {
         g_menu_ns = SDL_GetTicksNS();
