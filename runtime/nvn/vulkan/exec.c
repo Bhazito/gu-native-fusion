@@ -45,6 +45,8 @@
 #include "bcn_gpu.h"
 #include "vk.h"
 #include "../../touch.h"
+int config_live_hunter_hud(void);  // (hunt_aids.h: the status layer's watch, hudw_piece)
+int config_live_hud_log(void);
 #ifndef __ANDROID__
 #include "../../hle/mousemenu.h"
 #endif
@@ -1929,6 +1931,36 @@ static bool ui_menu_open;  // (touch_game_menu, at the pass's start)
 #define HUD_SEEN_NS (1500 * 1000000ull)
 static struct { float z, x, y; uint64_t ns; } hud_seen[HUD_SEEN_PARTS][HUD_SEEN];
 static uint32_t hud_nseen[HUD_SEEN_PARTS];
+// The status HUD's pieces, watched all the time while the Hunter HUD or a log is on: each frame's pieces of the status layer (z 103: health,
+// stamina, sharpness, the weapon's gauges) with their whole constant block (the matrix and what follows it: colour, picture window), and every
+// piece that changes from the frame before goes to the log as "[hudw]" with its old and new values. What a weapon's gauge draws for each state
+// (a shield's colour, a bottle, an ammo) then shows in the log with no mark pressed, and the HUD can read them at run time
+#define HUDW_MAX 96
+static struct { float v[32]; } hudw_prev[HUDW_MAX], hudw_cur[HUDW_MAX];
+static int hudw_prev_n, hudw_cur_n;
+static uint64_t hudw_frame, hudw_budget = 6000;
+static void hudw_flush(void) {
+    if (hudw_budget > 0 && hudw_prev_n > 0) {
+        const bool same_count = hudw_cur_n == hudw_prev_n;
+        if (!same_count) LOG("[hudw] t=%.2f the status layer has %d pieces (was %d)\n", (double)(plat_now_ns() % 100000000000ull) / 1e9, hudw_cur_n, hudw_prev_n), hudw_budget--;
+        for (int i = 0; i < hudw_cur_n && i < hudw_prev_n && hudw_budget > 0; i++)
+            if (memcmp(&hudw_cur[i], &hudw_prev[i], sizeof hudw_cur[i])) {
+                const float *a = hudw_prev[i].v, *b = hudw_cur[i].v;
+                LOG("[hudw] t=%.2f piece %d at %.1f,%.1f changed:", (double)(plat_now_ns() % 100000000000ull) / 1e9, i, b[12], b[13]);
+                for (int j = 0; j < 32; j++)
+                    if (a[j] != b[j]) LOG(" [%d] %.4g -> %.4g", j, a[j], b[j]);
+                LOG("\n");
+                hudw_budget--;
+            }
+    }
+    memcpy(hudw_prev, hudw_cur, sizeof hudw_cur[0] * (size_t)(hudw_cur_n < HUDW_MAX ? hudw_cur_n : HUDW_MAX));
+    hudw_prev_n = hudw_cur_n, hudw_cur_n = 0;
+}
+static void hudw_piece(const float *ubo32, uint64_t frame) {
+    if (frame != hudw_frame) hudw_flush(), hudw_frame = frame;
+    if (hudw_cur_n < HUDW_MAX) memcpy(&hudw_cur[hudw_cur_n++], ubo32, sizeof hudw_cur[0]);
+}
+
 // Which part of the status (layer 103 above the item bar, not its ammo list) a piece is, by its place on the 16:9 canvas
 // (measured with a Great Sword and two Felynes: the clock's six pieces at the top left; the health and stamina bars' at
 // x 102 and their ends, y 20..33; the sharpness's at 110, 38 and 116, 32; the plates' from y 105). Other weapons' gauges,
@@ -5036,6 +5068,11 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
             float m[16];
             memcpy(m, G2H((uint32_t)r.addr), 64);
             float pos_x = m[12], pos_y = m[13], pos_z = m[14];
+            if (fabsf(pos_z - 103.0f) < 0.5f && plat_now_ns() - g_town_ns >= 500000000ull && (config_live_hunter_hud() || config_live_hud_log() > 0)) {  // (the status layer, watched: hudw_piece)
+                float w32[32] = {0};
+                memcpy(w32, G2H((uint32_t)r.addr), size >= 128 ? 128 : (size_t)size);
+                hudw_piece(w32, g_present_count);
+            }
 
             // Ignore fullscreen overlays (e.g. screen fade / full backdrop)
             bool is_fullscreen = (fabsf(pos_x - 640.0f) < 1.0f && fabsf(pos_y - 360.0f) < 1.0f &&
