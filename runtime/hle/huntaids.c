@@ -1218,6 +1218,33 @@ void hunt_find_bag(void) {
     LOG("\n");
 }
 
+// Does a mod change the weapons' interface? Any of the hunt's HUD layouts (GUI/01_quest/hud/hud*.gui) or HUD picture sheets that comes from a mod's
+// folder says so (the merged RomFS remembers each file's host path). The Hunter HUD then leaves the game's own sharpness and weapon gauges in place,
+// so what the mod changes or adds (a bar, a bottle, an ammo) shows as its author made it; health, stamina and the clock stay Wilds-style
+int hunt_mod_changes_weapon_hud(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    static const char *const FILES[] = {"hud0.gui", "hud2_bullet.gui", "hud4_t_sword.gui", "hud5_l_sword.gui", "hud6_scope.gui", "hud7_bowgun.gui", "hud8_bow.gui",
+        "hud9_g_lance.gui", "hud10_other_g.gui", "hud11_s_axe.gui", "hud12_i_club.gui", "hud13_flute.gui", "hud17_barrel.gui"};
+    static const char *const LANG[] = {"eng", "spa", "fre", "ger", "ita"};
+    int found = 0;
+    char rp[160];
+    for (size_t l = 0; l < sizeof LANG / sizeof *LANG && !found; l++) {
+        for (size_t i = 0; i < sizeof FILES / sizeof *FILES && !found; i++) {
+            snprintf(rp, sizeof rp, "nativeNX/%s/GUI/01_quest/hud/%s", LANG[l], FILES[i]);
+            const char *h = romfs_host_path(rp);
+            if (h && strstr(h, "/mods/")) found = 1, LOG("[hunt] a mod changes the weapons' interface (%s): the game's weapon gauges stay\n", h);
+        }
+        static const char *const SHEETS[] = {"HD_hud00_BM_NOMIP.tex", "HD_hud01_BM_NOMIP.tex", "HD_hud02_BM_NOMIP.tex", "HD_hud_icon_BM_MQ_NOMIP.tex"};
+        for (size_t i = 0; i < 4 && !found; i++) {
+            snprintf(rp, sizeof rp, "nativeNX/%s/GUI/99_texture/%s", LANG[l], SHEETS[i]);
+            const char *h = romfs_host_path(rp);
+            if (h && strstr(h, "/mods/")) found = 1, LOG("[hunt] a mod changes the HUD pictures (%s): the game's weapon gauges stay\n", h);
+        }
+    }
+    return cached = found;
+}
+
 extern volatile int g_hudtrace_request;
 void hunt_mark(int n) {  // (the menu's marks: "[mark]" in the log, at the clock the [mon] lines use)
     static const char *const NAME[] = {"", "rage starts", "rage ends", "tired starts", "tired ends", "poison", "paralysis", "sleep", "stun", "blast", "item bar", "hunting art", "palico hurt",

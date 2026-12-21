@@ -1810,7 +1810,7 @@ extern "C" void hunt_overlay_draw(float w, float h) {
         const float u = p.h / 720.f;
         int mask = 0;
         if (part_box(HP_BARS, p, w, h, z)) {
-            const bool gauges = !config_live_keep_weapon_hud() && v.hunter.sh_ok && part_box(HP_GAUGES, p, w, h, gz) && (v.hunter.wg_ok || v.hunter.weapon == 3 || v.hunter.weapon == 7);
+            const bool gauges = !config_live_keep_weapon_hud() && !hunt_mod_changes_weapon_hud() && v.hunter.sh_ok && part_box(HP_GAUGES, p, w, h, gz) && (v.hunter.wg_ok || v.hunter.weapon == 3 || v.hunter.weapon == 7);
             if (!gauges) gz[0] = z[0] + 8 * u, gz[1] = z[1] + 28 * u;
             const bool st = v.hunter.st_ok;
             if (st) mask |= 1 << HP_BARS;

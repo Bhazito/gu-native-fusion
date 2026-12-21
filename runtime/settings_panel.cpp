@@ -4731,10 +4731,12 @@ void hunt_hud_rows(std::vector<Row> &r) {
                           "when a monster is near, or while you hold L. Stamina alone shows when it drops under 35%, so you know when to stop running.",
                           "Fuera de combate las líneas de vida y estamina se recogen en el emblema del que salen y vuelven a "
                           "crecer cuando hay un monstruo cerca o mientras mantienes L. La estamina sola aparece por debajo del 35%, para saber cuándo parar de correr.");
-    add_bool(r, "hunt.hud.keepweapon", en_es("Keep the game's weapon gauges (mods)", "Mantener los indicadores de arma del juego (mods)"), &s.draft.keep_weapon_hud, ini("KeepWeaponHud"));
-    r.back().help = en_es("The Hunter HUD leaves the game's own sharpness and weapon gauges in place, so a mod that changes a weapon's interface "
+    add_bool(r, "hunt.hud.keepweapon", en_es("Force the game's weapon gauges (mods: automatic)", "Forzar indicadores de arma del juego (mods: automático)"), &s.draft.keep_weapon_hud, ini("KeepWeaponHud"));
+    r.back().help = en_es("It is automatic: when a mod's folder changes the hunt's HUD layouts or pictures, the game's own sharpness and weapon gauges stay. "
+                          "This forces it on. The Hunter HUD then leaves them in place, so a mod that changes a weapon's interface "
                           "(its gauges, ammo or bottles) shows as its author made it. Health, stamina and the clock stay Wilds-style.",
-                          "El HUD del cazador deja en su sitio el filo y los indicadores de arma del propio juego, para que un mod que cambie la "
+                          "Es automático: si la carpeta de un mod cambia los diseños o las imágenes del HUD de caza, se quedan el filo y los indicadores de arma del juego. "
+                          "Esto lo fuerza. El HUD del cazador deja en su sitio esos indicadores, para que un mod que cambie la "
                           "interfaz de un arma (indicadores, munición o frascos) se vea como lo hizo su autor. Vida, estamina y reloj siguen estilo Wilds.");
     add_bool(r, "hunt.hud.map", en_es("Wilds round map", "Mapa redondo estilo Wilds"), &s.draft.map_hud, ini("MapHud"));
     r.back().help = en_es("Draws the quest's map as Monster Hunter Wilds' minimap does: round, with your arrow, a compass ring and a red vignette when a "

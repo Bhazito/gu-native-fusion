@@ -1,6 +1,8 @@
 ## Unreleased (HUD)
 
 
+- The Hunter HUD now leaves the game's weapon gauges alone by itself when a mod's folder changes the hunt HUD layouts or sheets (logged as [hunt] a mod changes…); KeepWeaponHud forces it.
+
 - KeepWeaponHud (off by default): the Hunter HUD leaves the game's own sharpness and weapon gauges in place, so mods that change a weapon's interface show as made.
 
 - HUD log: the status layer's pieces are watched all the time (with the Hunter HUD or HudLog on); each change in a piece (colour, picture window, size) goes to the log as [hudw], so a weapon's gauge states can be read with no marks.
