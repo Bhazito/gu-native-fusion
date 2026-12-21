@@ -1,6 +1,8 @@
 ## Unreleased (HUD)
 
 
+- HUD log: the status layer's pieces are watched all the time (with the Hunter HUD or HudLog on); each change in a piece (colour, picture window, size) goes to the log as [hudw], so a weapon's gauge states can be read with no marks.
+
 - Log marks 23..29 for the weapon HUD (states, full/empty, ammo change, extra bottles); each also logs the game's HUD pieces of the next frame ([hud] lines), to read what each weapon gauge draws.
 
 - Map: uses each area's own picture (HD_mNNaMMdn) with its own bounds, since the game's positions restart in every area; fewer fog rings (lighter to draw).
