@@ -274,6 +274,7 @@ void vk_lost_upload(bool image, uint64_t bytes, uint32_t w, uint32_t h, int fmt)
 }
 void vk_lost_window_pass(uint32_t w, uint32_t h, int fmt) { lost_pass(w, h, (VkFormat)fmt, 1, (VkFormat)-1, 1); }
 static void lost_report_as(const char *what, const char *where);
+static void lost_report_slow(uint64_t seq);
 #define lost_report(where) lost_report_as("device lost", where)
 volatile int g_fake_lost;  // (test) MHGU_CONTROL "devicelost": the next submission with a pass says the device was lost
 
@@ -315,8 +316,10 @@ static void *fence_thread(void *arg) {
         pthread_mutex_unlock(&fence_lock);
         VkFence f = seq_fence[seq % SUBS];
         VkResult r;
-        while ((r = vkWaitForFences(g_vk.dev, 1, &f, VK_TRUE, 10ull * 1000000000ull)) == VK_TIMEOUT)
+        while ((r = vkWaitForFences(g_vk.dev, 1, &f, VK_TRUE, 10ull * 1000000000ull)) == VK_TIMEOUT) {
             LOG("[vk] GPU did not finish submission %llu within 10 s (device lost?)\n", (unsigned long long)seq);
+            lost_report_slow(seq);
+        }
         if (r != VK_SUCCESS) {
             if (vk_exiting()) return NULL;
             if (r == VK_ERROR_DEVICE_LOST) lost_report("vkWaitForFences");
@@ -379,7 +382,10 @@ void vk_wait_seq(uint64_t seq) {
         if (seq >= submit_seq) atomic_fetch_add(&stat_w_drain[site], 1);
         if (HITCH_ON) hitch_add(HC_GPU_OTHER + site, d_, 0);  // ((debug) MHGU_HITCHLOG: the sites in the same order)
     }
-    if (r == VK_TIMEOUT) LOG("[vk] GPU did not finish submission %llu within 10 s (device lost?)\n", (unsigned long long)seq);
+    if (r == VK_TIMEOUT) {
+        LOG("[vk] GPU did not finish submission %llu within 10 s (device lost?)\n", (unsigned long long)seq);
+        lost_report_slow(seq);
+    }
     else if (r != VK_SUCCESS) {
         if (r == VK_ERROR_DEVICE_LOST) lost_report("vkWaitSemaphores");
         FATAL("vkWaitSemaphores: %d (device lost)\n", r);
@@ -576,9 +582,24 @@ static void lost_logcat(void) {
 // of Android 10 (1.1.87, #160, #191) retires a batch that faulted, its fence signalled, and refuses the next submission
 // (KGSL's EPROTO: "the context faulted before"), so 0.1.9.1's report named only that next one, an empty submission.
 #define LOST_FINISHED 4
+static void lost_dump(const char *what, const char *where);
 static void lost_report_as(const char *what, const char *where) {
     static _Atomic int once;
     if (atomic_exchange(&once, 1)) return;
+    lost_dump(what, where);
+}
+// (a waiting thread) a submission the GPU has not finished in 10 s: what it and the ones around it held, once a session.
+// A PowerVR GE8300 (Helio A22, Discord 1575660066529345576) took 35 to 53 s over one, several times a session, in Arctic
+// Ridge's areas 6 and 7 and the Jungle's 6 with Toaster and Shadows Off, and Android then closed the game for memory:
+// nothing in its log said what that submission drew
+static void lost_report_slow(uint64_t seq) {
+    static _Atomic int once;
+    if (atomic_exchange(&once, 1)) return;
+    char what[96];
+    snprintf(what, sizeof what, "submission %llu not finished in 10 s", (unsigned long long)seq);
+    lost_dump(what, "a wait");
+}
+static void lost_dump(const char *what, const char *where) {
     uint64_t done = g_vk.has_timeline ? 0 : atomic_load(&fence_done), last = submit_seq + 1;
     if (g_vk.has_timeline && vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &done) != VK_SUCCESS) done = 0;
     LOG("[vk] %s (%s): submission %llu was being submitted, %llu known finished; the last finished and the work since:\n",
