@@ -1,6 +1,8 @@
 ## Unreleased (HUD)
 
 
+- Log marks 23..29 for the weapon HUD (states, full/empty, ammo change, extra bottles); each also logs the game's HUD pieces of the next frame ([hud] lines), to read what each weapon gauge draws.
+
 - Map: uses each area's own picture (HD_mNNaMMdn) with its own bounds, since the game's positions restart in every area; fewer fog rings (lighter to draw).
 
 - Map: now sepia and gold like Wilds, orange arrow; the quest's map is found from the stage archives the game reads (and logged as [mapfile]). The item bar's touch arrows are hidden while the Wilds item bar is on.
