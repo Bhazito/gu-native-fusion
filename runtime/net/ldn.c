@@ -816,7 +816,7 @@ static void *station_thread(void *arg) {
         if (w < 0) break;
         if (w == 0) {
             uint64_t last = l->rx_ns > l->udp_rx_ns ? l->rx_ns : l->udp_rx_ns;
-            if (now - last > LINK_SILENT_NS) {
+            if (last < now && now - last > LINK_SILENT_NS) {  // (last may be newer than now: another thread saw a datagram)
                 LOG("[ldn] node %d (%s): nothing from it for %d s: the player is taken for gone\n", slot, ipstr(l->ip),
                     (int)((now - last) / 1000000000ull));
                 break;
@@ -1484,7 +1484,7 @@ static void *uplink_thread(void *arg) {
         if (w < 0) break;
         if (w == 0) {
             uint64_t last = L.up.rx_ns > L.up.udp_rx_ns ? L.up.rx_ns : L.up.udp_rx_ns;
-            if (now - last > LINK_SILENT_NS) {
+            if (last < now && now - last > LINK_SILENT_NS) {  // (last may be newer than now: another thread saw a datagram)
                 LOG("[ldn] nothing from the host for %d s: the network is taken for lost\n", (int)((now - last) / 1000000000ull));
                 break;
             }
@@ -2283,7 +2283,7 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
     if (nfound != last || listed != last_online || max != last_max || (from >= 0 && plat_now_ns() - turn_said > 60000000000ull)) {
         if (from >= 0) turn_said = plat_now_ns();
         char more[96] = "";
-        if (from >= 0) snprintf(more, sizeof more, "; %d hubs with a free place: this search shows from the %dth on", nfree, from + 1);
+        if (from >= 0) snprintf(more, sizeof more, "; %d hubs with a free place, more than fit: this search shows from number %d on", nfree, from + 1);
         LOG("[ldn] scan: %d network(s) found (%d listed on the hub server, %d of them full), %d given to the game (room "
             "for %d)%s\n",
             nfound, listed, nfull, k, max, more);
