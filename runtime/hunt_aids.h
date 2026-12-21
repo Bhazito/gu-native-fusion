@@ -130,6 +130,7 @@ int config_live_bar_style(void);        // [Hunting Aids] MonsterBarStyle: 0 Cla
 int config_live_hunter_retract(void);  // [Hunting Aids] HunterHudRetract
 int config_live_hunter_clock(void);    // [Hunting Aids] HunterHudClock
 int config_live_item_bar_hud(void);   // [Hunting Aids] ItemBarHud
+int config_live_keep_weapon_hud(void); // [Hunting Aids] KeepWeaponHud
 int config_live_map_hud(void);        // [Hunting Aids] MapHud
 int config_live_item_radial(void);    // [Hunting Aids] ItemRadial
 int config_live_radial_size(void);    // [Hunting Aids] ItemRadialSize (percent, 100 when not set)
