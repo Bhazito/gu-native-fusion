@@ -17,6 +17,9 @@
 // without walking there. The depart method writes the start zone to sGameControl +0x4a (0x5ad988: 0 the camp, or a
 // weighted pick from the stage's list for a quest that starts at random, the quest's +0x11); this writes it again
 // after. The hunter appears at that zone's start point (a zone with none: its origin).
+// MHGU_QUICKHUNT_HUB=1: a Hub quest from a save that starts in a village: the quest is ordered at the first update of
+// the Hub (sGameControl +0x4c, the area type, 0), once the hunter has been taken there (the world map: X, the camp, A),
+// not at the village's (a High Rank Hub quest in a test; a G Rank one needs the Hunters' Pub, type 7: not this).
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,13 +40,18 @@ static uint32_t g_quest;          // the quest to start (0: off)
 static volatile bool g_in_town;   // set by the game thread at the first town update
 static bool g_done;
 static int g_start_zone = -1;     // (MHGU_QUICKHUNT_AREA) the zone to start in, -1: the quest's own
+static bool g_hub_only;           // (MHGU_QUICKHUNT_HUB) ordered in the Hub only
 
 volatile uint64_t g_town_ns;  // when a town's walking-around update last ran (plat_now_ns: the touch controls'
                               // layout, runtime/touch.cpp)
 
 static void town_idle(Cpu *c) {
     g_town_ns = plat_now_ns();
-    if (g_quest && !g_done) {
+    uint32_t gcn = LD32(G_GAMECONTROL);
+    if (g_quest && !g_done && g_hub_only && (!gcn || LD8(gcn + 0x4cu) != 0)) {
+        if (!g_in_town) LOG("[quickhunt] in a village: the quest is ordered in the Hub\n");
+        g_in_town = true;
+    } else if (g_quest && !g_done) {
         g_done = true;
         g_in_town = true;
         uint32_t sel = LD32(G_SELECTOR);
@@ -89,6 +97,7 @@ void quickhunt_init(void) {
     if (!e || !*e) return;
     g_quest = !strcmp(e, "town") ? TOWN_ONLY : (uint32_t)strtoul(e, NULL, 10);
     if (!g_quest) return;
+    g_hub_only = getenv("MHGU_QUICKHUNT_HUB") && atoi(getenv("MHGU_QUICKHUNT_HUB")) != 0;
     if (g_quest == TOWN_ONLY) LOG("[quickhunt] pressing A to the town\n");
     else LOG("[quickhunt] quest %u: pressing A to the town, then departing\n", g_quest);
 }
