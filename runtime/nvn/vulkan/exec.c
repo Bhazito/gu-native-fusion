@@ -5284,10 +5284,12 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                         // HUD's parts here never are, in a hunt: the touch controls' menu detection)
                         if (fabsf(m[0]) > 2.0f && fabsf(m[5]) > 2.0f) ui_menu_drawn(), ui_panel_frame = g_present_count;
                         // (fix1208) the training's advice ("A Word from the Mastah!", Village training: quest 30260) has
-                        // its button guide here, bottom right: Close (A) with its icon at 1102,640, Toggle Display (X) at
-                        // 1102,674. Hidden with X, the window goes and the guide's second row stays, and the game holds
-                        // the hunter until X shows it again and A closes it (runtime/touch.cpp touch_hud_guide)
-                        if (fabsf(m[0] - 1.0f) < 0.01f && fabsf(m[5] - 1.0f) < 0.01f && fabsf(pos_x - 1102.0f) < 0.5f) {
+                        // its button guide here, bottom right: Close (A) with its icon at y 640, Toggle Display (X) at y
+                        // 674 (x 1102 in Spanish: the box keeps the right edge, so the icons' x follows the words'
+                        // length). Hidden with X, the window goes and the guide's second row stays, and the game holds
+                        // the hunter until X shows it again and A closes it (runtime/touch.cpp touch_hud_guide: in a
+                        // training quest only)
+                        if (fabsf(m[0] - 1.0f) < 0.01f && fabsf(m[5] - 1.0f) < 0.01f && pos_x > 860.0f && pos_x < 1160.0f) {
                             if (fabsf(pos_y - 640.0f) < 0.5f) touch_hud_guide(0);
                             else if (fabsf(pos_y - 674.0f) < 0.5f) touch_hud_guide(1);
                         }

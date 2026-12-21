@@ -75,6 +75,7 @@ extern "C" {
 uint64_t plat_now_ns(void);
 extern volatile uint64_t g_town_ns;  // (hle/quickhunt.c: a town's walking-around update)
 extern volatile uint64_t g_present_count;  // (frames presented: the log's lines of the menu pad)
+extern volatile uint32_t g_place_quest;    // (fix1208, hle/presence.c: the quest the hunter is in, 0 none)
 int weapon_drawn(void);  // (hle/weapon.c: 1 the weapon out, 0 sheathed, -1 not known)
 #include "hle/input.h"
 #include "hle/itembar.h"
@@ -1150,8 +1151,12 @@ std::atomic<uint64_t> g_menu_press_ns;  // (SDL_GetTicksNS) when Plus or Minus w
 // taken. In a town no Hunter Art comes of the d-pad, and no cursor runs but a menu's (RG406V, Bherna and its house: none
 // while walking about, one in every update with the map or the list up)
 std::atomic<int> g_frames_since_advice{1000};  // (fix1208, touch_hud_frame: 0 when the frame had the hidden advice's guide)
-// The training's advice hidden with X, the hunter held (its guide's Toggle Display row without Close, no menu window)
-bool advice_hidden() { return g_frames_since_advice.load() <= 3; }
+// The training's advice hidden with X, the hunter held (its guide's Toggle Display row without Close, no menu window), in
+// a Village training quest (30000-39999: hle/villagehub.c's groups; hle/presence.c g_place_quest), the only place it is
+bool advice_hidden() {
+    const uint32_t q = g_place_quest;
+    return g_frames_since_advice.load() <= 3 && q >= 30000 && q < 40000;
+}
 bool town_cursor_menu(bool quest) {
     return !quest && menu_cursor_age() <= 1 && plat_now_ns() - g_town_ns < 500 * 1000000ull;
 }

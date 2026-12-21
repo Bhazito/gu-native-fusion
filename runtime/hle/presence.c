@@ -173,6 +173,7 @@ static void area_log(void) {
 // ---- [place] (1.0.1) where the game is, at each change, with the session's time: a town (its name, the Hub online or
 // not), a quest (its number, map and time of day), the menus or a load. With [area], a log tells where each crash, black
 // screen or slowdown began without asking the player. Once a second, a few loads; written only when it changes.
+volatile uint32_t g_place_quest;  // (fix1208) the quest the hunter is in, as place_log last saw it (0 none: runtime/touch.cpp)
 static void place_log(void) {
     static int last = -3;
     static uint32_t last_quest;
@@ -185,6 +186,7 @@ static void place_log(void) {
     uint32_t quest = town == TOWN_NONE && sane(qd) ? LD32(qd + 8) : 0;
     int place = !sane(pd) ? -1 : town == TOWN_NONE ? (quest ? 100 : -2) : town;  // -1 no hunter, 100 a quest, -2 between
     if (place != 100) quest = 0;  // (the quest's number counts only in it: a load that sets it is not a new place)
+    g_place_quest = quest;
     if (place == last && quest == last_quest) return;
     uint64_t now = plat_now_ns();
     char was[48] = "";
