@@ -704,7 +704,17 @@ static void map_update(HuntView *v, uint64_t now) {
     uint32_t be = LD32(hunter + 0x190), bs = LD32(hunter + 0x198);
     memcpy(&e, &be, 4), memcpy(&so, &bs, 4);
     if (!(fabsf(e) < 20000.f && fabsf(so) < 20000.f)) return;
-    const int ar = g_map_area_file >= 0 && g_map_area_file < 16 ? g_map_area_file : 0;
+    // The area he is in: the game reads an area's archive before he gets there (the next area is loaded while he walks the last metres), so the
+    // last archive read is where he goes next; he is there when his position jumps (each area has its own coordinates, he appears at its entrance)
+    static int cur_area = -1, cur_map = -1;
+    static float last_e, last_so;
+    if (cur_map != g_map_file) cur_map = g_map_file, cur_area = g_map_area_file, last_e = e, last_so = so;
+    if ((e - last_e) * (e - last_e) + (so - last_so) * (so - last_so) > 1800.f * 1800.f && g_map_area_file != cur_area) {
+        LOG("[mapfile] he changes area: %d -> %d (position %.0f %.0f -> %.0f %.0f)\n", cur_area, g_map_area_file, last_e, last_so, e, so);
+        cur_area = g_map_area_file;
+    }
+    last_e = e, last_so = so;
+    const int ar = cur_area >= 0 && cur_area < 16 ? cur_area : 0;
     float *b = box_[g_map_file][ar];
     if (b[0] == 0.f && b[1] == 0.f && b[2] == 0.f && b[3] == 0.f) b[0] = b[1] = e, b[2] = b[3] = so;
     b[0] = fminf(b[0], e), b[1] = fmaxf(b[1], e), b[2] = fminf(b[2], so), b[3] = fmaxf(b[3], so);
@@ -719,12 +729,12 @@ static void map_update(HuntView *v, uint64_t now) {
     bool fight = false;
     for (int i = 0; i < v->nbar; i++) fight = fight || (v->bar[i].here && (v->bar[i].state & HUNT_ST_RAGE));
     if (fight || v->nnum) combat_until = now + 8000000000ull;
-    v->map.ok = true, v->map.id = g_map_file, v->map.area = g_map_area_file;
+    v->map.ok = true, v->map.id = g_map_file, v->map.area = cur_area;
     v->map.u = fminf(fmaxf(.5f + (e - cx) / sx, 0.f), 1.f), v->map.v = fminf(fmaxf(.5f + (so - cz) / sz, 0.f), 1.f);
     v->map.heading = heading, v->map.combat = now < combat_until;
     if (now >= log_next) {
         log_next = now + 10000000000ull;
-        LOG("[mappos] map %d area-file %d pos %.1f %.1f box x %.0f..%.0f z %.0f..%.0f\n", g_map_file, g_map_area_file, e, so, b[0], b[1], b[2], b[3]);
+        LOG("[mappos] map %d area %d (file %d) pos %.1f %.1f box x %.0f..%.0f z %.0f..%.0f\n", g_map_file, cur_area, g_map_area_file, e, so, b[0], b[1], b[2], b[3]);
     }
 }
 

@@ -1,6 +1,8 @@
 ## Unreleased (HUD)
 
 
+- Map: the area he is in is taken from where his position jumps (the game reads the next area's archive before he gets there), so each area's bounds stay its own.
+
 - [hudw] log reworked: pieces of the status layer are compared as a set per frame ("+" new, "-" gone, the draw order moves), each with its picture handles and the other constant blocks.
 
 - The Hunter HUD now leaves the game's weapon gauges alone by itself when a mod's folder changes the hunt HUD layouts or sheets (logged as [hunt] a mod changes…); KeepWeaponHud forces it.
