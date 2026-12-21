@@ -3043,7 +3043,14 @@ static void begin_pass(void) {
     ui_meownster_pass = false;
     ui_menu_pass = false;
     ui_window_pass = false;
-    ui_menu_open = touch_game_menu();
+    {   // (tests, MHGU_HUD_MENU_TEST=<n>: a menu of the game's taken as open for n frames, then not for n, and so on, as
+        // the touch controls can take a window of the game's in a hunt for one)
+        static int menu_test = -1, said = -1;
+        if (menu_test < 0) menu_test = getenv("MHGU_HUD_MENU_TEST") ? atoi(getenv("MHGU_HUD_MENU_TEST")) : 0;
+        int on = menu_test > 0 && (g_present_count / (uint64_t)menu_test) % 2 == 1;
+        if (menu_test > 0 && on != said) said = on, LOG("[hud] menu test: %s at frame %llu\n", on ? "a menu" : "none", (unsigned long long)g_present_count);
+        ui_menu_open = touch_game_menu() || on;
+    }
     ui_nrecent = 0;
     pass_msaa = false;
     // (MSAA: a colour target 3D models were drawn into lately (ms_expand), while they are; once they are not, it is like
@@ -5415,11 +5422,18 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                         vanchor = V_TOP;
                         // the minimap: its picture (one piece at 1114, 225 in both of its zooms; not drawn under the hunt's
                         // menus) and the icons over it, in its box. Under a menu its icons, which move, go with the map
-                        // while its picture is at its place
+                        // while its picture is at its place: this frame's or the last one's, as the game draws the icons
+                        // before the picture in some areas (Frozen Seaway's 6: the arrow and the monster's mark first) -
+                        // with a window of the game's taken for a menu there, the icons stayed on the screen, the map hidden
+                        // by its button (Discord 1573891942293569686, area 7, the touch controls' arrangement)
                         static uint64_t map_frame;
-                        if (hunt_hud && pos_x >= 975.0f && pos_x <= 1255.0f && pos_y >= 92.0f && pos_y <= 365.0f) {
+                        // (with no menu open every piece of this layer in a hunt is the minimap's, in its box or not: the
+                        // only ones seen here; a zone's own piece of a map not yet revealed may lie past the box)
+                        bool in_box = pos_x >= 975.0f && pos_x <= 1255.0f && pos_y >= 92.0f && pos_y <= 365.0f;
+                        if (hunt_hud && (in_box || (!ui_menu_open && !town))) {
                             bool picture = fabsf(pos_x - 1114.0f) < 3.0f && fabsf(pos_y - 225.0f) < 3.0f;
-                            if (picture ? hud_accept(HP_MAP, pos_z, pos_x, pos_y) : !ui_menu_open || map_frame == g_present_count) {
+                            if (picture ? hud_accept(HP_MAP, pos_z, pos_x, pos_y)
+                                        : !ui_menu_open || (map_frame && map_frame + 1 >= g_present_count)) {
                                 part = HP_MAP;
                                 if (picture) map_frame = g_present_count;
                             }
