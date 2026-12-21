@@ -988,6 +988,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(item_radial);
     SAME(item_bar_hud);
     SAME(map_hud);
+    SAME(keep_weapon_hud);
     SAME(radial_size);
     SAME(hud_log);
     SAME(ps1_filter);
@@ -4730,6 +4731,11 @@ void hunt_hud_rows(std::vector<Row> &r) {
                           "when a monster is near, or while you hold L. Stamina alone shows when it drops under 35%, so you know when to stop running.",
                           "Fuera de combate las líneas de vida y estamina se recogen en el emblema del que salen y vuelven a "
                           "crecer cuando hay un monstruo cerca o mientras mantienes L. La estamina sola aparece por debajo del 35%, para saber cuándo parar de correr.");
+    add_bool(r, "hunt.hud.keepweapon", en_es("Keep the game's weapon gauges (mods)", "Mantener los indicadores de arma del juego (mods)"), &s.draft.keep_weapon_hud, ini("KeepWeaponHud"));
+    r.back().help = en_es("The Hunter HUD leaves the game's own sharpness and weapon gauges in place, so a mod that changes a weapon's interface "
+                          "(its gauges, ammo or bottles) shows as its author made it. Health, stamina and the clock stay Wilds-style.",
+                          "El HUD del cazador deja en su sitio el filo y los indicadores de arma del propio juego, para que un mod que cambie la "
+                          "interfaz de un arma (indicadores, munición o frascos) se vea como lo hizo su autor. Vida, estamina y reloj siguen estilo Wilds.");
     add_bool(r, "hunt.hud.map", en_es("Wilds round map", "Mapa redondo estilo Wilds"), &s.draft.map_hud, ini("MapHud"));
     r.back().help = en_es("Draws the quest's map as Monster Hunter Wilds' minimap does: round, with your arrow, a compass ring and a red vignette when a "
                           "monster has noticed you. It takes the game's map place and size, so move and size it in the HUD editor like the map.",
@@ -4819,6 +4825,7 @@ void reset_hunt_hud() {
     c.hunter_retract = f.hunter_retract;
     c.hunter_clock = f.hunter_clock;
     c.map_hud = f.map_hud;
+    c.keep_weapon_hud = f.keep_weapon_hud;
 }
 MENU_ENTRY("mods/monsters", 10, hunt_monsters_rows, reset_hunt_monsters);
 MENU_ENTRY("mods/numbers", 10, hunt_numbers_rows, reset_hunt_numbers);
