@@ -260,25 +260,26 @@ struct Theme {
     ImU32 header;     // (game: the header band's colour)
 };
 const Theme &theme() {
-    // All menu variants use a strict black, white and grey palette. Their layout styles remain distinct.
-    static const Theme blue = {IM_COL32(6, 6, 6, 250), IM_COL32(220, 220, 220, 255), IM_COL32(26, 26, 26, 255),
-                               IM_COL32(44, 44, 44, 255), IM_COL32(65, 65, 65, 255), IM_COL32(12, 12, 12, 255),
-                               IM_COL32(58, 58, 58, 255), IM_COL32(235, 235, 235, 255), IM_COL32(255, 255, 255, 255),
-                               IM_COL32(245, 245, 245, 255), IM_COL32(185, 185, 185, 255), IM_COL32(125, 125, 125, 255),
-                               IM_COL32(220, 220, 220, 255), IM_COL32(68, 68, 68, 255), IM_COL32(12, 12, 12, 255),
-                               false, 3.f};
-    static const Theme gold = {IM_COL32(22, 22, 22, 248), IM_COL32(150, 150, 150, 255), IM_COL32(255, 255, 255, 10),
-                               IM_COL32(255, 255, 255, 28), IM_COL32(190, 190, 190, 64), IM_COL32(0, 0, 0, 0),
-                               IM_COL32(0, 0, 0, 0), IM_COL32(220, 220, 220, 255), IM_COL32(250, 250, 250, 255),
-                               IM_COL32(240, 240, 240, 255), IM_COL32(175, 175, 175, 255), IM_COL32(125, 125, 125, 255),
-                               IM_COL32(220, 220, 220, 255), IM_COL32(130, 130, 130, 90), IM_COL32(26, 26, 26, 252),
-                               true, 6.f};
-    static const Theme hunter = {IM_COL32(12, 12, 12, 236), IM_COL32(245, 245, 245, 255), IM_COL32(0, 0, 0, 0),
-                                 IM_COL32(255, 255, 255, 22), IM_COL32(145, 145, 145, 235), IM_COL32(0, 0, 0, 0),
-                                 IM_COL32(0, 0, 0, 0), IM_COL32(230, 230, 230, 255), IM_COL32(255, 255, 255, 255),
-                                 IM_COL32(245, 245, 245, 255), IM_COL32(195, 195, 195, 255), IM_COL32(135, 135, 135, 255),
-                                 IM_COL32(225, 225, 225, 255), IM_COL32(100, 100, 100, 255), IM_COL32(18, 18, 18, 250),
-                                 false, 0.f, true, IM_COL32(35, 35, 35, 255)};
+    // Blue: the night-sky console blue; Gold: parchment and gilt on dark leather; Hunter: the game's own menu (wine red, yellow)
+    static const Theme blue = {IM_COL32(6, 10, 17, 250),     IM_COL32(110, 217, 255, 255), IM_COL32(23, 33, 48, 255),
+                               IM_COL32(38, 71, 99, 255),    IM_COL32(41, 82, 117, 255),   IM_COL32(15, 23, 36, 255),
+                               IM_COL32(46, 102, 143, 255),  IM_COL32(111, 216, 255, 255), IM_COL32(111, 216, 255, 255),
+                               IM_COL32(244, 247, 252, 255), IM_COL32(178, 192, 208, 255), IM_COL32(132, 145, 160, 255),
+                               IM_COL32(255, 184, 145, 255), IM_COL32(52, 72, 94, 255),    IM_COL32(13, 20, 31, 255),
+                               false,                        3.f};
+    static const Theme gold = {IM_COL32(34, 25, 19, 248),    IM_COL32(139, 97, 40, 255),   IM_COL32(251, 236, 206, 10),
+                               IM_COL32(229, 195, 126, 28),  IM_COL32(213, 162, 79, 64),   IM_COL32(0, 0, 0, 0),
+                               IM_COL32(0, 0, 0, 0),         IM_COL32(213, 162, 79, 255),  IM_COL32(247, 226, 162, 255),
+                               IM_COL32(242, 216, 170, 255), IM_COL32(175, 150, 128, 255), IM_COL32(124, 107, 90, 255),
+                               IM_COL32(210, 106, 80, 255),  IM_COL32(139, 97, 40, 90),    IM_COL32(42, 31, 23, 252),
+                               true,                         6.f};
+    static const Theme hunter = {IM_COL32(50, 25, 24, 236),    IM_COL32(0, 0, 0, 255),       IM_COL32(0, 0, 0, 0),
+                                 IM_COL32(176, 145, 24, 105),  IM_COL32(176, 145, 24, 235),  IM_COL32(0, 0, 0, 0),
+                                 IM_COL32(0, 0, 0, 0),         IM_COL32(236, 212, 44, 255),  IM_COL32(255, 232, 84, 255),
+                                 IM_COL32(242, 238, 232, 255), IM_COL32(196, 176, 166, 255), IM_COL32(132, 112, 106, 255),
+                                 IM_COL32(255, 96, 72, 255),   IM_COL32(96, 88, 88, 255),    IM_COL32(56, 28, 27, 250),
+                                 false,                        0.f,                          true,
+                                 IM_COL32(108, 46, 46, 255)};
     return s.draft.menu_theme == THEME_BLUE ? blue : s.draft.menu_theme == THEME_HUNTER ? hunter : gold;
 }
 ImVec4 vec(ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); }
@@ -423,10 +424,10 @@ struct Look {
 Look touch_look() {
     const Theme &t = theme();
     if (t.game)
-        return {IM_COL32(14, 14, 14, 235), IM_COL32(180, 180, 180, 255), IM_COL32(245, 245, 245, 255),
-                IM_COL32(84, 84, 84, 255), IM_COL32(255, 255, 255, 255), IM_COL32(205, 205, 205, 255),
-                IM_COL32(255, 255, 255, 255), IM_COL32(190, 190, 190, 240), IM_COL32(95, 95, 95, 225),
-                IM_COL32(28, 28, 28, 255)};
+        return {IM_COL32(28, 20, 15, 235),   IM_COL32(112, 76, 34, 255),  IM_COL32(222, 186, 96, 255),
+                IM_COL32(92, 62, 22, 255),   IM_COL32(244, 232, 200, 255), IM_COL32(204, 186, 160, 255),
+                IM_COL32(255, 214, 92, 255), IM_COL32(206, 158, 42, 240),  IM_COL32(122, 82, 22, 225),
+                IM_COL32(74, 34, 31, 255)};
     return {t.popup, t.divider | IM_COL32_A_MASK, t.accent, fade(t.accent, .35f), t.text, t.text_dim, t.accent_bright,
             fade(t.accent, .55f), fade(t.accent, .25f), t.popup};
 }

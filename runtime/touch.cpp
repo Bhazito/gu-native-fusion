@@ -4239,9 +4239,10 @@ extern "C" bool touch_hud_part_rect(int part, float w, float h, float rect[4]) {
 // ------------------------------------------------------------------ drawing (game thread)
 namespace {
 
-const ImU32 INK = IM_COL32(255, 255, 255, 255), GOLD = IM_COL32(255, 255, 255, 255), BRONZE = IM_COL32(165, 165, 165, 255),
-            DEEP = IM_COL32(0, 0, 0, 255), GLOW = IM_COL32(255, 255, 255, 255), RED = IM_COL32(190, 190, 190, 255),
-            MOSS = IM_COL32(105, 105, 105, 255), WINE = IM_COL32(12, 12, 12, 255);
+// The game's own colours: parchment ink, gold and bronze on dark leather, a blood red, a moss green and a wine
+const ImU32 INK = IM_COL32(244, 232, 200, 255), GOLD = IM_COL32(222, 186, 96, 255), BRONZE = IM_COL32(112, 76, 34, 255),
+            DEEP = IM_COL32(28, 20, 15, 255), GLOW = IM_COL32(255, 214, 92, 255), RED = IM_COL32(176, 34, 30, 255),
+            MOSS = IM_COL32(80, 142, 54, 255), WINE = IM_COL32(50, 25, 24, 255);
 
 ImU32 fade(ImU32 c, float a) {
     return (c & 0x00ffffffu) | ((ImU32)std::clamp(((c >> 24) & 0xff) * a, 0.0f, 255.0f) << 24);
@@ -4544,7 +4545,7 @@ void disc(ImDrawList *dl, ImVec2 c, float r, bool pressed, float a) {
     dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, fade(IM_COL32(0, 0, 0, 120), a), 40);
     dl->AddCircleFilled(c, r, fade(BRONZE, a * .95f), 40);
     dl->AddCircle(c, r * .91f, fade(GOLD, a), 40, r * .06f);
-    dl->AddCircleFilled(c, r * .84f, fade(pressed ? IM_COL32(92, 92, 92, 255) : DEEP, a * (pressed ? .92f : .72f)), 40);
+    dl->AddCircleFilled(c, r * .84f, fade(pressed ? IM_COL32(92, 62, 22, 255) : DEEP, a * (pressed ? .92f : .72f)), 40);
     dl->AddCircleFilled(ImVec2(c.x, c.y - r * .2f), r * .6f, fade(IM_COL32(255, 255, 255, 255), a * .05f), 32);
     for (int i = 0; i < 4; i++) {  // (studs on the ring)
         float an = PI * .25f + i * PI * .5f, sr = r * .955f;
@@ -4561,7 +4562,7 @@ void disc(ImDrawList *dl, ImVec2 c, float r, bool pressed, float a) {
 
 void badge(ImDrawList *dl, ImFont *font, ImVec2 b, float br, const char *letter, float a) {
     if (!letter[0]) return;
-    dl->AddCircleFilled(b, br, fade(IM_COL32(8, 8, 8, 255), a), 20);
+    dl->AddCircleFilled(b, br, fade(IM_COL32(18, 12, 9, 255), a), 20);
     dl->AddCircle(b, br, fade(GOLD, a), 20, br * .14f);
     float fs = br * (strlen(letter) > 1 ? 1.0f : 1.3f);
     ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, letter);
@@ -4570,7 +4571,7 @@ void badge(ImDrawList *dl, ImFont *font, ImVec2 b, float br, const char *letter,
 // the same badge with a d-pad's direction on it ('v' down, '<' left, '>' right): a button of the d-pad, as the game's
 // own prompts draw it
 void badge_arrow(ImDrawList *dl, ImVec2 b, float br, char dir, float a) {
-    dl->AddCircleFilled(b, br, fade(IM_COL32(8, 8, 8, 255), a), 20);
+    dl->AddCircleFilled(b, br, fade(IM_COL32(18, 12, 9, 255), a), 20);
     dl->AddCircle(b, br, fade(GOLD, a), 20, br * .14f);
     float k = br * .5f;
     ImVec2 d = dir == '<' ? ImVec2(-1, 0) : dir == '>' ? ImVec2(1, 0) : ImVec2(0, 1), n(-d.y, d.x);
@@ -4605,7 +4606,7 @@ void pill_body(ImDrawList *dl, Geo g, int pressed_mask, float a) {
     for (int h = 0; h < 2; h++) {
         bool on = pressed_mask & (1 << h);
         half_path(dl, c, half, r * .84f, h, seam);
-        dl->PathFillConvex(fade(on ? IM_COL32(92, 92, 92, 255) : DEEP, a * (on ? .92f : .72f)));
+        dl->PathFillConvex(fade(on ? IM_COL32(92, 62, 22, 255) : DEEP, a * (on ? .92f : .72f)));
     }
     // the seam: both buttons; a gold rule each side and a stud in the middle
     bool both = (pressed_mask & 3) == 3;
@@ -4656,7 +4657,7 @@ void tab(ImDrawList *dl, ImFont *font, Geo g, bool left, const char *t, bool pre
     dl->AddRectFilled(p0, p1, fade(BRONZE, a * .95f), rd);
     dl->AddRect(ImVec2(p0.x + in.x * .45f, p0.y + in.y * .45f), ImVec2(p1.x - in.x * .45f, p1.y - in.y * .45f), fade(pressed ? GLOW : GOLD, a), rd * .85f, 0, g.r * .06f);
     dl->AddRectFilled(ImVec2(p0.x + in.x, p0.y + in.y), ImVec2(p1.x - in.x, p1.y - in.y),
-                      fade(pressed ? IM_COL32(92, 92, 92, 255) : DEEP, a * (pressed ? .92f : .72f)), rd * .7f);
+                      fade(pressed ? IM_COL32(92, 62, 22, 255) : DEEP, a * (pressed ? .92f : .72f)), rd * .7f);
     float d = left ? -1.0f : 1.0f, ax = g.c.x + d * w * .62f, ch = g.r * .34f;
     dl->AddTriangleFilled(ImVec2(ax + d * ch * .8f, g.c.y), ImVec2(ax - d * ch * .3f, g.c.y - ch), ImVec2(ax - d * ch * .3f, g.c.y + ch),
                           fade(pressed ? GLOW : GOLD, a));
@@ -4698,7 +4699,7 @@ ImVec2 band_along(Geo g, float s) {  // its direction at s
 // side, the seam between the attacks pressing both; bits of mask: 1 heavy, 2 light, 4 guard
 void corner_band(ImDrawList *dl, ImFont *font, Geo g, int mask, float a) {
     float t = g.r * BAND_T, len = g.r * BAND_LEN, s0 = len * BAND_GUARD, s1 = len * BAND_SEAM0, s2 = len * BAND_SEAM1, e = .84f * t;
-    ImU32 lit = IM_COL32(92, 92, 92, 255);
+    ImU32 lit = IM_COL32(92, 62, 22, 255);
     band_fill(dl, {ImVec2(g.c.x, g.c.y + t * .08f), g.r}, 0, len, t * 1.04f, fade(IM_COL32(0, 0, 0, 120), a), true, true);
     band_fill(dl, g, 0, len, t, fade(BRONZE, a * .95f), true, true);
     band_path(dl, g, 0, len, t, true, true);
@@ -4746,7 +4747,7 @@ void dpad_lit(ImDrawList *dl, ImVec2 c, float r, int part, float a) {
         float an = atan2f(DPAD_DIR[i][1], DPAD_DIR[i][0]);
         dl->PathLineTo(c);
         dl->PathArcTo(c, r * .84f, an - PI * .25f, an + PI * .25f, 14);
-        dl->PathFillConvex(fade(IM_COL32(92, 92, 92, 255), a * .9f));
+        dl->PathFillConvex(fade(IM_COL32(92, 62, 22, 255), a * .9f));
         dl->PathArcTo(c, r * 1.1f, an - PI * .23f, an + PI * .23f, 14);
         dl->PathStroke(fade(GLOW, a * .85f), ImDrawFlags_None, r * .07f);
         dl->PathArcTo(c, r * 1.2f, an - PI * .18f, an + PI * .18f, 12);
@@ -5078,7 +5079,7 @@ void lock_circle_of(ImDrawList *dl, const Layout &l, ImVec2 c, float cr, float a
 void hold_mark(ImDrawList *dl, Geo g, bool held, float a) {
     ImVec2 c(g.c.x - g.r * .72f, g.c.y - g.r * .72f);
     float s = std::max(g.r * .34f, 6.0f);
-    dl->AddCircleFilled(c, s * .62f, fade(IM_COL32(8, 8, 8, 255), a), 20);
+    dl->AddCircleFilled(c, s * .62f, fade(IM_COL32(18, 12, 9, 255), a), 20);
     dl->AddCircle(c, s * .62f, fade(held ? GLOW : GOLD, a), 20, s * .08f);
     padlock(dl, ImVec2(c.x, c.y - s * .04f), s * .62f, held, fade(held ? GLOW : INK, a), fade(DEEP, a));
 }
@@ -5781,7 +5782,7 @@ void pad_b_badge(ImDrawList *dl, ImFont *font, ImVec2 c, float r, int icons) {
         badge(dl, font, c, r, (icons == 1 ? SWITCH : XBOX)[at], 1.0f);
         return;
     }
-    dl->AddCircleFilled(c, r, IM_COL32(8, 8, 8, 255), 20);  // (PlayStation's: its shapes)
+    dl->AddCircleFilled(c, r, IM_COL32(18, 12, 9, 255), 20);  // (PlayStation's: its shapes)
     dl->AddCircle(c, r, GOLD, 20, r * .14f);
     float q = r * .45f, t = r * .16f;
     if (at == 0) {
@@ -5803,7 +5804,7 @@ float key_badge_width(ImFont *font, float r, const char *name) {
 void key_badge(ImDrawList *dl, ImFont *font, ImVec2 c, float r, const char *name) {
     float w = key_badge_width(font, r, name), k = r * .45f;
     ImVec2 a(c.x - w * .5f, c.y - r), b(c.x + w * .5f, c.y + r);
-    dl->AddRectFilled(a, b, IM_COL32(8, 8, 8, 255), k);
+    dl->AddRectFilled(a, b, IM_COL32(18, 12, 9, 255), k);
     dl->AddRect(a, b, GOLD, k, 0, r * .14f);
     ImVec2 ts = font->CalcTextSizeA(r * 1.15f, FLT_MAX, 0, name);
     dl->AddText(font, r * 1.15f, ImVec2(c.x - ts.x * .5f, c.y - ts.y * .52f), INK, name);
