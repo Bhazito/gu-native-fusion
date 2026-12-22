@@ -53,6 +53,7 @@
 #include "fsr.h"
 #include "vk.h"
 #include "fsr4.h"
+#include "sgsr2.h"
 #include "shaders.h"
 #include "xess.h"
 
@@ -1540,12 +1541,13 @@ static void scale_to_stand(NvnTexture *h, NvnTexture *hs, VkFilter filter) {
 // prep + FSR: H -> H'. false: not done (H' untouched).
 static bool use_fsr4;  // [Upscaler] Upscaler = FSR4 and the driver's FSR 4 started (fsr4.c); false after it fails: FSR 3.1
 static bool use_xess;  // [Upscaler] Upscaler = XeSS and XeSS-SR started (xess.c); false after it fails: FSR 3.1
+static bool use_sgsr2;  // [Upscaler] Upscaler = SGSR2 and Qualcomm's SGSR 2 started (sgsr2.c); false after it fails: FSR 3.1 if the GPU can
 void vk_gpuprof_mark(const char *label);  // ((debug) MHGU_CONTROL "gpuprof": exec.c)
 
 static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture *mask, const CamRecord *cam) {
     if (use_fsr4 && !vk_fsr4_ready()) use_fsr4 = false;  // (it failed: fsr4.c logged why)
     if (use_xess && !vk_xess_ready()) use_xess = false;  // (it failed: xess.c logged why)
-    if (!use_fsr4 && !use_xess && !ctx_make()) return false;
+    if (!use_fsr4 && !use_xess && !use_sgsr2 && !ctx_make()) return false;  // (SGSR 2 needs no FFX context, nor Vulkan 1.2)
     TexBackend *hb = vk_tex(h, true), *db = vk_tex(depth, true), *ob = hs->backend;
     if (hb->width != rw || hb->height != rh || db->width != rw || db->height != rh) {
         static int nlog;
@@ -1574,6 +1576,16 @@ static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture
         } else {
             reset = true;
         }
+    }
+    // SGSR 2's bSameCamera / minLerpContribution: the camera matrices of this frame and the last FSR frame
+    bool same_camera = !reset;
+    if (same_camera) {
+        double vc[16], vp[16];
+        view_proj(cam, vc);
+        view_proj(&prev_cam, vp);
+        float diff = 0.0f;
+        for (int i = 0; i < 16; i++) diff += (float)fabs(vc[i] - vp[i]);
+        if (diff >= 1e-5f) same_camera = false;  // (Qualcomm's sample: the sum of |VP - prevVP|)
     }
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
@@ -1663,6 +1675,14 @@ static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture
         reset = true;
         if (!ctx_make()) return false;
     }
+    if (use_sgsr2) {  // SGSR 2: the same prep (depth, object vectors, history resets), its own passes
+        if (vk_sgsr2_dispatch(cb, hb, db, &img_vel, ob, push, cam, objv, same_camera, reset)) goto dispatched;
+        static int nlog;
+        if (nlog++ < 20) LOG("[sgsr2] dispatch failed: FSR 3.1 if this GPU can run it, the picture scaled if not\n");
+        use_sgsr2 = false;
+        reset = true;
+        if (!ctx_make()) return false;
+    }
     FfxVkPortableUpscaleDispatchInfo di = {.structSize = sizeof di, .commandBuffer = cb};
     di.color = ffx_image(hb, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -1708,7 +1728,7 @@ static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture
     }
 dispatched:
     vk_full_barrier(cb);
-    vk_gpuprof_mark(use_xess ? "  upscaler: XeSS-SR" : use_fsr4 ? "  upscaler: FSR 4" : "  upscaler: FSR 3.1");
+    vk_gpuprof_mark(use_sgsr2 ? "  upscaler: SGSR 2" : use_xess ? "  upscaler: XeSS-SR" : use_fsr4 ? "  upscaler: FSR 4" : "  upscaler: FSR 3.1");
     if (anim) anim_bypass(cb, hb, ob, cam->jitter);  // (animated surfaces: the current input there)
     prev_store(cb, hb);
     if (reset || reset_in) n_reset++;
@@ -2076,8 +2096,9 @@ void vk_fsr_init(void) {
         return;
     }
     FfxVkPortableDeviceCapabilities caps = {.structSize = sizeof caps};
-    if (ffxVkPortableQueryDeviceCapabilities(g_vk.phys, &caps) != FFX_VK_PORTABLE_OK || !caps.fsr3ComputePrerequisites ||
-        !g_vk.fsr_storage_wo_format) {
+    if (g_config.fsr_upscaler != FSR_UP_SGSR2 &&  // (SGSR 2 is plain fragment shaders: no FFX device capabilities)
+        (ffxVkPortableQueryDeviceCapabilities(g_vk.phys, &caps) != FFX_VK_PORTABLE_OK || !caps.fsr3ComputePrerequisites ||
+         !g_vk.fsr_storage_wo_format)) {
         LOG("[fsr] this GPU lacks what FSR 3.1 needs (subgroup operations, storage formats, storage writes without a "
             "format): FSR off\n");
         plain_fallback("what FSR 3.1 needs is missing");
@@ -2098,6 +2119,15 @@ void vk_fsr_init(void) {
         plain_fallback("its prep shader could not be built");
         return;
     }
+    if (g_config.fsr_upscaler == FSR_UP_SGSR2) {
+        use_sgsr2 = vk_sgsr2_init(rw, rh, ow, oh);
+        if (!use_sgsr2) {
+            LOG("[sgsr2] SGSR 2 could not be set up: the picture is scaled\n");
+            g_fsr_objvel = false;
+            plain_fallback("SGSR 2 could not be set up");
+            return;
+        }
+    }
     g_fsr_on = true;
     camjit_set(false, rw, rh, 8);
     if (g_config.fsr_upscaler == FSR_UP_4) {
@@ -2109,9 +2139,9 @@ void vk_fsr_init(void) {
         LOG("[fsr] Upscaler = XeSS: %s\n", use_xess ? vk_xess_name() : "not available, FSR 3.1 is used");
     }
     LOG("[fsr] on (%s): %ux%u -> %ux%u, sharpness %.2f, fp16 %d, object motion %s, reactive %.2f\n",
-        use_fsr4 ? vk_fsr4_name() : use_xess ? vk_xess_name() : "FSR 3.1", rw, rh, ow, oh, g_config.fsr_sharpness, g_vk.fsr_fp16, g_fsr_objvel ? "on" : "off",
+        use_sgsr2 ? "SGSR 2" : use_fsr4 ? vk_fsr4_name() : use_xess ? vk_xess_name() : "FSR 3.1", rw, rh, ow, oh, g_config.fsr_sharpness, g_vk.fsr_fp16, g_fsr_objvel ? "on" : "off",
         g_config.fsr_reactive);
     diag_log_detail("[fsr] active: %s, %ux%u -> %ux%u, sharpness %.2f, fp16=%d, object motion=%d, reactive %.2f, prep ready\n",
-                    use_fsr4 ? vk_fsr4_name() : use_xess ? vk_xess_name() : "FSR 3.1",
+                    use_sgsr2 ? "SGSR 2" : use_fsr4 ? vk_fsr4_name() : use_xess ? vk_xess_name() : "FSR 3.1",
                     rw, rh, ow, oh, g_config.fsr_sharpness, g_vk.fsr_fp16, g_fsr_objvel, g_config.fsr_reactive);
 }

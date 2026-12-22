@@ -253,6 +253,7 @@ typedef struct {
     int rewards_no_limit;     // [Comforts] RewardsNoTimeLimit: the rewards screen doesn't count down (runtime/hle/rewards.c)
     int end_wait;             // [Comforts] EndWait: END_WAIT_* (runtime/hle/questend.c), the buttons held to end the wait after a quest
     float end_wait_hold;      // [Comforts] EndWaitHold: seconds they are held (END_WAIT_HOLD_MIN..MAX); 1.0 by default (config.c)
+    int ui_colour;            // [Application] InterfaceColour: UI_COLOUR_*, the hue of the touch controls and of the menu (runtime/ui_colour.h); 0 default
     int lowend_hud;            // [Performance] LowEndHUD: LOWEND_HUD_* (config.c lowend_hud), the HUD's size over the smaller 3D picture; 0 Screen
     int keep_weapon_hud;       // [Hunting Aids] KeepWeaponHud: the game's own sharpness and weapon gauges stay (a mod's weapon HUD shows); off by default
     int map_hud;               // [Hunting Aids] MapHud: the quest's map drawn as Wilds' round minimap, in the game's map place (0 off, the default)
@@ -319,8 +320,9 @@ void config_combo_text(uint32_t mask, char *out, size_t size);  // and back
 #define PS1_TEX_LEVEL 5
 enum { UPDATES_OFF, UPDATES_ON };  // (an older file's Ask and Auto: On; Never: Off)
 enum { THEME_GOLD, THEME_BLUE, THEME_HUNTER };  // [Application] Theme
+enum { UI_COLOUR_DEFAULT, UI_COLOUR_BLUE, UI_COLOUR_GREEN, UI_COLOUR_CRIMSON, UI_COLOUR_VIOLET, UI_COLOUR_SILVER };  // [Application] InterfaceColour
 enum { UI_CENTER = 1, UI_21_9, UI_32_9, UI_EDGES };  // the middle 16:9, 21:9, 32:9, the picture's sides
-enum { FSR_UP_3, FSR_UP_4, FSR_UP_XESS };  // [Upscaler] Upscaler (a start-up setting: the device is made for it)
+enum { FSR_UP_3, FSR_UP_4, FSR_UP_XESS, FSR_UP_SGSR2 };  // [Upscaler] Upscaler (a start-up setting: the device is made for it)
 enum { FSR_NATIVE, FSR_QUALITY, FSR_BALANCED, FSR_PERFORMANCE, FSR_ULTRA_PERFORMANCE };  // output / render: 1, 1.5, 1.7, 2, 3
 
 extern Config g_config;

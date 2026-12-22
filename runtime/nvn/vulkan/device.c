@@ -862,7 +862,7 @@ static void create_device(void) {
     log_device_info(ep, ne);
     const char *ext[32];
     uint32_t n_ext = 0;
-    if (!g_vk.api12 && g_config.fsr) {
+    if (!g_vk.api12 && g_config.fsr && g_config.fsr_upscaler != FSR_UP_SGSR2) {  // (SGSR 2 runs on 1.1: fsr.c)
         LOG("[vk] FSR needs Vulkan 1.2: off\n");
         g_config.fsr = 0;
         g_fsr_unavailable = "Vulkan 1.1";  // (its quality's 3D size scaled up plainly: fsr.c vk_fsr_init)

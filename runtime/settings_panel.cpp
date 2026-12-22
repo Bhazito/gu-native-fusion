@@ -3,6 +3,7 @@
 #include "reshade_preset.h"
 #include "reshade_library.h"
 #include "config.h"
+#include "ui_colour.h"
 #include "colour_filter.h"
 #include "menu_confirm.h"
 #include "settings_locale.h"
@@ -280,7 +281,21 @@ const Theme &theme() {
                                  IM_COL32(255, 96, 72, 255),   IM_COL32(96, 88, 88, 255),    IM_COL32(56, 28, 27, 250),
                                  false,                        0.f,                          true,
                                  IM_COL32(108, 46, 46, 255)};
-    return s.draft.menu_theme == THEME_BLUE ? blue : s.draft.menu_theme == THEME_HUNTER ? hunter : gold;
+    const Theme &base = s.draft.menu_theme == THEME_BLUE ? blue : s.draft.menu_theme == THEME_HUNTER ? hunter : gold;
+    if (s.draft.ui_colour == UI_COLOUR_DEFAULT) return base;
+    // (InterfaceColour: the theme's colours with their hue moved, made again when the theme or the colour changes)
+    static Theme tinted;
+    static const Theme *of = nullptr;
+    static int colour = -1;
+    if (of != &base || colour != s.draft.ui_colour) {
+        of = &base, colour = s.draft.ui_colour;
+        tinted = base;
+        ImU32 *f = &tinted.panel;
+        for (int i = 0; i < 15; i++) f[i] = ui_colour_tint(f[i], colour);  // (panel .. popup: the fifteen colours, in order)
+        tinted.header = ui_colour_tint(base.header, colour);
+        tinted.warn = base.warn;  // (a warning keeps its own colour)
+    }
+    return tinted;
 }
 ImVec4 vec(ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); }
 bool pressed(ImGuiKey key, bool repeat);
@@ -423,11 +438,14 @@ struct Look {
 };
 Look touch_look() {
     const Theme &t = theme();
-    if (t.game)
-        return {IM_COL32(28, 20, 15, 235),   IM_COL32(112, 76, 34, 255),  IM_COL32(222, 186, 96, 255),
-                IM_COL32(92, 62, 22, 255),   IM_COL32(244, 232, 200, 255), IM_COL32(204, 186, 160, 255),
-                IM_COL32(255, 214, 92, 255), IM_COL32(206, 158, 42, 240),  IM_COL32(122, 82, 22, 225),
-                IM_COL32(74, 34, 31, 255)};
+    if (t.game) {
+        const int m = s.draft.ui_colour;
+        auto T = [m](ImU32 c) { return ui_colour_tint(c, m); };
+        return {T(IM_COL32(28, 20, 15, 235)),   T(IM_COL32(112, 76, 34, 255)),  T(IM_COL32(222, 186, 96, 255)),
+                T(IM_COL32(92, 62, 22, 255)),   T(IM_COL32(244, 232, 200, 255)), T(IM_COL32(204, 186, 160, 255)),
+                T(IM_COL32(255, 214, 92, 255)), T(IM_COL32(206, 158, 42, 240)),  T(IM_COL32(122, 82, 22, 225)),
+                T(IM_COL32(74, 34, 31, 255))};
+    }
     return {t.popup, t.divider | IM_COL32_A_MASK, t.accent, fade(t.accent, .35f), t.text, t.text_dim, t.accent_bright,
             fade(t.accent, .55f), fade(t.accent, .25f), t.popup};
 }
@@ -1038,6 +1056,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(pause_menu);
     SAME(button_icons);
     SAME(menu_theme);
+    SAME(ui_colour);
     SAME(discord);
     SAME(discord_hunter);
     SAME(language);
@@ -4527,6 +4546,12 @@ void rows_graphics_picture_50(std::vector<Row> &r) {
     }
 #endif
 #endif
+#ifdef __ANDROID__  // (SGSR 2: Qualcomm's upscaler made for phones, plain fragment shaders: it needs no more than Vulkan 1.1; it is read at start-up)
+    add_choice(
+        r, "fsr.provider", "Upscaler", c.fsr_upscaler == FSR_UP_SGSR2 ? 1 : 0, {"FSR 3.1", "SGSR 2"},
+        [](int v) { s.draft.fsr_upscaler = v == 1 ? FSR_UP_SGSR2 : FSR_UP_3; }, ini("Upscaler"));
+    r.back().help = tr("Which upscaler rebuilds the 3D picture. FSR 3.1 (AMD) needs a phone with Vulkan 1.2. SGSR 2 (Qualcomm's Snapdragon Game Super Resolution 2) is lighter, made for phones and works with Vulkan 1.1, but it is not tested on every GPU: if it can't start, the picture is scaled plainly. Restart the game after changing it.");
+#endif
     add_choice(r, "fsr.quality", "FSR quality", c.fsr_quality,
                {tr("Native AA"), tr("Quality"), tr("Balanced"), tr("Performance"), tr("Ultra performance")},
                [](int v) { s.draft.fsr_quality = v; }, ini("FSRQuality"));
@@ -5288,6 +5313,9 @@ void rows_system_menu_10(std::vector<Row> &r) {
         add_choice(r, "theme", "Menu colours", pick, {tr("Hunter"), tr("Gold"), tr("Blue")},
                    [](int v) { s.draft.menu_theme = themes[v]; }, ini("Theme"));
     }
+    add_choice(r, "uicolour", "Interface colour", c.ui_colour,
+               {tr("Default"), tr("Blue"), tr("Green"), tr("Crimson"), tr("Violet"), tr("Silver")},
+               [](int v) { s.draft.ui_colour = v; }, ini("InterfaceColour"));
     number(r, "scale", "Menu size", &c.menu_scale, (int)lo("MenuScale"), (int)hi("MenuScale"), 10, ini("MenuScale"));
     r.back().value = std::to_string(c.menu_scale) + "%";
     if (!touch_ui()) {  // (the phone's menu fills the screen: nothing to move)
@@ -5310,6 +5338,7 @@ void rows_system_menu_10(std::vector<Row> &r) {
 void reset_system_menu_10() {
     Config f = config_defaults();
     s.draft.menu_theme = f.menu_theme;
+    s.draft.ui_colour = f.ui_colour;
     s.draft.menu_scale = f.menu_scale;
 }
 MENU_ENTRY("system/menu", 10, rows_system_menu_10, reset_system_menu_10);
@@ -6223,6 +6252,8 @@ const PhoneHelp PHONE_HELP[] = {
     {"Language", "The language of this menu.", "El idioma de este menú."},
     {"MenuScale", "The size of this menu, 50 % to 200 %.", "El tamaño de este menú, de 50 % a 200 %."},
     {"Theme", "The colours of this menu.", "Los colores de este menú."},
+    {"InterfaceColour", "The colour of the touch controls and of this menu: Default keeps the bronze and gold of the game, the others change their hue.",
+     "El color de los controles táctiles y de este menú: Por defecto mantiene el bronce y el oro del juego, los demás cambian su tono."},
     {"PauseInBackground", "The game stops while you are out of the app.", "El juego se detiene mientras estás fuera de la app."},
     {"PauseInMenu", "The game waits while this menu is open, when you play alone. With others online or in Local Play it goes on.",
      "El juego espera mientras este menú está abierto, cuando juegas solo. Con otros, en línea o en juego local, sigue."},
