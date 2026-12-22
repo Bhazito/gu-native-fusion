@@ -65,7 +65,8 @@ set(RESHADEFX_SRC
 )
 set(RT_ALL ${RT_SRC} ${S}/runtime/overlay.cpp ${S}/runtime/settings_panel.cpp ${S}/runtime/touch.cpp
            ${S}/runtime/perfstats.cpp ${S}/runtime/hunt_overlay.cpp ${IMGUI_SRC} ${S}/runtime/nvn/vulkan/vma.cpp
-           ${S}/runtime/reshade_fx.cpp ${S}/runtime/reshade_preset.cpp ${S}/runtime/reshade_library.cpp ${RESHADEFX_SRC} ${FSR_C} ${FSR_CXX})
+           ${S}/runtime/reshade_fx.cpp ${S}/runtime/reshade_preset.cpp ${S}/runtime/reshade_library.cpp ${RESHADEFX_SRC} ${FSR_C} ${FSR_CXX}
+           ${S}/third_party/sgsr2/src/sgsr2_glsl.c)
 # The port's chat (runtime/chat, the same files as the MH4U port's app_native/chat; runtime/chat_port.cpp is MHGU's side of
 # it): its keys and signatures with libsecp256k1 (third_party/secp256k1, MIT), its relays through the system's TLS
 set(CHAT_DIR ${S}/runtime/chat)
@@ -166,6 +167,11 @@ set_property(SOURCE ${FSR_C} ${FSR_CXX} APPEND PROPERTY COMPILE_DEFINITIONS ${FS
 set_property(SOURCE ${FSR_C} ${FSR_CXX} APPEND PROPERTY INCLUDE_DIRECTORIES
   ${FSR}/include ${FFX}/include ${FFX}/src/shared ${FFX}/src/components ${FFX}/src/backends/shared
   ${FFX}/src/backends/shared/blob_accessors)
+# SGSR 2 ([Upscaler] Upscaler = SGSR2, runtime/nvn/vulkan/sgsr2.c): Qualcomm's BSD-3-Clause GLSL, embedded with .incbin and
+# compiled with shaderc at run time like the renderer's other shaders (sgsr2_glsl.c: absolute path here too)
+set_property(SOURCE ${S}/third_party/sgsr2/src/sgsr2_glsl.c APPEND PROPERTY COMPILE_DEFINITIONS
+  SGSR2_GLSL_DIR="${S}/third_party/sgsr2/glsl")
+set_property(SOURCE ${S}/runtime/nvn/vulkan/sgsr2.c APPEND PROPERTY INCLUDE_DIRECTORIES ${S}/third_party/sgsr2/src)
 # (ffx_fsr3_glsl.c embeds the GLSL with .incbin: absolute paths here)
 set_property(SOURCE ${FSR}/src/ffx_fsr3_glsl.c APPEND PROPERTY COMPILE_DEFINITIONS
   FFX_GPU_DIR="${FFX}/include/FidelityFX/gpu" FFX_PASS_DIR="${FFX}/src/backends/vk/shaders/fsr3upscaler")

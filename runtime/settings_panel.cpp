@@ -4527,6 +4527,12 @@ void rows_graphics_picture_50(std::vector<Row> &r) {
     }
 #endif
 #endif
+#ifdef __ANDROID__  // (SGSR 2: Qualcomm's upscaler made for phones, plain fragment shaders: it needs no more than Vulkan 1.1; it is read at start-up)
+    add_choice(
+        r, "fsr.provider", "Upscaler", c.fsr_upscaler == FSR_UP_SGSR2 ? 1 : 0, {"FSR 3.1", "SGSR 2"},
+        [](int v) { s.draft.fsr_upscaler = v == 1 ? FSR_UP_SGSR2 : FSR_UP_3; }, ini("Upscaler"));
+    r.back().help = tr("Which upscaler rebuilds the 3D picture. FSR 3.1 (AMD) needs a phone with Vulkan 1.2. SGSR 2 (Qualcomm's Snapdragon Game Super Resolution 2) is lighter, made for phones and works with Vulkan 1.1, but it is not tested on every GPU: if it can't start, the picture is scaled plainly. Restart the game after changing it.");
+#endif
     add_choice(r, "fsr.quality", "FSR quality", c.fsr_quality,
                {tr("Native AA"), tr("Quality"), tr("Balanced"), tr("Performance"), tr("Ultra performance")},
                [](int v) { s.draft.fsr_quality = v; }, ini("FSRQuality"));

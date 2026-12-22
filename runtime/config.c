@@ -174,7 +174,7 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "FSR = Off\n"
     "\n"
-    "; Which upscaler to use (FSR3 is FSR 3.1)\n"
+    "; Which upscaler to use (FSR3 is FSR 3.1; SGSR2 is Qualcomm's Snapdragon GSR 2, made for phones, Vulkan 1.1 is enough)\n"
 #ifdef _WIN32  // (XeSS-SR: libxess.dll beside MHGU.exe, nvn/vulkan/xess.c)
     "; XeSS is XeSS-SR, for Intel Iris Xe or Arc graphics, or another card with DP4a (RX 6000, RTX 3000 or newer), where\n"
     "; it costs more than FSR 3.1. It needs the Visual C++ Redistributable (x64). Where it can't run, FSR 3.1 is used\n"
@@ -1080,7 +1080,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Anti-aliasing", "FXAA", fxaa, false),
     {"Anti-aliasing", "FXAAMode", SET_CHOICE, F(fxaa_mode), 0, 0, 0, "Original,3_11", NULL, false, ERR_MISC},
     ON_OFF("Upscaler", "FSR", fsr, true),
-    {"Upscaler", "Upscaler", SET_CHOICE, F(fsr_upscaler), 0, 0, 0, "FSR3|fsr3.1|3,FSR4|4,XeSS|xesssr", NULL, true, ERR_FSR},
+    {"Upscaler", "Upscaler", SET_CHOICE, F(fsr_upscaler), 0, 0, 0, "FSR3|fsr3.1|3,FSR4|4,XeSS|xesssr,SGSR2|sgsr|sgsr2", NULL, true, ERR_FSR},
     {"Upscaler", "FSRQuality", SET_CHOICE, F(fsr_quality), 0, 0, 0,
      "NativeAA|native|aa,Quality,Balanced,Performance,UltraPerformance|ultraperf", NULL, true, ERR_FSR},
     {"Upscaler", "Sharpness", SET_FLOAT, F(fsr_sharpness), 0, 0.0f, 1.0f, NULL, NULL, true, ERR_FSR},
@@ -1907,7 +1907,8 @@ void config_load(void) {
     if (g_config.low_end >= LOW_END_TOASTER) g_config.fxaa = 0;
 #endif
     if ((e = getenv("MHGU_FSR_UPSCALER")))  // (4 or fsr4, xess, anything else FSR 3.1)
-        g_config.fsr_upscaler = !strcmp(e, "4") || !strcasecmp(e, "fsr4") ? FSR_UP_4 : !strncasecmp(e, "xess", 4) ? FSR_UP_XESS : FSR_UP_3;
+        g_config.fsr_upscaler = !strcmp(e, "4") || !strcasecmp(e, "fsr4") ? FSR_UP_4 : !strncasecmp(e, "xess", 4) ? FSR_UP_XESS
+                              : !strncasecmp(e, "sgsr", 4) ? FSR_UP_SGSR2 : FSR_UP_3;
     if ((e = getenv("MHGU_FSR_QUALITY"))) config_parse(config_setting("FSRQuality"), e, &g_config);
     if ((e = getenv("MHGU_FSR_OBJMOTION"))) g_config.fsr_objmotion = atoi(e) != 0;
     if ((e = getenv("MHGU_FSR_ANIMSURF"))) g_config.fsr_animsurf = atoi(e) != 0;
@@ -2043,6 +2044,7 @@ void config_load(void) {
         if ((e = getenv("MHGU_FSR_LODBIAS"))) g_fsr_lod_bias = strtof(e, NULL);
         const char *up = g_config.fsr_upscaler == FSR_UP_4      ? "FSR 4 (3.1 if it cannot start)"
                        : g_config.fsr_upscaler == FSR_UP_XESS ? "XeSS-SR (FSR 3.1 if it cannot start)"
+                       : g_config.fsr_upscaler == FSR_UP_SGSR2 ? "SGSR 2 (Qualcomm; the picture is scaled if it cannot start)"
                                                               : "FSR 3.1";
         LOG("[config] %s %s (x%.1f): the 3D picture at %dx%d, upscaled to %ux%u, sharpness %.2f, texture LOD bias "
             "%.2f\n", up, names[g_config.fsr_quality], r, w, h, g_fsr_output[0], g_fsr_output[1], g_config.fsr_sharpness,

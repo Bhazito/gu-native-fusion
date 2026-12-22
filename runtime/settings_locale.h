@@ -653,6 +653,8 @@ static inline const char *settings_text(int language, const char *english) {
         {"Invalid FSR quality, provider, sharpness or reactive mask.", "Calidad, escalador, nitidez o máscara reactiva de FSR no válidos."},
         {"Off (FSR)", "No (FSR)"},
         {"FSR 3.1 in use", "FSR 3.1 en uso"},
+        {"Which upscaler rebuilds the 3D picture. FSR 3.1 (AMD) needs a phone with Vulkan 1.2. SGSR 2 (Qualcomm's Snapdragon Game Super Resolution 2) is lighter, made for phones and works with Vulkan 1.1, but it is not tested on every GPU: if it can't start, the picture is scaled plainly. Restart the game after changing it.",
+         "Qué reescalador reconstruye la imagen 3D. FSR 3.1 (AMD) pide un teléfono con Vulkan 1.2. SGSR 2 (Snapdragon Game Super Resolution 2, de Qualcomm) es más ligero, hecho para teléfonos y funciona con Vulkan 1.1, pero no está probado en todas las GPU: si no puede arrancar, la imagen se escala sin más. Reinicia el juego tras cambiarlo."},
         {"This GPU can't run FSR 4, so FSR 3.1 is used.", "Esta GPU no puede usar FSR 4, así que se usa FSR 3.1."},
         {"FSR 4 could not start, so FSR 3.1 is used. The [fsr4] lines in log.txt say why.",
          "FSR 4 no pudo iniciarse, así que se usa FSR 3.1. Las líneas [fsr4] de log.txt dicen por qué."},

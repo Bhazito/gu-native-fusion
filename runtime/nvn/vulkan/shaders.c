@@ -206,6 +206,11 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     return glsl_compile(src, strlen(src), stage, name, NULL, 0, NULL, 0, 0, nwords);
 }
 
+uint32_t *vk_glsl_to_spirv_stage_ex(const char *src, size_t srclen, int stage, const char *name, const char *const *defs,
+                                    int ndefs, uint64_t salt, int opt, size_t *nwords) {
+    return glsl_compile(src, srclen, stage, name, defs, ndefs, NULL, salt, opt, nwords);
+}
+
 uint32_t *vk_glsl_to_spirv_ex(const char *src, size_t srclen, const char *name, const char *const *defs, int ndefs,
                               VkGlslInclude inc, uint64_t salt, int opt, size_t *nwords) {
     struct timespec t0, t1;
