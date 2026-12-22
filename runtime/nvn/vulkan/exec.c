@@ -3962,6 +3962,9 @@ static char *near_fs(const char *src) {
     return str_swap(r, "void main() {\n", fn);
 }
 
+#define FXAA_FS_HASH 0x8530ded68f4407dfull  // the game's FXAA fragment shader
+static uint64_t prog_fs_hash(Prog *p);
+
 static void compile_program(void *arg) {
     Prog *p = arg;
     uint64_t t0 = plat_now_ns();
@@ -3979,6 +3982,11 @@ static void compile_program(void *arg) {
     uint32_t *sv = vk_glsl_to_spirv(ps1v ? ps1v : p->vi->msl, STAGE_VERTEX, "vs", &nv);
     char *nearf = glsl_near(p->vkey.glsl) ? near_fs(ps1f ? ps1f : p->fi->msl) : NULL;  // (NearLeaves' variant, above)
     const char *fsrc = nearf ? nearf : ps1f ? ps1f : p->fi->msl;
+    // The game's FXAA: hand-written, as the translation is slow (shaders.c "fxaa.frag.game"). Here and not at the
+    // translation, so that it also reaches the sources kept in programs.src by earlier versions.
+    if (!nearf && !ps1f && prog_fs_hash(p) == FXAA_FS_HASH && !p->fkey.alpha_func && !p->fkey.alpha_coverage &&
+        !p->fkey.rt_kind[0] && (p->fkey.vs_out_mask & 2))
+        fsrc = vk_builtin_source("fxaa.frag.game");
     char *over = NULL;
     if (getenv("MHGU_GLSL_OVERRIDE")) {  // (debug) glsl_override/<code address>_fs.glsl replaces the translated shader
         char path[96];
@@ -6481,17 +6489,21 @@ static bool fxaa_311(NvnTexture *src) {
 
 // FXAA off (settings): the game's FXAA pass (recognised by its shader) copies its input instead; FXAAMode = 3_11 draws
 // FXAA 3.11 there (fxaa_311).
-#define FXAA_FS_HASH 0x8530ded68f4407dfull
 static void copy_texture(const TexRef *src, const TexRef *dst, uint64_t flags);
 static bool fxaa_skipped(Prog *pr) {
-    if (prog_fs_hash(pr) == FXAA_FS_HASH) aa_pass_frame = g_present_count;  // (menus: full_picture)
+    if (prog_fs_hash(pr) == FXAA_FS_HASH) {
+        aa_pass_frame = g_present_count;  // (menus: full_picture)
+    }
     bool fxaa_311_on = config_live_fxaa() && config_live_fxaa_mode() == FXAA_311;
     if ((config_live_fxaa() && !fxaa_311_on) || prog_fs_hash(pr) != FXAA_FS_HASH || pr->fi->ntex != 1 || !st.rt.ncolor ||
         !st.rt.color[0])
         return false;
     NvnTexture *src = shader_texture_object(1, &pr->fi->tex[0]);
     if (!src || src == st.rt.color[0]) return false;
-    if (fxaa_311_on) return fxaa_311(src);
+    if (fxaa_311_on) {
+        if (!fxaa_311(src)) return false;
+        return true;
+    }
     TexRef s = {.tex = (uint64_t)(uintptr_t)src}, d = {.tex = (uint64_t)(uintptr_t)st.rt.color[0]};
     if (st.rt.has_cview[0]) d.view = st.rt.cview[0], d.has_view = 1;
     // (MHGU_PERF_FXAA_COPYDRAW: the whole picture, one level, the same size and format as its input: drawn in the next pass)
