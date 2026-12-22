@@ -66,6 +66,7 @@
 #endif
 
 #include "imgui.h"
+#include "ui_colour.h"  // (InterfaceColour: the hue of the controls' colours)
 #include "imgui_internal.h"  // (ImGui::RegisterUserTexture: the players' pictures on the buttons)
 
 #include "chat_port.h"  // (the chat button: a finger on it is its own)
@@ -546,6 +547,7 @@ void def_place(int kind, int i, float *x, float *y) {
 // player puts on it replaces it; "No picture" in the editor leaves the control with its own look, kept in the file as
 // "image <key> none" (a file with no image line for it gets the skin: the layouts saved before it)
 const char *skin_default(int i) {
+    return nullptr;  // (the Rise skin is off: every control has its own look, Layout.image is the player's own picture or none)
     switch (i) {
     case C_ATTACK: return "@pill";       case C_DODGE: case C_RDODGE: return "@dodge";
     case C_R: return "@guard";           case C_ZR: return "@zr";
@@ -562,7 +564,7 @@ const char *skin_default(int i) {
     default: return nullptr;
     }
 }
-const char *const SKIN_KNOB = "@knob";
+const char *const SKIN_KNOB = "";
 Layout defaults(int kind = KIND_OURS) {
     Layout l = {};
     for (int i = 0; i < C_COUNT; i++) def_place(kind, i, &l.x[i], &l.y[i]), l.scale[i] = 1.0f;  // (the pad's group: unused)
@@ -4372,9 +4374,15 @@ extern "C" bool touch_hud_part_rect(int part, float w, float h, float rect[4]) {
 namespace {
 
 // The game's own colours: parchment ink, gold and bronze on dark leather, a blood red, a moss green and a wine
-const ImU32 INK = IM_COL32(244, 232, 200, 255), GOLD = IM_COL32(222, 186, 96, 255), BRONZE = IM_COL32(112, 76, 34, 255),
-            DEEP = IM_COL32(28, 20, 15, 255), GLOW = IM_COL32(255, 214, 92, 255), RED = IM_COL32(176, 34, 30, 255),
-            MOSS = IM_COL32(80, 142, 54, 255), WINE = IM_COL32(50, 25, 24, 255);
+// (InterfaceColour: TC() moves the hue of each one of the look's own colours; RED and MOSS keep theirs: they mean something)
+#define TC(r, g, b, a) ui_colour_tint(IM_COL32(r, g, b, a), g_config.ui_colour)
+#define INK TC(244, 232, 200, 255)
+#define GOLD TC(222, 186, 96, 255)
+#define BRONZE TC(112, 76, 34, 255)
+#define DEEP TC(28, 20, 15, 255)
+#define GLOW TC(255, 214, 92, 255)
+#define WINE TC(50, 25, 24, 255)
+const ImU32 RED = IM_COL32(176, 34, 30, 255), MOSS = IM_COL32(80, 142, 54, 255);
 
 ImU32 fade(ImU32 c, float a) {
     return (c & 0x00ffffffu) | ((ImU32)std::clamp(((c >> 24) & 0xff) * a, 0.0f, 255.0f) << 24);
@@ -4674,11 +4682,11 @@ void icon(ImDrawList *dl, Icon ic, ImVec2 c, float r, ImU32 col, ImU32 deep) {
 
 // a disc: a soft shadow, the bronze ring with a gold rule and four studs, the dark face; pressed, it lights up
 void disc(ImDrawList *dl, ImVec2 c, float r, bool pressed, float a) {
-    dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, fade(IM_COL32(0, 0, 0, 120), a), 40);
+    dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, fade(TC(0, 0, 0, 120), a), 40);
     dl->AddCircleFilled(c, r, fade(BRONZE, a * .95f), 40);
     dl->AddCircle(c, r * .91f, fade(GOLD, a), 40, r * .06f);
-    dl->AddCircleFilled(c, r * .84f, fade(pressed ? IM_COL32(92, 62, 22, 255) : DEEP, a * (pressed ? .92f : .72f)), 40);
-    dl->AddCircleFilled(ImVec2(c.x, c.y - r * .2f), r * .6f, fade(IM_COL32(255, 255, 255, 255), a * .05f), 32);
+    dl->AddCircleFilled(c, r * .84f, fade(pressed ? TC(92, 62, 22, 255) : DEEP, a * (pressed ? .92f : .72f)), 40);
+    dl->AddCircleFilled(ImVec2(c.x, c.y - r * .2f), r * .6f, fade(TC(255, 255, 255, 255), a * .05f), 32);
     for (int i = 0; i < 4; i++) {  // (studs on the ring)
         float an = PI * .25f + i * PI * .5f, sr = r * .955f;
         ImVec2 p(c.x + cosf(an) * sr, c.y + sinf(an) * sr);
@@ -4694,7 +4702,7 @@ void disc(ImDrawList *dl, ImVec2 c, float r, bool pressed, float a) {
 
 void badge(ImDrawList *dl, ImFont *font, ImVec2 b, float br, const char *letter, float a) {
     if (!letter[0]) return;
-    dl->AddCircleFilled(b, br, fade(IM_COL32(18, 12, 9, 255), a), 20);
+    dl->AddCircleFilled(b, br, fade(TC(18, 12, 9, 255), a), 20);
     dl->AddCircle(b, br, fade(GOLD, a), 20, br * .14f);
     float fs = br * (strlen(letter) > 1 ? 1.0f : 1.3f);
     ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, letter);
@@ -4703,7 +4711,7 @@ void badge(ImDrawList *dl, ImFont *font, ImVec2 b, float br, const char *letter,
 // the same badge with a d-pad's direction on it ('v' down, '<' left, '>' right): a button of the d-pad, as the game's
 // own prompts draw it
 void badge_arrow(ImDrawList *dl, ImVec2 b, float br, char dir, float a) {
-    dl->AddCircleFilled(b, br, fade(IM_COL32(18, 12, 9, 255), a), 20);
+    dl->AddCircleFilled(b, br, fade(TC(18, 12, 9, 255), a), 20);
     dl->AddCircle(b, br, fade(GOLD, a), 20, br * .14f);
     float k = br * .5f;
     ImVec2 d = dir == '<' ? ImVec2(-1, 0) : dir == '>' ? ImVec2(1, 0) : ImVec2(0, 1), n(-d.y, d.x);
@@ -4730,7 +4738,7 @@ void pill_body(ImDrawList *dl, Geo g, int pressed_mask, float a) {
     float r = g.r, half = r * PILL_HALF, seam = half * PILL_SEAM;
     ImVec2 c = g.c, n(-PILL_U.y, PILL_U.x);
     capsule_path(dl, ImVec2(c.x, c.y + r * .07f), half, r * 1.05f);
-    dl->PathFillConvex(fade(IM_COL32(0, 0, 0, 120), a));
+    dl->PathFillConvex(fade(TC(0, 0, 0, 120), a));
     capsule_path(dl, c, half, r);
     dl->PathFillConvex(fade(BRONZE, a * .95f));
     capsule_path(dl, c, half, r * .91f);
@@ -4738,13 +4746,13 @@ void pill_body(ImDrawList *dl, Geo g, int pressed_mask, float a) {
     for (int h = 0; h < 2; h++) {
         bool on = pressed_mask & (1 << h);
         half_path(dl, c, half, r * .84f, h, seam);
-        dl->PathFillConvex(fade(on ? IM_COL32(92, 62, 22, 255) : DEEP, a * (on ? .92f : .72f)));
+        dl->PathFillConvex(fade(on ? TC(92, 62, 22, 255) : DEEP, a * (on ? .92f : .72f)));
     }
     // the seam: both buttons; a gold rule each side and a stud in the middle
     bool both = (pressed_mask & 3) == 3;
     ImVec2 q[4] = {add(add(c, PILL_U, seam), n, r * .84f), add(add(c, PILL_U, seam), n, -r * .84f),
                    add(add(c, PILL_U, -seam), n, -r * .84f), add(add(c, PILL_U, -seam), n, r * .84f)};
-    dl->AddConvexPolyFilled(q, 4, fade(both ? IM_COL32(120, 84, 28, 255) : IM_COL32(52, 36, 22, 255), a * .85f));
+    dl->AddConvexPolyFilled(q, 4, fade(both ? TC(120, 84, 28, 255) : TC(52, 36, 22, 255), a * .85f));
     dl->AddLine(add(add(c, PILL_U, seam), n, r * .86f), add(add(c, PILL_U, seam), n, -r * .86f), fade(GOLD, a), r * .045f);
     dl->AddLine(add(add(c, PILL_U, -seam), n, r * .86f), add(add(c, PILL_U, -seam), n, -r * .86f), fade(GOLD, a), r * .045f);
     float d = r * .13f;
@@ -4763,7 +4771,7 @@ void pill_letters(ImDrawList *dl, ImFont *font, Geo g, const char *upper, const 
         const char *t = h ? lower : upper;
         float sgn = h ? -1.0f : 1.0f;
         ImVec2 at = add(add(g.c, PILL_U, sgn * r * 2.3f), n, sgn * r * .5f), ts = font->CalcTextSizeA(fs, FLT_MAX, 0, t);
-        dl->AddText(font, fs, ImVec2(at.x - ts.x * .5f + fs * .05f, at.y - ts.y * .5f + fs * .06f), fade(IM_COL32(0, 0, 0, 255), a * .8f), t);
+        dl->AddText(font, fs, ImVec2(at.x - ts.x * .5f + fs * .05f, at.y - ts.y * .5f + fs * .06f), fade(TC(0, 0, 0, 255), a * .8f), t);
         dl->AddText(font, fs, ImVec2(at.x - ts.x * .5f, at.y - ts.y * .5f), fade(GOLD, a), t);
     }
 }
@@ -4785,17 +4793,17 @@ void pill(ImDrawList *dl, ImFont *font, Geo g, int pressed_mask, float a) {
 void tab(ImDrawList *dl, ImFont *font, Geo g, bool left, const char *t, bool pressed, float a) {
     float w = g.r * TAB_W, h = g.r * TAB_H, rd = h * .55f;
     ImVec2 p0(g.c.x - w, g.c.y - h), p1(g.c.x + w, g.c.y + h), in(g.r * .13f, g.r * .13f);
-    dl->AddRectFilled(ImVec2(p0.x, p0.y + g.r * .08f), ImVec2(p1.x, p1.y + g.r * .1f), fade(IM_COL32(0, 0, 0, 120), a), rd);
+    dl->AddRectFilled(ImVec2(p0.x, p0.y + g.r * .08f), ImVec2(p1.x, p1.y + g.r * .1f), fade(TC(0, 0, 0, 120), a), rd);
     dl->AddRectFilled(p0, p1, fade(BRONZE, a * .95f), rd);
     dl->AddRect(ImVec2(p0.x + in.x * .45f, p0.y + in.y * .45f), ImVec2(p1.x - in.x * .45f, p1.y - in.y * .45f), fade(pressed ? GLOW : GOLD, a), rd * .85f, 0, g.r * .06f);
     dl->AddRectFilled(ImVec2(p0.x + in.x, p0.y + in.y), ImVec2(p1.x - in.x, p1.y - in.y),
-                      fade(pressed ? IM_COL32(92, 62, 22, 255) : DEEP, a * (pressed ? .92f : .72f)), rd * .7f);
+                      fade(pressed ? TC(92, 62, 22, 255) : DEEP, a * (pressed ? .92f : .72f)), rd * .7f);
     float d = left ? -1.0f : 1.0f, ax = g.c.x + d * w * .62f, ch = g.r * .34f;
     dl->AddTriangleFilled(ImVec2(ax + d * ch * .8f, g.c.y), ImVec2(ax - d * ch * .3f, g.c.y - ch), ImVec2(ax - d * ch * .3f, g.c.y + ch),
                           fade(pressed ? GLOW : GOLD, a));
     float fs = g.r * (t[1] ? .8f : .95f);  // (ZL / ZR: two letters in the same tab)
     ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, t), at(g.c.x - d * g.r * .28f - ts.x * .5f, g.c.y - ts.y * .52f);
-    dl->AddText(font, fs, ImVec2(at.x + fs * .04f, at.y + fs * .05f), fade(IM_COL32(0, 0, 0, 255), a * .7f), t);
+    dl->AddText(font, fs, ImVec2(at.x + fs * .04f, at.y + fs * .05f), fade(TC(0, 0, 0, 255), a * .7f), t);
     dl->AddText(font, fs, at, fade(pressed ? GLOW : INK, a), t);
 }
 
@@ -4831,8 +4839,8 @@ ImVec2 band_along(Geo g, float s) {  // its direction at s
 // side, the seam between the attacks pressing both; bits of mask: 1 heavy, 2 light, 4 guard
 void corner_band(ImDrawList *dl, ImFont *font, Geo g, int mask, float a) {
     float t = g.r * BAND_T, len = g.r * BAND_LEN, s0 = len * BAND_GUARD, s1 = len * BAND_SEAM0, s2 = len * BAND_SEAM1, e = .84f * t;
-    ImU32 lit = IM_COL32(92, 62, 22, 255);
-    band_fill(dl, {ImVec2(g.c.x, g.c.y + t * .08f), g.r}, 0, len, t * 1.04f, fade(IM_COL32(0, 0, 0, 120), a), true, true);
+    ImU32 lit = TC(92, 62, 22, 255);
+    band_fill(dl, {ImVec2(g.c.x, g.c.y + t * .08f), g.r}, 0, len, t * 1.04f, fade(TC(0, 0, 0, 120), a), true, true);
     band_fill(dl, g, 0, len, t, fade(BRONZE, a * .95f), true, true);
     band_path(dl, g, 0, len, t, true, true);
     dl->PathStroke(fade(BRONZE, a * .95f), ImDrawFlags_Closed, 1.2f);  // (its outer edges smooth)
@@ -4845,7 +4853,7 @@ void corner_band(ImDrawList *dl, ImFont *font, Geo g, int mask, float a) {
     face(s0, s1, false, false, mask & 2);
     face(s2, len, false, true, mask & 1);
     bool both = (mask & 3) == 3;
-    band_fill(dl, g, s1, s2, e, fade(both ? IM_COL32(120, 84, 28, 255) : IM_COL32(52, 36, 22, 255), a * .85f), false, false);
+    band_fill(dl, g, s1, s2, e, fade(both ? TC(120, 84, 28, 255) : TC(52, 36, 22, 255), a * .85f), false, false);
     for (float at : {s0, s1, s2}) dl->AddLine(band_point(g, at, t * .86f), band_point(g, at, -t * .86f), fade(GOLD, a), t * .045f);
     ImVec2 m = band_point(g, (s1 + s2) * .5f, 0);
     float d = t * .13f;
@@ -4865,7 +4873,7 @@ void corner_band(ImDrawList *dl, ImFont *font, Geo g, int mask, float a) {
         {"A", band_point(g, sh + t * 1.0f, -t * .52f)}, {"X", band_point(g, sl - t * .95f, -t * .52f)}, {"R", band_point(g, sg - t * .95f, -t * .52f)}};
     for (const auto &l : letters) {
         ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, l.t);
-        dl->AddText(font, fs, ImVec2(l.at.x - ts.x * .5f + fs * .05f, l.at.y - ts.y * .5f + fs * .06f), fade(IM_COL32(0, 0, 0, 255), a * .8f), l.t);
+        dl->AddText(font, fs, ImVec2(l.at.x - ts.x * .5f + fs * .05f, l.at.y - ts.y * .5f + fs * .06f), fade(TC(0, 0, 0, 255), a * .8f), l.t);
         dl->AddText(font, fs, ImVec2(l.at.x - ts.x * .5f, l.at.y - ts.y * .5f), fade(GOLD, a), l.t);
     }
 }
@@ -4879,7 +4887,7 @@ void dpad_lit(ImDrawList *dl, ImVec2 c, float r, int part, float a) {
         float an = atan2f(DPAD_DIR[i][1], DPAD_DIR[i][0]);
         dl->PathLineTo(c);
         dl->PathArcTo(c, r * .84f, an - PI * .25f, an + PI * .25f, 14);
-        dl->PathFillConvex(fade(IM_COL32(92, 62, 22, 255), a * .9f));
+        dl->PathFillConvex(fade(TC(92, 62, 22, 255), a * .9f));
         dl->PathArcTo(c, r * 1.1f, an - PI * .23f, an + PI * .23f, 14);
         dl->PathStroke(fade(GLOW, a * .85f), ImDrawFlags_None, r * .07f);
         dl->PathArcTo(c, r * 1.2f, an - PI * .18f, an + PI * .18f, 12);
@@ -4902,7 +4910,7 @@ void dpad(ImDrawList *dl, Geo g, int part, float a) {
                         : d[1] < 0 ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersBottom;
         dl->AddRectFilled(ImVec2(std::min(p0.x, p1.x), std::min(p0.y, p1.y)), ImVec2(std::max(p0.x, p1.x), std::max(p0.y, p1.y)), col, w * .3f, tip);
     };
-    const ImU32 face = fade(IM_COL32(60, 43, 28, 255), a * .95f), pressed = fade(IM_COL32(128, 88, 32, 255), a);
+    const ImU32 face = fade(TC(60, 43, 28, 255), a * .95f), pressed = fade(TC(128, 88, 32, 255), a);
     float out = hw + edge;
     for (int i = 0; i < 4; i++) arm(dir[i], out, len + edge, out, fade(BRONZE, a));
     dl->AddRectFilled(ImVec2(c.x - out, c.y - out), ImVec2(c.x + out, c.y + out), fade(BRONZE, a));
@@ -4921,7 +4929,7 @@ void dpad(ImDrawList *dl, Geo g, int part, float a) {
 }
 
 void stick_rim(ImDrawList *dl, ImVec2 base, float r, float a, bool on) {
-    dl->AddCircleFilled(base, r, fade(IM_COL32(10, 7, 5, 255), a * (on ? .42f : .26f)), 48);
+    dl->AddCircleFilled(base, r, fade(TC(10, 7, 5, 255), a * (on ? .42f : .26f)), 48);
     dl->AddCircle(base, r, fade(BRONZE, a), 48, r * .07f);
     dl->AddCircle(base, r * .955f, fade(GOLD, a * .85f), 48, r * .025f);
 }
@@ -4952,8 +4960,8 @@ void stick(ImDrawList *dl, ImVec2 base, ImVec2 knob, float r, float a, bool on) 
 void menu_pad(ImDrawList *dl, Geo g, ImVec2 knob, int part, float a, bool on) {
     ImVec2 c = g.c;
     float r = g.r;
-    dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, fade(IM_COL32(0, 0, 0, 120), a), 40);
-    dl->AddCircleFilled(c, r, fade(IM_COL32(10, 7, 5, 255), a * (on ? .55f : .42f)), 48);
+    dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, fade(TC(0, 0, 0, 120), a), 40);
+    dl->AddCircleFilled(c, r, fade(TC(10, 7, 5, 255), a * (on ? .55f : .42f)), 48);
     dpad_lit(dl, c, r, part, a);
     dl->AddCircle(c, r, fade(BRONZE, a), 48, r * .08f);
     dl->AddCircle(c, r * .95f, fade(GOLD, a * .85f), 48, r * .03f);
@@ -5075,11 +5083,8 @@ ImTextureData *pic_texture(const char *name) {
     std::string data;
     const uint8_t *skin = nullptr;  // ("@name": a picture of the default skin, kept in the program, never a file)
     size_t skin_n = 0;
-    if (name[0] == '@') {
-        if (!(skin = skin_rise_find(name, &skin_n))) {
-            if (fresh) rt_logf("[touch] picture %s: not in the default skin\n", name);
-            return nullptr;
-        }
+    if (name[0] == '@') {  // (a layout saved with the Rise skin: no picture, the control's own look)
+        return nullptr;
     } else if (!read_text((images_dir() + "/" + name).c_str(), &data) || data.empty()) {
         if (fresh) rt_logf("[touch] picture %s: not in %s\n", name, images_dir().c_str());
         return nullptr;
@@ -5115,7 +5120,7 @@ ImTextureData *pic_texture(const char *name) {
 void pic_in_rect(ImDrawList *dl, ImTextureData *t, const Rect &b, float a) {
     float bw = b.x1 - b.x0, bh = b.y1 - b.y0, k = std::min(bw / (float)t->Width, bh / (float)t->Height);
     float w = t->Width * k, h = t->Height * k, x0 = b.x0 + (bw - w) * .5f, y0 = b.y0 + (bh - h) * .5f;
-    dl->AddImage(t->GetTexRef(), ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), ImVec2(0, 0), ImVec2(1, 1), fade(IM_COL32(255, 255, 255, 255), a));
+    dl->AddImage(t->GetTexRef(), ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), ImVec2(0, 0), ImVec2(1, 1), fade(TC(255, 255, 255, 255), a));
 }
 // ---- a control drawn as the player's picture (1.0.1, the owner's call: "que solo quede el png"). The picture alone,
 // whole and uncut, fitted in the control's square (its shape kept), with nothing of the port's look - no disc, ring,
@@ -5125,7 +5130,7 @@ void pic_in_rect(ImDrawList *dl, ImTextureData *t, const Rect &b, float a) {
 const float PIC_PRESS_SCALE = .08f, PIC_PRESS_DARK = .25f;
 ImU32 pic_tint(float press, float a) {  // (white, darkened by the press, at the control's opacity)
     int v = (int)lroundf(255.0f * (1.0f - PIC_PRESS_DARK * std::clamp(press, 0.0f, 1.0f)));
-    return fade(IM_COL32(v, v, v, 255), a);
+    return fade(TC(v, v, v, 255), a);
 }
 float pic_pulse(void) { return .45f + .4f * (.5f + .5f * sinf(SDL_GetTicksNS() / 1e9f * 4)); }
 // The picture fitted in a box of half sizes hw x hh about c, its shape kept
@@ -5211,7 +5216,7 @@ void lock_circle_of(ImDrawList *dl, const Layout &l, ImVec2 c, float cr, float a
 void hold_mark(ImDrawList *dl, Geo g, bool held, float a) {
     ImVec2 c(g.c.x - g.r * .72f, g.c.y - g.r * .72f);
     float s = std::max(g.r * .34f, 6.0f);
-    dl->AddCircleFilled(c, s * .62f, fade(IM_COL32(18, 12, 9, 255), a), 20);
+    dl->AddCircleFilled(c, s * .62f, fade(TC(18, 12, 9, 255), a), 20);
     dl->AddCircle(c, s * .62f, fade(held ? GLOW : GOLD, a), 20, s * .08f);
     padlock(dl, ImVec2(c.x, c.y - s * .04f), s * .62f, held, fade(held ? GLOW : INK, a), fade(DEEP, a));
 }
@@ -5354,7 +5359,7 @@ void control_face(ImDrawList *dl, ImFont *font, const Layout &l, int i, float w,
         disc(dl, g.c, r, mask != 0, a);
         ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, label);
         if (ts.x > r * 1.55f) fs *= r * 1.55f / ts.x, ts = font->CalcTextSizeA(fs, FLT_MAX, 0, label);  // (inside the disc)
-        dl->AddText(font, fs, ImVec2(g.c.x - ts.x * .5f + fs * .04f, g.c.y - ts.y * .5f + fs * .05f), fade(IM_COL32(0, 0, 0, 255), a * .7f), label);
+        dl->AddText(font, fs, ImVec2(g.c.x - ts.x * .5f + fs * .04f, g.c.y - ts.y * .5f + fs * .05f), fade(TC(0, 0, 0, 255), a * .7f), label);
         dl->AddText(font, fs, ImVec2(g.c.x - ts.x * .5f, g.c.y - ts.y * .52f), fade(mask ? GLOW : INK, a), label);
         return;
     }
@@ -5396,8 +5401,8 @@ void control(ImDrawList *dl, ImFont *font, const Layout &l, int i, float w, floa
 
 // a plate in the game's window style: wine-dark, a black edge, red and green rules top and bottom
 void plate(ImDrawList *dl, Rect r, float line, float a, bool lit) {
-    dl->AddRectFilled(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y1), fade(lit ? IM_COL32(96, 52, 30, 255) : WINE, a * .94f));
-    dl->AddRect(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y1), fade(IM_COL32(0, 0, 0, 255), a), 0, 0, line);
+    dl->AddRectFilled(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y1), fade(lit ? TC(96, 52, 30, 255) : WINE, a * .94f));
+    dl->AddRect(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y1), fade(TC(0, 0, 0, 255), a), 0, 0, line);
     dl->AddRectFilled(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y0 + line), fade(RED, a));
     dl->AddRectFilled(ImVec2(r.x0, r.y0 + line), ImVec2(r.x1, r.y0 + line * 1.7f), fade(MOSS, a));
     dl->AddRectFilled(ImVec2(r.x0, r.y1 - line * 1.7f), ImVec2(r.x1, r.y1 - line), fade(MOSS, a));
@@ -5407,7 +5412,7 @@ void plate(ImDrawList *dl, Rect r, float line, float a, bool lit) {
 void text_center(ImDrawList *dl, ImFont *font, float size, ImVec2 c, ImU32 col, const char *t, float w = 0) {
     ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0, t);
     if (w > 0) c.x = std::clamp(c.x, ts.x * .5f + size * .3f, w - ts.x * .5f - size * .3f);  // (inside the screen)
-    dl->AddText(font, size, ImVec2(c.x - ts.x * .5f + size * .05f, c.y - ts.y * .5f + size * .06f), IM_COL32(0, 0, 0, 200), t);
+    dl->AddText(font, size, ImVec2(c.x - ts.x * .5f + size * .05f, c.y - ts.y * .5f + size * .06f), TC(0, 0, 0, 200), t);
     dl->AddText(font, size, ImVec2(c.x - ts.x * .5f, c.y - ts.y * .5f), col, t);
 }
 
@@ -5457,10 +5462,10 @@ void draw_part_frames(ImDrawList *dl, ImFont *font, const HudVals *hud, int pick
     for (int k = 0; k < HP_COUNT; k++) {  // (the frames first: the names go over all of them)
         bool sel = k == pick;
         Rect f = fr[k];
-        ImU32 col = red_part[k] ? RED : hud[k].hidden ? IM_COL32(150, 146, 140, 220) : !live[k] ? IM_COL32(222, 186, 96, 150) : IM_COL32(222, 186, 96, 210);
-        if (k == over && !red_part[k]) col = hud[k].hidden ? IM_COL32(196, 190, 182, 240) : GOLD;
+        ImU32 col = red_part[k] ? RED : hud[k].hidden ? TC(150, 146, 140, 220) : !live[k] ? TC(222, 186, 96, 150) : TC(222, 186, 96, 210);
+        if (k == over && !red_part[k]) col = hud[k].hidden ? TC(196, 190, 182, 240) : GOLD;
         if (sel) col = red_part[k] ? fade(RED, .65f + .35f * sinf(pulse_t * 6)) : fade(GLOW, .65f + .35f * sinf(pulse_t * 6));
-        if (live[k] && !hud[k].hidden) dl->AddRectFilled(ImVec2(f.x0, f.y0), ImVec2(f.x1, f.y1), sel ? IM_COL32(255, 214, 92, 40) : IM_COL32(222, 186, 96, 22));
+        if (live[k] && !hud[k].hidden) dl->AddRectFilled(ImVec2(f.x0, f.y0), ImVec2(f.x1, f.y1), sel ? TC(255, 214, 92, 40) : TC(222, 186, 96, 22));
         dashed_rect(dl, f, col, (sel || k == over ? .005f : live[k] ? .0035f : .0025f) * h);
     }
     // The names: each touching its own frame (below it, above it, inside its top left, beside it, inside its other
@@ -5531,7 +5536,7 @@ void draw_part_frames(ImDrawList *dl, ImFont *font, const HudVals *hud, int pick
         float pw, pw2, cost = find(t, &c, &pw);
         if (cost > 0.0f && strcmp(t, name) && find(name, &c2, &pw2) < cost) c = c2, pw = pw2, snprintf(t, sizeof t, "%s", name);
         Rect plate_r = {c.x - pw * .5f, c.y - th * .5f, c.x + pw * .5f, c.y + th * .5f, true};
-        dl->AddRectFilled(ImVec2(plate_r.x0, plate_r.y0), ImVec2(plate_r.x1, plate_r.y1), IM_COL32(28, 20, 15, 190), fs * .3f);
+        dl->AddRectFilled(ImVec2(plate_r.x0, plate_r.y0), ImVec2(plate_r.x1, plate_r.y1), TC(28, 20, 15, 190), fs * .3f);
         text_center(dl, font, fs, c, sel ? GLOW : hud[k].hidden || !live[k] ? fade(INK, .75f) : INK, t, w);
         if (nused < HP_COUNT + 1) used[nused++] = plate_r;
     }
@@ -5585,7 +5590,7 @@ void panel_grips(const Rect &grab, float u, Rect g[2]) {
 // The windows over the editor (its Profile and Image buttons), in the game's window style: a plate, a serif title, the
 // tiles, a line saying what happened or what a second tap does, the buttons (lit while held)
 void window_frame(ImDrawList *dl, const Rect &win, float h, const char *title) {
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x, h), IM_COL32(0, 0, 0, 110));
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x, h), TC(0, 0, 0, 110));
     plate(dl, win, .005f * h, 1.0f, false);
     ImFont *serif = ImGui::GetIO().Fonts->Fonts.Size > 1 ? ImGui::GetIO().Fonts->Fonts[1] : ImGui::GetFont();
     text_center(dl, serif, .045f * h, ImVec2((win.x0 + win.x1) * .5f, win.y0 + .05f * h), GLOW, title);
@@ -5680,7 +5685,7 @@ void draw_bars_frame(ImDrawList *dl, ImFont *font, const State &s, float w, floa
     if (!bars_frame(w, h, &bars)) return;
     bool sel = s.sel == SEL_BARS;
     Rect f = {bars.x0 - .008f * h, bars.y0 - .006f * h, bars.x1 + .008f * h, bars.y1 + .006f * h, true};
-    dashed_rect(dl, f, sel ? fade(GLOW, .65f + .35f * sinf(SDL_GetTicksNS() / 1e9f * 6)) : IM_COL32(222, 186, 96, 210),
+    dashed_rect(dl, f, sel ? fade(GLOW, .65f + .35f * sinf(SDL_GetTicksNS() / 1e9f * 6)) : TC(222, 186, 96, 210),
                 (sel ? .005f : .0035f) * h);
     char t[96];
     if (sel) snprintf(t, sizeof t, "%s  %d%%", T("Monster health bars"), (int)lroundf(s.layout.bars_k * 100));
@@ -5689,7 +5694,7 @@ void draw_bars_frame(ImDrawList *dl, ImFont *font, const State &s, float w, floa
     ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, t);
     ImVec2 c(std::clamp((f.x0 + f.x1) * .5f, ts.x * .5f + fs * .4f, w - ts.x * .5f - fs * .4f), ny);
     dl->AddRectFilled(ImVec2(c.x - ts.x * .5f - fs * .35f, c.y - fs * .62f), ImVec2(c.x + ts.x * .5f + fs * .35f, c.y + fs * .62f),
-                      IM_COL32(28, 20, 15, 190), fs * .3f);
+                      TC(28, 20, 15, 190), fs * .3f);
     text_center(dl, font, fs, c, sel ? GLOW : INK, t, w);
 }
 
@@ -5699,7 +5704,7 @@ void draw_bars_frame(ImDrawList *dl, ImFont *font, const State &s, float w, floa
 // it for what the player should know (the item bar can't be hidden with the touch controls, a hidden part a tap no
 // longer works, the frames outside a hunt)
 void draw_editor(ImDrawList *dl, ImFont *font, const State &s, float w, float h) {
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, 96));
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), TC(0, 0, 0, 96));
     bool touch = edit_controls(s);
     const HudVals *hud = s.layout.hud[s.edit_prof];
     Rect panel, btn[E_COUNT], grab;
@@ -5816,12 +5821,12 @@ void draw_editor(ImDrawList *dl, ImFont *font, const State &s, float w, float h)
     if (fps_frame(w, h, &fps)) {
         bool sel = s.sel == SEL_FPS;
         Rect f = {fps.x0 - .006f * h, fps.y0 - .006f * h, fps.x1 + .006f * h, fps.y1 + .006f * h, true};
-        dashed_rect(dl, f, sel ? fade(GLOW, .65f + .35f * sinf(SDL_GetTicksNS() / 1e9f * 6)) : IM_COL32(222, 186, 96, 210), (sel ? .005f : .0035f) * h);
+        dashed_rect(dl, f, sel ? fade(GLOW, .65f + .35f * sinf(SDL_GetTicksNS() / 1e9f * 6)) : TC(222, 186, 96, 210), (sel ? .005f : .0035f) * h);
         float fs = .022f * h, ny = f.y1 + fs * .8f > h ? f.y0 - fs * .8f : f.y1 + fs * .8f;
         ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, T("FPS counter"));
         ImVec2 c(std::clamp((f.x0 + f.x1) * .5f, ts.x * .5f + fs * .4f, w - ts.x * .5f - fs * .4f), ny);
         dl->AddRectFilled(ImVec2(c.x - ts.x * .5f - fs * .35f, c.y - fs * .62f), ImVec2(c.x + ts.x * .5f + fs * .35f, c.y + fs * .62f),
-                          IM_COL32(28, 20, 15, 190), fs * .3f);
+                          TC(28, 20, 15, 190), fs * .3f);
         text_center(dl, font, fs, c, sel ? GLOW : INK, T("FPS counter"), w);
     }
     draw_bars_frame(dl, font, s, w, h);  // (the monster health bars, while they are on: framed, named, picked like a part)
@@ -5897,7 +5902,7 @@ void draw_editor(ImDrawList *dl, ImFont *font, const State &s, float w, float h)
         if (c.y + fs * .75f > h) c.y = panel.y0 - fs * 1.1f;
         c.x = std::clamp(c.x, tw * .5f + fs * .5f, std::max(tw * .5f + fs * .5f, w - tw * .5f - fs * .5f));
         dl->AddRectFilled(ImVec2(c.x - tw * .5f - fs * .5f, c.y - fs * .75f), ImVec2(c.x + tw * .5f + fs * .5f, c.y + fs * .75f),
-                          IM_COL32(28, 20, 15, 215), fs * .3f);
+                          TC(28, 20, 15, 215), fs * .3f);
         text_center(dl, font, fs, c, GOLD, t);
     }
     if (s.prof_open) draw_profiles(dl, font, s, w, h);  // (a window over it: the profiles, the pictures)
@@ -5914,7 +5919,7 @@ void pad_b_badge(ImDrawList *dl, ImFont *font, ImVec2 c, float r, int icons) {
         badge(dl, font, c, r, (icons == 1 ? SWITCH : XBOX)[at], 1.0f);
         return;
     }
-    dl->AddCircleFilled(c, r, IM_COL32(18, 12, 9, 255), 20);  // (PlayStation's: its shapes)
+    dl->AddCircleFilled(c, r, TC(18, 12, 9, 255), 20);  // (PlayStation's: its shapes)
     dl->AddCircle(c, r, GOLD, 20, r * .14f);
     float q = r * .45f, t = r * .16f;
     if (at == 0) {
@@ -5936,7 +5941,7 @@ float key_badge_width(ImFont *font, float r, const char *name) {
 void key_badge(ImDrawList *dl, ImFont *font, ImVec2 c, float r, const char *name) {
     float w = key_badge_width(font, r, name), k = r * .45f;
     ImVec2 a(c.x - w * .5f, c.y - r), b(c.x + w * .5f, c.y + r);
-    dl->AddRectFilled(a, b, IM_COL32(18, 12, 9, 255), k);
+    dl->AddRectFilled(a, b, TC(18, 12, 9, 255), k);
     dl->AddRect(a, b, GOLD, k, 0, r * .14f);
     ImVec2 ts = font->CalcTextSizeA(r * 1.15f, FLT_MAX, 0, name);
     dl->AddText(font, r * 1.15f, ImVec2(c.x - ts.x * .5f, c.y - ts.y * .52f), INK, name);
@@ -5947,7 +5952,7 @@ void key_badge(ImDrawList *dl, ImFont *font, ImVec2 c, float r, const char *name
 // [Controls] ButtonIcons), and a line under it for what the player should know (a hidden part, the frames outside a
 // hunt)
 void draw_hud_editor(ImDrawList *dl, ImFont *font, const State &s, float w, float h, int icons) {
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, 96));
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), TC(0, 0, 0, 96));
     const HudVals *hud = s.layout.hud[HUD_PLAIN];
     Rect panel, btn[H_COUNT];
     hud_panel(w, h, &panel, btn);
@@ -5961,7 +5966,7 @@ void draw_hud_editor(ImDrawList *dl, ImFont *font, const State &s, float w, floa
     if (fps_frame(w, h, &fps)) {
         bool sel = s.sel == SEL_FPS;
         Rect f = {fps.x0 - .006f * h, fps.y0 - .006f * h, fps.x1 + .006f * h, fps.y1 + .006f * h, true};
-        dashed_rect(dl, f, sel ? fade(GLOW, .65f + .35f * sinf(SDL_GetTicksNS() / 1e9f * 6)) : IM_COL32(222, 186, 96, 210), (sel ? .005f : .0035f) * h);
+        dashed_rect(dl, f, sel ? fade(GLOW, .65f + .35f * sinf(SDL_GetTicksNS() / 1e9f * 6)) : TC(222, 186, 96, 210), (sel ? .005f : .0035f) * h);
         float fs = .022f * h;
         text_center(dl, font, fs, ImVec2((f.x0 + f.x1) * .5f, f.y1 + fs * .8f > h ? f.y0 - fs * .8f : f.y1 + fs * .8f), sel ? GLOW : INK, T("FPS counter"), w);
     }
@@ -6007,7 +6012,7 @@ void draw_hud_editor(ImDrawList *dl, ImFont *font, const State &s, float w, floa
         if (tw > maxw) fs *= maxw / tw, tw = maxw;
         ImVec2 c(mid, panel.y1 + fs * 1.1f);
         dl->AddRectFilled(ImVec2(c.x - tw * .5f - fs * .5f, c.y - fs * .75f), ImVec2(c.x + tw * .5f + fs * .5f, c.y + fs * .75f),
-                          IM_COL32(28, 20, 15, 215), fs * .3f);
+                          TC(28, 20, 15, 215), fs * .3f);
         text_center(dl, font, fs, c, GOLD, t);
     }
     if (s.prof_open) draw_profiles(dl, font, s, w, h);
@@ -6042,7 +6047,7 @@ void hold_ring(ImDrawList *dl, const State &s, float h, uint64_t now) {
         if (f.kind != F_CAMERA || !f.hold_ok || f.moved || now - f.t0 < HOLD_RING || now - f.t0 >= HOLD_HIDE) continue;
         float p = (float)(now - f.t0 - HOLD_RING) / (float)(HOLD_HIDE - HOLD_RING), r = .055f * h;
         ImVec2 c(f.x, f.y);
-        dl->AddCircle(c, r, IM_COL32(28, 20, 15, 150), 40, .012f * h);
+        dl->AddCircle(c, r, TC(28, 20, 15, 150), 40, .012f * h);
         dl->PathArcTo(c, r, -PI * .5f, -PI * .5f + 2 * PI * p, 40);
         dl->PathStroke(fade(GLOW, .9f), ImDrawFlags_None, .008f * h);
     }
@@ -6283,7 +6288,7 @@ extern "C" void touch_draw(float w, float h) {
             float lines = t2 ? 2.15f : 1.0f;
             ImVec2 c(w * .5f, .24f * h);
             dl->AddRectFilled(ImVec2(c.x - tw * .5f - fs * .6f, c.y - fs * .8f), ImVec2(c.x + tw * .5f + fs * .6f, c.y + fs * (lines * 1.0f - .2f)),
-                              fade(IM_COL32(28, 20, 15, 255), .78f * k), fs * .35f);
+                              fade(TC(28, 20, 15, 255), .78f * k), fs * .35f);
             text_center(dl, font, fs, c, fade(GOLD, k), t1, w);
             if (t2) text_center(dl, font, fs * .85f, ImVec2(c.x, c.y + fs * 1.15f), fade(INK, k), t2, w);
         }

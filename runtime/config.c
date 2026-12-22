@@ -1269,6 +1269,8 @@ const ConfigSetting g_settings[] = {
     {"Application", "Language", SET_CHOICE, F(language), 0, 0, 0, "English|en,Spanish|es", NULL, false, ERR_LANGUAGE},
     {"Application", "ButtonIcons", SET_CHOICE, F(button_icons), 0, 0, 0, "Xbox,Switch,PlayStation", NULL, false, ERR_ICONS},
     {"Application", "Theme", SET_CHOICE, F(menu_theme), 0, 0, 0, "Gold,Blue,Hunter", NULL, false, ERR_MISC},
+    {"Application", "InterfaceColour", SET_CHOICE, F(ui_colour), 0, 0, 0, "Default,Blue,Green,Crimson,Violet,Silver", NULL, false,
+     ERR_MISC},
     {"Application", "MenuScale", SET_INT, F(menu_scale), 0, 50, 200, NULL, NULL, false, ERR_SCALE},
     ON_OFF("Application", "ThanksShown", thanks_shown, false),  // (written as the thank-you closes: settings_panel.cpp)
     {"Application", "Updates", SET_CHOICE, F(updates), 0, 0, 0, "Off|never|0,On|ask|auto|automatic|1", NULL, false, ERR_UPDATES},
