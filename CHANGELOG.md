@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- More from morerokk: Vulkan vertex copies shared between draws, extra NVN command memory past 20 MB, 1024 interpreted functions for mods, faster hook/interpreter address lookups, movie decoder register fix, custom window size capped to the screen. Left out: cheat overlap warnings, return checks, title exit, hub listing (they need code we do not have).
 
 - From khorne's 1.0.2 to 1.2.1 (picked one by one, only what applied without touching our HUD, touch or map code): fixes for monster names, controller mapping and rumble, touch run and training advice, crossplay and chat text (UTF-8/CJK), 256 public rooms, pipeline cache, PowerVR/Android robustness, settings file negative numbers, and more. From morerokk: FSR 3.1.6 reprojection fix, keyboard state size, menu pointer, ImGui cursors. Left out: heat limit, item wheel, weapon tree (ours stays).
 
