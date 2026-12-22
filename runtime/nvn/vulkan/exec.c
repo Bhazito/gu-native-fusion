@@ -957,6 +957,33 @@ static VkSpan guest_copy_indices(uint64_t addr, uint64_t size) {
     return s;
 }
 
+// Vertex streams: a draw binds the rest of a vertex pool from where its own vertices start, so the draws of one pool
+// (the equipment box's icons, one quad each) bind ranges that share their end. The first copy (or vertex cache buffer)
+// serves the later ones that start inside it, at their offset, until guest memory changes.
+#define VTAIL_TAB 1024
+static struct { uint64_t addr, end, gen; VkSpan span; } vtail[VTAIL_TAB];
+static uint32_t vtail_slot(uint64_t end) { uint64_t h = end * 0x9E3779B97F4A7C15ull; return (uint32_t)(h ^ (h >> 32)) & (VTAIL_TAB - 1); }
+static bool vtail_find(uint64_t addr, uint64_t size, VkSpan *out) {
+    uint32_t slot = vtail_slot(addr + size);
+    if (vtail[slot].gen != gcopy_gen || vtail[slot].end != addr + size || vtail[slot].addr > addr) return false;
+        uint64_t d = addr - vtail[slot].addr;
+    *out = vtail[slot].span;
+    out->off += d;
+    if (out->ptr) out->ptr = (uint8_t *)out->ptr + d;
+    return true;
+}
+static void vtail_put(uint64_t addr, uint64_t size, VkSpan span) {
+    uint32_t slot = vtail_slot(addr + size);
+    vtail[slot].addr = addr; vtail[slot].end = addr + size; vtail[slot].gen = gcopy_gen; vtail[slot].span = span;
+}
+static VkSpan guest_copy_vertex(uint64_t addr, uint64_t size) {
+    VkSpan s;
+    if (vtail_find(addr, size, &s)) return s;
+    s = guest_copy(addr, size);
+    vtail_put(addr, size, s);
+    return s;
+}
+
 static bool guest_range_ok(uint64_t addr, uint64_t size) { return addr && addr < GUEST_SPACE && size <= GUEST_SPACE - addr; }
 
 // ---- vertex cache: device-local copies of bound vertex ranges, kept across submissions and refreshed only when the
@@ -2570,7 +2597,7 @@ static uint32_t leading_clears(uint32_t w, uint32_t h, bool stencil) {
     uint32_t got = 0;
     uint64_t p = cur_rec;
     for (int n = 0; n < 64; n++) {
-        const CmdRec *r = (const CmdRec *)G2H((uint32_t)p);
+        const CmdRec *r = (const CmdRec *)cmd_ptr(p);
         bool full = sc[0] <= 0 && sc[1] <= 0 && (int64_t)sc[0] + sc[2] >= w && (int64_t)sc[1] + sc[3] >= h;
         switch (r->op) {
         case CMD_JUMP: p = r->x[0]; continue;
@@ -8185,8 +8212,11 @@ static void draw(CmdRec *r, bool indexed) {
             }
             VkBuffer cached;
             if (!v.addr || !guest_range_ok(v.addr, need)) { static const uint8_t zero[256]; sp = vk_transient_copy(zero, 256, 16); }
-            else if (v.size && guest_range_ok(v.addr, v.size) && vcache(v.addr, v.size, &cached)) sp = (VkSpan){cached, 0, NULL};
-            else sp = guest_copy(v.addr, need ? need : 16);
+            else if (v.size && guest_range_ok(v.addr, v.size) && vtail_find(v.addr, v.size, &sp)) {}
+            else if (v.size && guest_range_ok(v.addr, v.size) && vcache(v.addr, v.size, &cached)) {
+                sp = (VkSpan){cached, 0, NULL};
+                vtail_put(v.addr, v.size, sp);
+            } else sp = guest_copy_vertex(v.addr, need ? need : 16);
         }
         VkDeviceSize off = sp.off;
         if ((ss.vb_known >> s & 1) && ss.vb[s] == sp.buf && ss.vo[s] == off) continue;
@@ -9680,7 +9710,7 @@ void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
     for (int guard = 0; guard < 10000000; guard++) {
-        CmdRec *r = (CmdRec *)G2H((uint32_t)p);
+        CmdRec *r = (CmdRec *)cmd_ptr(p);
         void *x = r->extra;
         cur_rec = p;
         exec_pos[depth] = p, exec_top = depth;

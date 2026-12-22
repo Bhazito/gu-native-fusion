@@ -1331,6 +1331,29 @@ void number(std::vector<Row> &r, const char *id, const char *name, int *p, int l
         r, id, tr(name), [p]() { return (double)*p; }, [p](double v) { *p = (int)v; }, low, high, step, true,
         key);
 }
+// The largest window the screens can show (the Resolution rows' range): the displays' desktop sizes and fullscreen
+// modes (DSR / VSR ones included), at most the file's 16384; 16384 when no display is known
+void screen_max(int &w, int &h) {
+    static int mw, mh;
+    if (!mw) {
+        int n = 0;
+        SDL_DisplayID *ids = SDL_GetDisplays(&n);
+        for (int i = 0; ids && i < n; ++i) {
+            if (const SDL_DisplayMode *d = SDL_GetDesktopDisplayMode(ids[i]))
+                mw = std::max(mw, d->w), mh = std::max(mh, d->h);
+            int m = 0;
+            SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(ids[i], &m);
+            for (int k = 0; modes && k < m; ++k)
+                mw = std::max(mw, modes[k]->w), mh = std::max(mh, modes[k]->h);
+            SDL_free(modes);
+        }
+        SDL_free(ids);
+        if (mw < 320 || mh < 180)
+            mw = mh = 16384;
+        mw = std::min(mw, 16384), mh = std::min(mh, 16384);
+    }
+    w = mw, h = mh;
+}
 void number(std::vector<Row> &r, const std::string &id, const std::string &name, float *p, float low,
             float high, float step, const char *key = nullptr) {
     add_number(
@@ -4525,8 +4548,10 @@ void rows_graphics_screen_10(std::vector<Row> &r) {
         },
         ini("Resolution"));
     if (c.width) {
-        number(r, "display.width", "Width", &c.width, 320, 16384, 80, ini("Resolution"));
-        number(r, "display.height", "Height", &c.height, 180, 16384, 45, ini("Resolution"));
+            int sw, sh;
+            screen_max(sw, sh);
+            number(r, "display.width", "Width", &c.width, 320, sw, 80, ini("Resolution"));
+            number(r, "display.height", "Height", &c.height, 180, sh, 45, ini("Resolution"));
     }
     add_bool(r, "vsync", "VSync", &c.vsync, ini("VSync"));
 }
