@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #include <link.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -111,6 +112,47 @@ void gpu_driver_good(void) {
     snprintf(trial, sizeof trial, "%s/gpu_drivers/trial", SDL_GetAndroidInternalStoragePath());
     unlink(trial);
     LOG("[gpu] driver %s works\n", g_name);
+}
+
+// (fix1208) The surface's frame-rate vote, as the MH4U, MH3U and MHXX ports make (their app_native/display_vsync.cpp):
+// the game's pictures come at the FPS limit (FIXED_SOURCE), whatever the display mode GameActivity.pickRefreshRate asks
+// for. Without one a Galaxy dropped its panel to 60 Hz and the app to 15 FPS for tens of seconds (those ports' finding,
+// MHGU too), and a phone's own frame pacing (a MediaTek's FPSGO) has only the frames' cadence to guess the rate the game
+// wants. Made again for each new surface (the window comes back after the background) and each change of the limit;
+// 0 (no limit): the vote taken back. MHGU_FRAME_RATE_VOTE=0: none. API 30 (the change strategy: 31).
+void gpu_frame_rate_vote(SDL_Window *win, float fps) {
+    static int off = -1;
+    if (off < 0) off = getenv("MHGU_FRAME_RATE_VOTE") && strcmp(getenv("MHGU_FRAME_RATE_VOTE"), "0") == 0;
+    if (off || !win) return;
+    struct ANativeWindow *nw = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+    if (!nw) return;
+    typedef int32_t (*WithStrategy)(struct ANativeWindow *, float, int8_t, int8_t);
+    typedef int32_t (*Plain)(struct ANativeWindow *, float, int8_t);
+    static void *lib;
+    static WithStrategy with_strategy;
+    static Plain plain;
+    static bool looked;
+    if (!looked) {
+        looked = true;
+        lib = dlopen("libandroid.so", RTLD_NOW);
+        with_strategy = lib ? (WithStrategy)dlsym(lib, "ANativeWindow_setFrameRateWithChangeStrategy") : NULL;
+        plain = lib ? (Plain)dlsym(lib, "ANativeWindow_setFrameRate") : NULL;
+    }
+    if (fps < 0 || fps >= 1000) fps = 0;
+    // (FIXED_SOURCE = 1: the content is made at this rate; CHANGE_FRAME_RATE_ALWAYS = 1, as GameActivity's display mode)
+    int32_t r = -1;
+    if (with_strategy) r = with_strategy(nw, fps, 1, 1);
+    else if (plain) r = plain(nw, fps, 1);
+    else {
+        static bool told;
+        if (!told) told = true, LOG("[perf] the surface's frame-rate vote: not on this Android (API 30 and later)\n");
+        return;
+    }
+    static float told_fps = -1;
+    static void *told_window;
+    if (fps != told_fps || (void *)nw != told_window || r)
+        LOG("[perf] the surface asks for %.0f frames a second (%s)\n", fps, r == 0 ? "taken" : "refused");
+    told_fps = fps, told_window = nw;
 }
 
 // A surface on the same libvulkan as the instance: SDL's own is the system's

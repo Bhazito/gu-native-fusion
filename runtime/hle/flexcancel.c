@@ -27,6 +27,19 @@
 // Standing still, the flex plays whole. The item was given in the flex's first update, before any of this. Only this
 // console's hunter (+0x13cc bit 0, the game's own test); what goes on the network is the game's own, as always.
 // `[flex]` in the log for each flex ended.
+//
+// [Comforts] SharpenCancel (1.0.3, "B cancels sharpening"; MH4U's, MH3U's and MHXX's ports have the same option and name,
+// off): the whetstone's sharpening is the common action 0001:090 (0x4cbfcc's table sends it to 0x4d6634): its first update
+// (phase 0) starts the motion and sets phase 1, whose updates play it out and, when the motion is over (0xb50bcc on the
+// motion, hunter +0x4b0), end it as the flex ends, 0x4b6e94(hunter, rest mode, 4, 0; [sp] 0). With the option on, B
+// pressed in phase 1 ends it that same way just before the update's commands are read, so the same B rolls (the
+// neutral's commands). The sharpness is the game's: the motion gives it at its frame 260 (0x4d6774: the whetstone used,
+// the stone's last stroke, about 4.3 of the whole 6.1 s at 60 fps); cut before that, it isn't given. `[sharpen]` in the log.
+//
+// Hold A to gather (the MT ports' [Comforts] HoldGather) is the game's own here: a gather's commands chain the next one
+// (0x4d4544's continue actions, 0xd1 to 0xd6) while A stays held, from one point to the next where the hunter stands
+// (PC, quest 101 with no option of the port's: A held 12 s gathered 5 times, a point with 1 left then one with 6). The
+// port adds nothing to it, so it has no option.
 #include "../hle.h"
 #include "flexcancel.h"
 
@@ -43,6 +56,7 @@
 #define PL_PRESSED       0x1404u    // u32: those pressed in this update
 #define ACT_COMMON       0x0001u
 #define ACT_FLEX         87u
+#define ACT_SHARPEN      90u        // (0x4d6634: the whetstone)
 #define FLEX_KIND        0u         // (0x4d5f40's kind for 0001:087)
 #define BTN_Y            0x10u
 #define BTN_X            0x20u
@@ -90,8 +104,25 @@ static void end_flex(Cpu *c, uint32_t h) {
     for (int i = 0; i < 16; i++) c->r[i] = saved[i];
 }
 
+static bool in_sharpening(uint32_t h) {
+    return LD16(h + PL_ACT_ST) == ACT_COMMON && LD16(h + PL_ACT_NO) == ACT_SHARPEN && LD8(h + PL_PHASE) == 1 &&
+           (LD32(h + PL_LOCAL) & 1);
+}
+
 static void commands(Cpu *c) {
     uint32_t h = c->r[0];
+    if (sane(h)) {
+        if (config_live_sharpen_cancel() && (LD32(h + PL_PRESSED) & BTN_B) && in_sharpening(h)) {
+            unsigned mode = LD8(h + PL_REST_MODE);
+            end_flex(c, h);  // (the sharpening ends as it ends by itself, as the flex does)
+            uint32_t standing = (uint32_t)LD16(h + PL_ACT_ST) << 16 | LD16(h + PL_ACT_NO);
+            fnhook_call_original(c, FN_COMMANDS);
+            LOG("[sharpen] %llu: B ended the sharpening (rest mode %u: %04x:%03u, then %04x:%03u)\n",
+                (unsigned long long)g_present_count, mode, standing >> 16, standing & 0xffff, LD16(h + PL_ACT_ST),
+                LD16(h + PL_ACT_NO));
+            return;
+        }
+    }
     if (g_flex && h == g_flex) {
         g_flex = 0;  // (noted again by the flex's next update while it goes on)
         uint32_t held = LD32(h + PL_HELD), pressed = LD32(h + PL_PRESSED);

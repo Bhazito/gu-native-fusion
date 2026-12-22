@@ -239,7 +239,7 @@ bool touch_screen() {
 bool touch_rows() { return touch_screen() || s.saved.touch_controls == TOUCH_ON; }
 // The touch settings of the TB_ list with a row of their own elsewhere (MENU.md: the floating stick on Touch controls, the
 // Hunter Arts' taps with a controller on Controller), not in Buttons on the screen nor in its count
-bool tb_elsewhere(int i) { return i == TB_FLOAT_STICK || i == TB_ARTS_PAD || i == TB_HOLD_HIDE; }
+bool tb_elsewhere(int i) { return i == TB_FLOAT_STICK || i == TB_ARTS_PAD || i == TB_HOLD_HIDE || i == TB_CAM_RIGHT; }
 struct Row;
 void control_profile_row(std::vector<Row> &r);  // (the Controls page's link to the control profiles: further down)
 void button_images_row(std::vector<Row> &r);    // (...and to the buttons' pictures)
@@ -940,9 +940,11 @@ bool equal(const Config &a, const Config &b) {
     SAME(render_h);
     SAME(render_scale);
     SAME(low_end);
+    SAME(lowend_hud);
     SAME(shadows);
     SAME(bloom);
     SAME(grass);
+    SAME(near_leaves);
     SAME(effects);
     SAME(reverb);
     SAME(adreno_fix);
@@ -971,6 +973,10 @@ bool equal(const Config &a, const Config &b) {
     SAME(lag_compensation);
     SAME(bonus_content);
     SAME(flex_cancel);  // (Gameplay > Comforts)
+    SAME(sharpen_cancel);
+    SAME(rewards_no_limit);
+    SAME(end_wait);  // (Gameplay, After a quest)
+    SAME(end_wait_hold);
     SAME(village_in_hub);
     SAME(send_all_rewards);
     SAME(gather_all);
@@ -2489,7 +2495,17 @@ void mods_rows(std::vector<Row> &r) {
 // Render resolution. Any percent from RENDER_SCALE_MIN to 100: left / right one percent, a tap the usual ones (gu-native
 // #204, 4u-native #51: 20 %, 55-60 %); a phone's list also has an exact size (RenderResolution, its Width and Height rows
 // under this one; a desktop has them as Render resolution Custom). A percent not among them, as the file may have it, shows
-// as it is
+// as it is. 1.0.2 (S11, TheKillerZombies550's suggestion; the MH4U port goes to 8x): up to RENDER_SCALE_MAX, the value in
+// red above 100 and a note under the row that it is at the player's own risk
+const char *scale_risk() {
+#ifdef __ANDROID__
+    return en_es("Above 100%: more GPU and memory. It can lower the FPS, heat the phone or close the game; at your own risk.",
+                 "Más de 100%: más GPU y memoria. Puede bajar los FPS, calentar el teléfono o cerrar el juego; bajo tu responsabilidad.");
+#else
+    return en_es("Above 100%: more GPU and memory. It can lower the FPS, heat the PC or close the game; at your own risk.",
+                 "Más de 100%: más GPU y memoria. Puede bajar los FPS, calentar la PC o cerrar el juego; bajo tu responsabilidad.");
+#endif
+}
 void scale_row(std::vector<Row> &r) {
     Config &c = s.draft;
     if (c.fsr && !c.low_end)
@@ -2498,7 +2514,7 @@ void scale_row(std::vector<Row> &r) {
     if (c.render_w)
         return;
 #endif
-    static const int presets[] = {100, 90, 80, 75, 66, 60, 55, 50, 40, 33, 25, 20};
+    static const int presets[] = {200, 175, 150, 125, 100, 90, 80, 75, 66, 60, 55, 50, 40, 33, 25, 20};
     const int n = (int)std::size(presets);
     // (the screen held landscape: the size a percent comes to, about, before the picture's shape; config.c has the exact one)
     const int sw = std::max(g_config.width, g_config.height), sh = std::min(g_config.width, g_config.height);
@@ -2510,10 +2526,11 @@ void scale_row(std::vector<Row> &r) {
         row.value = std::string(en_es("Exact", "Exacta")) + " (" + std::to_string(c.render_w) + "x" + std::to_string(c.render_h) + ")";
     } else {
         row.value = std::to_string(c.render_scale) + "%";
-        if (sw > 0 && c.render_scale < 100)
+        if (sw > 0 && c.render_scale != 100)
             row.value += " (" + std::to_string(sw * c.render_scale / 100 & ~1) + "x" + std::to_string(sh * c.render_scale / 100 & ~1) + ")";
         row.number = true;
-        row.adjust = [](int d) { s.draft.render_scale = std::clamp(s.draft.render_scale + d, RENDER_SCALE_MIN, 100); };
+        row.adjust = [](int d) { s.draft.render_scale = std::clamp(s.draft.render_scale + d, RENDER_SCALE_MIN, RENDER_SCALE_MAX); };
+        row.warn = c.render_scale > 100;
     }
     Row copy = row;
     row.menu = true;
@@ -2549,30 +2566,46 @@ void scale_row(std::vector<Row> &r) {
         "The size of the 3D picture, in percent of the screen's: left and right change it one percent at a time, a tap offers "
         "the usual ones and an exact size. Lower is faster and softer. The HUD and the text are drawn at this size too, so "
         "they soften with it, unless Low-end mode or FSR is on: drawing them at the screen's full size over a smaller 3D "
-        "picture costs a weak phone's GPU more than it gains.",
+        "picture costs a weak phone's GPU more than it gains. Above 100% (up to 200%) the picture is drawn bigger than the "
+        "screen and scaled down to it: smoother edges, for much more GPU and memory, at your own risk; FSR and the upscale "
+        "filter are not used there.",
         "El tamaño de la imagen 3D, en porcentaje del de la pantalla: izquierda y derecha lo cambian de a un punto, un toque "
         "ofrece los habituales y un tamaño exacto. Más bajo es más rápido y más suave. El HUD y los textos se dibujan a este "
         "tamaño también, así que se suavizan con él, salvo con el modo gama baja o FSR: dibujarlos al tamaño completo de la "
-        "pantalla sobre una imagen 3D más chica le cuesta a la GPU de un teléfono débil más de lo que gana.");
+        "pantalla sobre una imagen 3D más chica le cuesta a la GPU de un teléfono débil más de lo que gana. Por encima de "
+        "100% (hasta 200%) la imagen se dibuja más grande que la pantalla y se achica hasta ella: bordes más suaves, por "
+        "mucha más GPU y memoria, bajo tu responsabilidad; ahí no se usan FSR ni el filtro de escalado.");
 #else  // (config.c: below 100, the HUD at the screen's size over the smaller picture, fsr.c's plain scaling; the menus'
        // models drawn after its start get none of the anti-aliasing, as with FSR: nvn/vulkan/exec.c models_aa)
     row.help = en_es(
         "The size of the 3D picture, in percent of the screen's: left and right change it one percent at a time, a click "
         "offers the usual ones (Render resolution Custom sets an exact size). Lower is faster and softer; the HUD and the "
         "text stay sharp at full resolution. On a weak GPU this is what speeds the game up the most. Below 100%, the 3D "
-        "models in the menus get no anti-aliasing.",
+        "models in the menus get no anti-aliasing. Above 100% (up to 200%) the picture, HUD included, is drawn bigger than "
+        "the screen and scaled down to it: smoother edges, for much more GPU and memory, at your own risk; FSR and the "
+        "upscale filter are not used there.",
         "El tamaño de la imagen 3D, en porcentaje del de la pantalla: izquierda y derecha lo cambian de a un punto, un clic "
         "ofrece los habituales (Resolución de renderizado Personalizada fija un tamaño exacto). Más bajo es más rápido y más "
         "suave; el HUD y los textos siguen nítidos a resolución completa. En una GPU débil es lo que más acelera el juego. "
-        "Por debajo de 100%, los modelos 3D de los menús no tienen antialiasing.");
+        "Por debajo de 100%, los modelos 3D de los menús no tienen antialiasing. Por encima de 100% (hasta 200%) la "
+        "imagen, con el HUD, se dibuja más grande que la pantalla y se achica hasta ella: bordes más suaves, por mucha más "
+        "GPU y memoria, bajo tu responsabilidad; ahí no se usan FSR ni el filtro de escalado.");
 #endif
     r.push_back(std::move(row));
 #ifdef __ANDROID__
-    if (c.render_w) {  // (RenderResolution: config.c fits it to the picture's shape, at most the screen's)
-        number(r, "render.width", en_es("Width", "Ancho"), &c.render_w, 320, std::max(320, sw), 16, ini("RenderResolution"));
-        number(r, "render.height", en_es("Height", "Alto"), &c.render_h, 180, std::max(180, sh), 8, ini("RenderResolution"));
+    if (c.render_w) {  // (RenderResolution: config.c fits it to the picture's shape, at most twice the screen's: 1.0.2, S11)
+        const int mw = std::min(RENDER_SIDE_MAX, std::max(320, sw) * RENDER_SCALE_MAX / 100);
+        const int mh = std::min(RENDER_SIDE_MAX, std::max(180, sh) * RENDER_SCALE_MAX / 100);
+        number(r, "render.width", en_es("Width", "Ancho"), &c.render_w, 320, mw, 16, ini("RenderResolution"));
+        r.back().warn = sw > 0 && c.render_w > sw;
+        number(r, "render.height", en_es("Height", "Alto"), &c.render_h, 180, mh, 8, ini("RenderResolution"));
+        r.back().warn = sh > 0 && c.render_h > sh;
     }
+    if ((c.render_w && sw > 0 && (c.render_w > sw || c.render_h > sh)) || (!c.render_w && c.render_scale > 100))
+#else
+    if (c.render_scale > 100)
 #endif
+        note(r, "render.risk", scale_risk());
 }
 // S46 (group build): the game code made on the phone (android/.../BuilderActivity.java); 1.0.1, on a desktop, by MHGU.exe
 // itself (runtime/pc_builder.c, its page in runtime/launcher.cpp: asked first, the game closes into it). Its row, its
@@ -3735,8 +3768,36 @@ MENU_ENTRY("graphics", 55, effects_row, reset_effects);
 MENU_ENTRY("graphics/advanced", 50, cache_clear_row);
 // S43, Alfonso's idea: "Send to the Item Box" on the quest's rewards sends every reward at once (runtime/hle/rewards.c;
 // MH4U for Android has the same option, name and texts). Off: one reward an A, as the game does.
+// 1.0.3, the MT ports' (MH4U's, MH3U's and MHXX's for Android: the same rows, names and texts): End the wait (held) and
+// Hold for, the buttons held together to end the wait before the return (runtime/hle/questend.c). On by default with ZL+ZR
+// for 1 s, as there.
 void rewards_rows(std::vector<Row> &r) {
     header(r, "rewards.header", en_es("After a quest", "Al terminar una misión"));
+    add_choice(r, "end.wait", en_es("End the wait (held)", "Terminar la espera (mantener)"), s.draft.end_wait,
+               {"ZL+ZR", "L+R", tr("Off")}, [](int v) { s.draft.end_wait = std::clamp(v, 0, (int)END_WAIT_OFF); },
+               ini("EndWait"));
+    r.back().help = en_es("Buttons held together to end the wait before the return, the carving time, as if it had run "
+                          "out. Online it ends once every player with the port has held them.",
+                          "Botones mantenidos juntos para terminar la espera antes de volver, el tiempo para tallar, como "
+                          "si se hubiera acabado. En línea termina cuando todos los jugadores con el port los mantuvieron.");
+    {
+        float hold = std::clamp(s.draft.end_wait_hold, END_WAIT_HOLD_MIN, END_WAIT_HOLD_MAX);
+        char text[16];
+        snprintf(text, sizeof text, "%.1f s", hold);
+        Row row;
+        row.id = "end.hold";
+        row.title = en_es("Hold for", "Mantener durante");
+        row.value = text;
+        row.number = true;
+        keyed(row, ini("EndWaitHold"));
+        row.enabled = s.draft.end_wait != END_WAIT_OFF;
+        row.adjust = [hold](int d) {
+            s.draft.end_wait_hold = std::clamp(hold + d * .5f, END_WAIT_HOLD_MIN, END_WAIT_HOLD_MAX);
+        };
+        row.help = en_es("How long they are held, so nobody ends the quest by accident.",
+                         "Cuánto tiempo se mantienen, para que nadie termine la misión sin querer.");
+        r.push_back(std::move(row));
+    }
     add_bool(r, "rewards.all", en_es("Send all to the box", "Enviar todo a la caja"),
              &s.draft.send_all_rewards, ini("SendAllRewards"));
     r.back().help = en_es("At the end of a quest, the game's Send to the Item Box sends every reward at once, as in the newer "
@@ -3770,7 +3831,10 @@ void shortcut_row(std::vector<Row> &r) {
                           "Pone un acceso directo al juego en la pantalla de inicio, con una imagen que elijas de tu teléfono "
                           "y el nombre que quieras. El ícono propio de la app queda como está.");
 }
-void reset_rewards() { s.draft.send_all_rewards = config_defaults().send_all_rewards; }
+void reset_rewards() {
+    Config f = config_defaults();
+    s.draft.send_all_rewards = f.send_all_rewards, s.draft.end_wait = f.end_wait, s.draft.end_wait_hold = f.end_wait_hold;
+}
 // 1.0.1, the owner's idea: one gather at a gathering point gives all it had left (runtime/hle/gather.c; MH4U for Android
 // has the same option, name and texts). Off: one item a gather, as the game does.
 void gather_rows(std::vector<Row> &r) {
@@ -3810,6 +3874,30 @@ void flex_row(std::vector<Row> &r) {
 }
 void reset_flex() { s.draft.flex_cancel = config_defaults().flex_cancel; }
 MENU_ENTRY("internal/gameplay/comforts", 20, flex_row, reset_flex);
+// The MT ports' comforts, each off by default: B cancels sharpening (runtime/hle/flexcancel.c) and No time limit on rewards
+// (runtime/hle/rewards.c)
+void sharpen_row(std::vector<Row> &r) {
+    add_bool(r, "comforts.sharpen", en_es("B cancels sharpening", "B cancela el afilado"), &s.draft.sharpen_cancel,
+             ini("SharpenCancel"));
+    r.back().help = en_es("B while sharpening rolls out of it, as in the newer games. The weapon is sharpened at the "
+                          "stone's last stroke: rolled out before it, it isn't. Off: the whole sharpening, as the game does "
+                          "it.",
+                          "B mientras afilas rueda y deja de afilar, como en los juegos más nuevos. El arma se afila con la "
+                          "última pasada de la piedra: si ruedas antes, no se afila. Apagado: el afilado entero, como lo "
+                          "hace el juego.");
+}
+void reset_sharpen() { s.draft.sharpen_cancel = config_defaults().sharpen_cancel; }
+MENU_ENTRY("internal/gameplay/comforts", 30, sharpen_row, reset_sharpen);
+void rewards_time_row(std::vector<Row> &r) {
+    add_bool(r, "comforts.rewards", en_es("No time limit on rewards", "Recompensas sin tiempo"), &s.draft.rewards_no_limit,
+             ini("RewardsNoTimeLimit"));
+    r.back().help = en_es("The rewards screen after a quest no longer counts down: take your time choosing. Off: it counts "
+                          "down, as the game does it.",
+                          "La pantalla de recompensas después de una misión ya no tiene cuenta regresiva: elige con calma. "
+                          "Apagado: cuenta hacia atrás, como lo hace el juego.");
+}
+void reset_rewards_time() { s.draft.rewards_no_limit = config_defaults().rewards_no_limit; }
+MENU_ENTRY("internal/gameplay/comforts", 40, rewards_time_row, reset_rewards_time);
 // ---------------------------------------------------------------- the pages and their entries (MENU.md)
 // Each option of the menu, as an entry on its page; the pages one level down, each with its row's place on the page
 // above. Other options join with a MENU_ENTRY of their own (MENU.md: the places kept for 1.0's)
@@ -4124,13 +4212,39 @@ void rows_graphics_10(std::vector<Row> &r) {
         ini("LowEnd"));
 #ifdef __ANDROID__
     r.back().help = tr("For weak phones: turns off bloom, depth of field and shadows, uses lighter textures and keeps the HUD sharp over a smaller 3D picture. It also sets the 3D resolution and the frame rate, and you can change all of them. Toaster: everything for speed and the battery before looks: 25%, 30 FPS, no reverb or grass, and a lighter HUD and textures still. Brick, for very weak phones: all of Toaster's, 15%, and the textures of the 3D world in big sharp squares (less to read from memory), which looks like a game of the late 90s.");
+    // (fix1208, #mh-bug-reports "gama baja rinde menos que normal": an Adreno 613 with a 2460x1080 screen waited 18-23 ms a
+    // frame for its GPU with the HUD at the screen's size, 0.6-12 with Toaster's smaller one) Low-end mode's HUD: its size,
+    // the player's choice (config.c lowend_hud); a start-up setting. Shown with Low-end mode On only: Toaster and Brick keep
+    // theirs at 540 lines, which 720 doesn't lower, and With3D there is the player's choice too
+    if (c.low_end) {
+        add_choice(r, "lowendhud", en_es("Low-end HUD", "HUD de gama baja"),
+                   c.lowend_hud < 0 || c.lowend_hud > LOWEND_HUD_3D ? 0 : c.lowend_hud,
+                   {en_es("Screen (sharp)", "Pantalla (nítido)"), en_es("720 lines", "720 líneas"),
+                    en_es("With the 3D", "Con el 3D")},
+                   [](int v) { s.draft.lowend_hud = v; }, ini("LowEndHUD"));
+        r.back().help = en_es(
+            "How sharp the HUD and the text are in Low-end mode when the 3D resolution is below 100%. Screen (sharp): drawn "
+            "at the screen's own size over the smaller 3D picture, as before. 720 lines: drawn at most 720 lines tall, "
+            "lighter on a weak GPU with a big screen. With the 3D: drawn in the 3D picture itself, as without Low-end mode: "
+            "the lightest, with softer text. On some weak GPUs with a big screen (an Adreno 613 at 2460x1080) the sharp HUD "
+            "costs more than Low-end mode saves; try 720 lines or With the 3D there. Needs a restart.",
+            "Qué tan nítidos son el HUD y los textos en el modo gama baja cuando la resolución 3D está por debajo de 100%. "
+            "Pantalla (nítido): se dibujan al tamaño de la pantalla encima de la imagen 3D más chica, como siempre. 720 "
+            "líneas: se dibujan a 720 líneas de alto como mucho, más liviano en una GPU débil con pantalla grande. Con el "
+            "3D: se dibujan dentro de la imagen 3D, como sin el modo gama baja: lo más liviano, con textos más suaves. En "
+            "algunas GPU débiles con pantalla grande (una Adreno 613 a 2460x1080) el HUD nítido cuesta más de lo que ahorra "
+            "el modo gama baja; ahí probá 720 líneas o Con el 3D. Necesita reiniciar.");
+    }
 #else  // (a PC's GPU takes the game's textures as they are: none smaller, nvn/vulkan/textures.c; config.c turns MSAA and FSR off,
        // and with Toaster FXAA. The switch sets RenderScale for the Resolution the draft has, once: config.c ignores
        // RenderScale with a RenderResolution of its own)
     r.back().help = tr("For a weak GPU, such as integrated graphics: it sets the 3D resolution to about 720 lines for the screen resolution you have now (66% at 1080p, 50% at 1440p, 33% at 4K; with Render resolution on Auto), keeps the HUD and the text sharp, and turns off bloom, depth of field, MSAA and FSR. The frame rate, shadows, FXAA, texture filtering and reverb stay as they are. Toaster, for the weakest: about 540 lines, 30 FPS, no shadows or FXAA, and cheaper texture filtering. Brick, for the very weakest: all of Toaster's, about 360 lines, and the textures of the 3D world in big sharp squares (less to read from memory), which looks like a game of the late 90s. You can change the 3D resolution, the frame rate, shadows and bloom afterwards.");
 #endif
 }
-void reset_graphics_10() { s.draft.low_end = config_defaults().low_end; }
+void reset_graphics_10() {
+    s.draft.low_end = config_defaults().low_end;
+    s.draft.lowend_hud = config_defaults().lowend_hud;
+}
 MENU_ENTRY("graphics", 10, rows_graphics_10, reset_graphics_10);
 void rows_graphics_20(std::vector<Row> &r) {
     Config &c = s.draft;
@@ -4151,8 +4265,8 @@ void rows_graphics_20(std::vector<Row> &r) {
     // left / right: one frame per second more or less; Confirm: the common ones
     static const int presets[] = {15, 20, 30, 60, 90, 120, 144, 240, FPS_UNLIMITED};
 #else
-    r.back().help = tr("Choose 30, 60, 90 or 120 frames per second. A lower limit can reduce heat and battery use. VSync still controls how frames are displayed on the screen.");
-    static const int presets[] = {30, 60, 90, 120};
+    r.back().help = tr("The most frames a second: left and right change it one at a time, a tap offers the usual ones (15, 20, 30, 60, 90, 120, 144, 240). A lower limit can reduce heat and battery use. VSync still controls how frames are displayed on the screen.");
+    static const int presets[] = {15, 20, 30, 60, 90, 120, 144, 240};
 #endif
     r.back().menu = true;
     Row copy = r.back();
@@ -4271,6 +4385,12 @@ MENU_ENTRY("graphics", 40, rows_graphics_40, reset_graphics_40);
 void rows_graphics_50(std::vector<Row> &r) { add_bool(r, "grass", "Grass", &s.draft.grass, ini("Grass")); }
 void reset_graphics_50() { s.draft.grass = config_defaults().grass; }
 MENU_ENTRY("graphics", 50, rows_graphics_50, reset_graphics_50);
+// [Performance] NearLeaves: the see-through plants at the camera fade away (nvn/vulkan/exec.c near_fs)
+void rows_graphics_55(std::vector<Row> &r) {
+    add_bool(r, "nearleaves", "Fade leaves at the camera", &s.draft.near_leaves, ini("NearLeaves"));
+}
+void reset_graphics_55() { s.draft.near_leaves = config_defaults().near_leaves; }
+MENU_ENTRY("graphics", 55, rows_graphics_55, reset_graphics_55);
 void rows_graphics_60(std::vector<Row> &r) {
     number(r, "volume", "Volume", &s.draft.volume, (int)lo("Volume"), (int)hi("Volume"), 1, ini("Volume"));
     r.back().value = std::to_string(s.draft.volume) + "%";
@@ -5518,20 +5638,21 @@ const char *const TB_TITLES[TB_COUNT] = {"Attacks (A / X)", "Evade (B)", "Guard 
                                          "Crouching fire / coating", "Ammo arrows", "Item bar arrows", "ZL in menus", "ZR in menus",
                                          "Menu pad", "Run with the stick", "Keep guarding while sliding", "Lock-on button", "Floating stick",
                                          "L and R in menus", "D-pad in menus", "Hunter Arts with a controller",
-                                         "Long press hides the controls", "Slide between buttons: both pressed", "Map button: show / hide minimap"};
+                                         "Long press hides the controls", "Slide between buttons: both pressed", "Map button: show / hide minimap",
+                                         "Camera on the right half only"};
 const char *const TB_KEYS[TB_COUNT] = {"ShowAttacks", "ShowDodge", "ShowGuard", "ShowSheathe", "ShowPlus", "ShowMinus", "ShowDpad",
                                        "ShowL", "ShowZL", "ShowZR", "ShowL3", "ShowR3", "ShowStick", "ShowRanged", "ShowFire",
                                        "ShowSecond", "ShowAim", "ShowRangedSpecial", "ShowAmmo", "ShowItemArrows", "ShowMenuZL",
                                        "ShowMenuZR", "ShowMenuPad", "StickRun", "GuardSlide", "ShowLockOn", "FloatingStick",
-                                       "ShowMenuLR", "DpadInMenus", "ArtsWithController", "HoldToHide", "SlideBoth", "ShowMapButton"};
+                                       "ShowMenuLR", "DpadInMenus", "ArtsWithController", "HoldToHide", "SlideBoth", "ShowMapButton", "CameraRightHalf"};
 // (their rows' order: each way of a button by it - keeping the guard by Guard, the run and the floating stick by the stick,
 // the D-pad in menus by the D-pad -, the menu pad before the tabs that go with it; the Hunter Arts' taps with a controller
 // last, a controller's way. The floating stick and the Arts' taps have rows of their own elsewhere: tb_elsewhere)
 const int TB_ORDER[TB_COUNT] = {TB_ATTACKS, TB_DODGE, TB_GUARD, TB_GUARD_SLIDE, TB_SLIDE_BOTH, TB_SHEATHE, TB_PLUS, TB_MINUS, TB_DPAD,
                                 TB_DPAD_MENUS, TB_L, TB_ZL, TB_LOCKON, TB_ZR, TB_L3, TB_R3, TB_STICK, TB_FLOAT_STICK, TB_STICK_RUN,
                                 TB_RANGED, TB_FIRE, TB_SECOND, TB_AIM, TB_RSPECIAL, TB_AMMO, TB_ITEM_ARROWS, TB_MENU_PAD, TB_MENU_LR,
-                                TB_MENU_ZL, TB_MENU_ZR, TB_ARTS_PAD, TB_HOLD_HIDE, TB_MAP_BUTTON};
-static_assert(TB_COUNT == 33, "TB_ORDER: a place for each of the touch settings");
+                                TB_MENU_ZL, TB_MENU_ZR, TB_ARTS_PAD, TB_HOLD_HIDE, TB_MAP_BUTTON, TB_CAM_RIGHT};
+static_assert(TB_COUNT == 34, "TB_ORDER: a place for each of the touch settings");
 int s_combo;  // the combined button being edited
 void touch_button_rows(std::vector<Row> &r) {
     Config &c = s.draft;
@@ -5693,6 +5814,13 @@ void rows_controls_touch_65(std::vector<Row> &r) {
 }
 void reset_controls_touch_65() { s.draft.touch_show[TB_HOLD_HIDE] = config_defaults().touch_show[TB_HOLD_HIDE]; }
 MENU_ENTRY("controls/touch", 65, rows_controls_touch_65, reset_controls_touch_65);
+// (1.0.2, S-CAM, Discord: a missed touch near the stick turned the camera) a drag turns the camera only on the right half
+void rows_controls_touch_66(std::vector<Row> &r) {
+    add_bool(r, "touch.camright", "Camera on the right half only", &s.draft.touch_show[TB_CAM_RIGHT], ini("CameraRightHalf"));
+    r.back().help = tr("On: dragging turns the camera only on the right half of the screen, so a missed touch near the stick doesn't move it. Off: anywhere no control is.");
+}
+void reset_controls_touch_66() { s.draft.touch_show[TB_CAM_RIGHT] = config_defaults().touch_show[TB_CAM_RIGHT]; }
+MENU_ENTRY("controls/touch", 66, rows_controls_touch_66, reset_controls_touch_66);
 MENU_ENTRY("controls/touch", 70, button_images_row);
 // The input group's (S08): the Hunter Arts' taps with a controller on Controls > Controller (MENU.md 3.1); the menu pad's
 // L and R and the D-pad in menus stay in Buttons on the screen
@@ -6024,6 +6152,8 @@ const PhoneHelp PHONE_HELP[] = {
      "Las sombras de cazadores, monstruos y escenario. Apagadas: un poco más rápido en un teléfono débil."},
     {"Grass", "The grass fields of the maps, as the tall grass of the Marshland's area 8. Off: faster where there is a lot of it on a weak phone. The plants that are part of a map's ground stay.",
      "Los pastizales de los mapas, como el pasto alto de la zona 8 del Pantano. Apagado: más rápido donde hay mucho, en un teléfono débil. Las plantas que son parte del suelo del mapa quedan."},
+    {"NearLeaves", "Leaves, ferns and grass right in front of the camera fade away and are not drawn there: with the camera inside a bush, layers of leaves no longer cover the screen and slow the game down. Off: drawn as always.",
+     "Las hojas, los helechos y el pasto justo delante de la cámara se desvanecen y no se dibujan ahí: con la cámara metida en un arbusto, las capas de hojas ya no tapan la pantalla ni hacen ir lento el juego. Apagado: se dibujan como siempre."},
     {"AdrenoFix", "Some Adreno drivers repeat the 3D picture in a grid at a low 3D resolution: Auto keeps 2x MSAA there. If the picture looks dark or flickers, or for more speed, choose Off.",
      "Algunos drivers de Adreno repiten la imagen 3D en grilla con una resolución 3D baja: Auto deja MSAA 2x en ese caso. Si la imagen se ve oscura o parpadea, o para ganar velocidad, elige Off."},
     {"LockOn", "Tap the Lock-on button on the screen (a controller: click the right stick; hold it with Control Type 3, where the click changes the target) and the camera keeps turning to the monster, the one the Target Cam chose or the nearest large one, until you tap it again. The target button changes the monster. Bows and bowguns fire at it from a normal stance; your own aim, crouching fire and the styles' moves are left to you. Turning the camera yourself pauses it for a moment.",

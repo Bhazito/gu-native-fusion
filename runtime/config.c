@@ -70,8 +70,8 @@ _Static_assert(BIND_COMBO15 - BIND_COMBO1 + 1 == TOUCH_COMBOS, "a keybind for ea
 // no hub server or matchmaking key remembered yet; the gyro's aim off, at its usual sensitivity; the effects drawn. The fields
 // after it are zero by default, with no value here: crossplay off, the rewards sent one at a time, as the game does, no
 // smoothing of a drag's turn and no camera shake)
-Config g_config = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag_compensation = 1};
-Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag_compensation = 1}; return c; }
+Config g_config = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag_compensation = 1, .end_wait_hold = 1.0f};
+Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag_compensation = 1, .end_wait_hold = 1.0f}; return c; }
 uint32_t g_render_size[2] = {1920, 1080};
 float g_render_aspect = 16.0f / 9.0f;
 float g_fov_scale = 1.0f;
@@ -106,7 +106,9 @@ static const char DEFAULT_INI[] =
 #ifndef __ANDROID__  // (config_load: below 100, fsr.c's plain scaling with the HUD at the screen's size)
     "; Below 100 the HUD and the text stay sharp: they are drawn at the screen's full resolution over the 3D picture\n"
 #endif
-    "; Between 10 and 100 (any percent; the 3D picture is never smaller than 320x180)\n"
+    "; Between 10 and 200 (any percent; the 3D picture is never smaller than 320x180). Above 100 it is drawn bigger than\n"
+    "; the screen and scaled down to it: smoother edges, for much more GPU and memory; it can lower the FPS, heat the\n"
+    "; device or close the game, at your own risk. FSR and the upscale filter are not used above 100\n"
     "; Default: 100\n"
     "RenderScale = 100\n"
     "\n"
@@ -309,6 +311,15 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "LowEnd = Off\n"
     "\n"
+#ifdef __ANDROID__
+    "; With LowEnd On and the 3D resolution below 100%: the size the HUD and the text are drawn at over the smaller 3D\n"
+    "; picture. Screen: sharp, at the screen's size (up to 720 lines or twice the 3D picture's). 720: at most 720 lines,\n"
+    "; lighter on a weak GPU with a big screen. With3D: in the 3D picture itself, as with LowEnd Off (the lightest, softer\n"
+    "; text). From the next start\n"
+    "; Default: Screen\n"
+    "LowEndHUD = Screen\n"
+    "\n"
+#endif
     "; The shadows of the hunters, monsters and scenery. Off: none, a little faster on a weak GPU\n"
     "; Default: On\n"
     "Shadows = On\n"
@@ -321,6 +332,11 @@ static const char DEFAULT_INI[] =
     "; ground stay). Off: faster where there is a lot of it on a weak GPU\n"
     "; Default: On\n"
     "Grass = On\n"
+    "\n"
+    "; The see-through plants right at the camera (leaves, ferns, grass). On: they fade away there and are not drawn, so\n"
+    "; a bush between the camera and the hunter no longer slows the game down on a weak GPU\n"
+    "; Default: Off\n"
+    "NearLeaves = Off\n"
     "\n"
     "; The game's particle effects: hits, sparks, fire, breath, dust, rain. Off: faster on a weak GPU, but the effects\n"
     "; that warn of a monster's attack go too\n"
@@ -718,6 +734,25 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "FlexCancel = Off\n"
     "\n"
+    "; B while sharpening ends it at once and rolls, as in the newer games (the weapon is sharpened at the stone's last\n"
+    "; stroke: not before it). Off: the whole sharpening, as the game does\n"
+    "; Default: Off\n"
+    "SharpenCancel = Off\n"
+    "\n"
+    "; The rewards screen after a quest doesn't count down: take your time choosing. Off: it counts down, as the game\n"
+    "; does\n"
+    "; Default: Off\n"
+    "RewardsNoTimeLimit = Off\n"
+    "\n"
+    "; Buttons held together to end the wait before the return after a quest (the carving time), as if it had run out.\n"
+    "; Online it ends once every player with the port has held them. ZL+ZR, L+R or Off\n"
+    "; Default: ZL+ZR\n"
+    "EndWait = ZL+ZR\n"
+    "\n"
+    "; How long they are held, in seconds (0.5 to 5), so nobody ends the quest by accident\n"
+    "; Default: 1.0\n"
+    "EndWaitHold = 1.0\n"
+    "\n"
     "[Quest Rewards]\n"
     "; At the end of a quest, choosing Send to the Item Box in the Quest Rewards menu sends every reward at once, through\n"
     "; the game's own steps for each one (what doesn't fit in the box stays in the list, to take or sell). Off: one at a\n"
@@ -1031,7 +1066,7 @@ const ConfigSetting g_settings[] = {
      "Windowed|window,Fullscreen|exclusive|exclusivefullscreen,Borderless|borderless*", NULL, true, ERR_SIZE},
     {"Display", "Resolution", SET_SIZE, F(width), F(height), 0, 0, "Desktop|auto", NULL, true, ERR_SIZE},
     {"Display", "RenderResolution", SET_SIZE, F(render_w), F(render_h), 0, 0, "Auto", NULL, true, ERR_SIZE},
-    {"Display", "RenderScale", SET_INT, F(render_scale), 0, RENDER_SCALE_MIN, 100, NULL, NULL, true, ERR_SIZE},
+    {"Display", "RenderScale", SET_INT, F(render_scale), 0, RENDER_SCALE_MIN, RENDER_SCALE_MAX, NULL, NULL, true, ERR_SIZE},
     {"Display", "UpscaleFilter", SET_CHOICE, F(upscale_sharp), 0, 0, 0, "Smooth|linear|bilinear,Sharp|nearest|point", NULL,
      false, ERR_MISC},
     {"Display", "AspectRatio", SET_ASPECT, F(aspect_ratio), 0, 0.5f, 10.0f, NULL, NULL, true, ERR_ASPECT},
@@ -1077,8 +1112,11 @@ const ConfigSetting g_settings[] = {
 #endif
     {"Performance", "LowEnd", SET_CHOICE, F(low_end), 0, 0, 0, "Off|false|no|0,On|true|yes|1,Toaster|tostadora|2,Brick|ladrillo|3", NULL, true,
      ERR_MISC},
+    {"Performance", "LowEndHUD", SET_CHOICE, F(lowend_hud), 0, 0, 0, "Screen|sharp|full,720|light,With3D|3d|game", NULL, true,
+     ERR_MISC},
     ON_OFF("Performance", "Shadows", shadows, false),
     ON_OFF("Performance", "Grass", grass, false),
+    ON_OFF("Performance", "NearLeaves", near_leaves, false),  // (fix1208)
     ON_OFF("Performance", "Effects", effects, false),
     ON_OFF("Performance", "Bloom", bloom, false),
     {"Performance", "AdrenoFix", SET_CHOICE, F(adreno_fix), 0, 0, 0, "Auto,Off", NULL, true, ERR_MISC},
@@ -1139,6 +1177,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Touch", "ArtsWithController", touch_show[TB_ARTS_PAD], false),
     ON_OFF("Touch", "HoldToHide", touch_show[TB_HOLD_HIDE], false),
     ON_OFF("Touch", "SlideBoth", touch_show[TB_SLIDE_BOTH], false),
+    ON_OFF("Touch", "CameraRightHalf", touch_show[TB_CAM_RIGHT], false),  // (1.0.2, S-CAM)
 #define COMBO(n) {"Touch", "Combo" #n, SET_TEXT, F(touch_combo[n - 1]), sizeof g_config.touch_combo[0], 0, 0, NULL, NULL, false, ERR_MISC}, \
     {"Touch", "Combo" #n "Pad", SET_CHOICE, F(touch_combo_pad[n - 1]), 0, 0, 0, \
      "None,L3,R3,Minus,Guide,Misc,Paddle1,Paddle2,Paddle3,Paddle4,Touchpad", NULL, false, ERR_MISC}
@@ -1216,6 +1255,11 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Discord", "ShowHunter", discord_hunter, false),
     ON_OFF("Bonus Content", "BonusContent", bonus_content, true),
     ON_OFF("Comforts", "FlexCancel", flex_cancel, false),  // (runtime/hle/flexcancel.c reads it as it acts)
+    ON_OFF("Comforts", "SharpenCancel", sharpen_cancel, false),  // (flexcancel.c reads it as it acts too)
+    ON_OFF("Comforts", "RewardsNoTimeLimit", rewards_no_limit, false),  // (runtime/hle/rewards.c reads it as it acts)
+    {"Comforts", "EndWait", SET_CHOICE, F(end_wait), 0, 0, 0, "ZL+ZR|zlzr,L+R|lr,Off|none", NULL, false, ERR_MISC},
+    {"Comforts", "EndWaitHold", SET_FLOAT, F(end_wait_hold), 0, END_WAIT_HOLD_MIN, END_WAIT_HOLD_MAX, NULL, NULL, false,
+     ERR_MISC},  // (runtime/hle/questend.c reads both as it acts)
     {"Audio", "Volume", SET_INT, F(volume), 0, 0, 100, NULL, NULL, false, ERR_MISC},
     ON_OFF("Audio", "MuteInBackground", mute_in_background, false),
     ON_OFF("Audio", "Reverb", reverb, false),
@@ -1663,8 +1707,15 @@ static void fit_aspect(int w, int h, float aspect, int *rw, int *rh) {
 // fsr.c vk_fsr_init: at the screen's size up to 720 lines or twice the 3D's, whichever is more. At a 2712x1220 screen's
 // whole size it drew 9 times the pixels of the 3D at 33%, and a phone with an Adreno 710 was slower with LowEnd than
 // without; Toaster: at most TOASTER_HUD_LINES, for the HUD, the game's last draw and the window's copy)
+// (fix1208) LowEndHUD: 720, at most 720 lines (Toaster's cap stays where lower); With3D, no HUD picture of its own: the
+// HUD is drawn into the 3D picture as without Low-end mode, and the whole frame is scaled up as it is shown (no pass)
 static void lowend_hud(int h, int tw, int th, float aspect) {
+    if (g_config.lowend_hud == LOWEND_HUD_3D) {
+        LOG("[lowend] LowEndHUD With3D: the HUD in the %d-line 3D picture, as without Low-end mode\n", h);
+        return;
+    }
     int ow, oh, cap = g_config.low_end >= LOW_END_TOASTER ? TOASTER_HUD_LINES : h * 2 > 720 ? h * 2 : 720;
+    if (g_config.lowend_hud == LOWEND_HUD_720 && cap > 720) cap = 720;
     if (th > cap) fit_aspect(tw * cap / th, cap, aspect, &ow, &oh);
     else fit_aspect(tw, th, aspect, &ow, &oh);
     g_fsr_output[0] = (uint32_t)ow, g_fsr_output[1] = (uint32_t)oh;
@@ -1843,9 +1894,10 @@ void config_load(void) {
     if ((e = getenv("MHGU_LOWEND"))) g_config.low_end = atoi(e) < 0 ? 0 : atoi(e) > LOW_END_BRICK ? LOW_END_BRICK : atoi(e);
     if ((e = getenv("MHGU_BLOOM"))) g_config.bloom = atoi(e) != 0, config_live_test(&g_config);
     if ((e = getenv("MHGU_GRASS"))) g_config.grass = atoi(e) != 0, config_live_test(&g_config);
+    if ((e = getenv("MHGU_NEARLEAVES"))) g_config.near_leaves = atoi(e) != 0, config_live_test(&g_config);  // (tests)
     if ((e = getenv("MHGU_EFFECTS"))) g_config.effects = atoi(e) != 0, config_live_test(&g_config);
     if ((e = getenv("MHGU_FPS_LIMIT")) && atoi(e) >= FPS_MIN && atoi(e) <= FPS_MAX) g_config.fps = atoi(e), config_live_test(&g_config);
-    if ((e = getenv("MHGU_SCALE")) && atoi(e) >= 10 && atoi(e) <= 100) g_config.render_scale = atoi(e);
+    if ((e = getenv("MHGU_SCALE")) && atoi(e) >= 10 && atoi(e) <= RENDER_SCALE_MAX) g_config.render_scale = atoi(e);
     if ((e = getenv("MHGU_SHADOWS"))) g_config.shadows = atoi(e) != 0, config_live_test(&g_config);
     if ((e = getenv("MHGU_FSR"))) g_config.fsr = atoi(e) != 0;  // (test runs: MHGU_FSR=0|1, MHGU_FSR_QUALITY=quality...)
 #ifdef __ANDROID__
@@ -1894,6 +1946,12 @@ void config_load(void) {
             LOG("[config] RenderScale %d%% would be below 320x180: using %d%%\n", g_config.render_scale, s);
         }
         fit_aspect(tw * s / 100, th * s / 100, aspect, &w, &h);
+        if (w > RENDER_SIDE_MAX || h > RENDER_SIDE_MAX) {  // (1.0.2: above 100%, never past what a GPU's images allow)
+            int sw = w, sh = h;
+            fit_aspect(w > h ? RENDER_SIDE_MAX : RENDER_SIDE_MAX * w / h, w > h ? RENDER_SIDE_MAX * h / w : RENDER_SIDE_MAX,
+                       aspect, &w, &h);
+            LOG("[config] RenderScale %d%% would be %dx%d, more than %d a side: using %dx%d\n", s, sw, sh, RENDER_SIDE_MAX, w, h);
+        }
 #ifdef __ANDROID__
         // (a 3D picture a few lines under 720 is 720 lines tall instead, the game's own HUD canvas height: 66% of a
         // 1080-line screen gave 1582x712, and an Adreno on a Vulkan 1.1 driver got AdrenoFix's 2x MSAA for those 8 lines
@@ -1906,6 +1964,8 @@ void config_load(void) {
         }
 #endif
         if (s < 100) LOG("[config] RenderScale %d%%: the 3D picture at %dx%d (screen %dx%d)\n", s, w, h, tw, th);
+        if (s > 100)  // (the whole frame drawn bigger and scaled down as it is shown; no HUD of its own, FSR or filter)
+            LOG("[config] RenderScale %d%%: the picture at %dx%d, scaled down to the screen %dx%d (above 100%%: the player's own risk)\n", s, w, h, tw, th);
 #ifdef __ANDROID__
         if (g_config.low_end && !g_config.fsr && s < 100) lowend_hud(h, tw, th, aspect);
 #else
@@ -1928,9 +1988,13 @@ void config_load(void) {
     } else {
         int rw = g_config.render_w, rh = g_config.render_h;
 #ifdef __ANDROID__
-        // (a phone's exact size, the menu's 3D resolution "Exact size": 320x180 to the screen's own)
-        rw = rw < 320 ? 320 : rw > tw ? tw : rw;
-        rh = rh < 180 ? 180 : rh > th ? th : rh;
+        // (a phone's exact size, the menu's 3D resolution "Exact size": 320x180 to the screen's own; 1.0.2, S11: to twice it,
+        // RenderScale's 200%)
+        int mw = tw * RENDER_SCALE_MAX / 100, mh = th * RENDER_SCALE_MAX / 100;
+        if (mw > RENDER_SIDE_MAX) mw = RENDER_SIDE_MAX;
+        if (mh > RENDER_SIDE_MAX) mh = RENDER_SIDE_MAX;
+        rw = rw < 320 ? 320 : rw > mw ? mw : rw;
+        rh = rh < 180 ? 180 : rh > mh ? mh : rh;
 #endif
         fit_aspect(rw, rh, aspect, &w, &h);
         if (w != g_config.render_w || h != g_config.render_h)
