@@ -55,11 +55,11 @@ enum {
 enum { TB_ATTACKS, TB_DODGE, TB_GUARD, TB_SHEATHE, TB_PLUS, TB_MINUS, TB_DPAD, TB_L, TB_ZL, TB_ZR, TB_L3, TB_R3, TB_STICK,
        TB_RANGED, TB_FIRE, TB_SECOND, TB_AIM, TB_RSPECIAL, TB_AMMO, TB_ITEM_ARROWS, TB_MENU_ZL, TB_MENU_ZR, TB_MENU_PAD,
        TB_STICK_RUN, TB_GUARD_SLIDE, TB_LOCKON, TB_FLOAT_STICK, TB_MENU_LR, TB_DPAD_MENUS, TB_ARTS_PAD, TB_HOLD_HIDE,
-       TB_SLIDE_BOTH, TB_MAP_BUTTON, TB_COUNT };
+       TB_SLIDE_BOTH, TB_MAP_BUTTON, TB_CAM_RIGHT, TB_COUNT };
 // (the item bar's arrows on by default, as in the MH4U port; the Lock-on button too; the floating stick off; the menu
 // pad's L and R and the Hunter Arts' taps with a controller as up to 0.1.9.3, the D-pad in menus off: the menu pad takes
 // its place, as then; the long press that hides the controls on, and a slide between buttons off)
-#define TOUCH_SHOW_DEFAULT {1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1}
+#define TOUCH_SHOW_DEFAULT {1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0}
 #define TOUCH_COMBOS 15
 // a controller's buttons a combined button can be on (the less used ones)
 enum { PADB_NONE, PADB_L3, PADB_R3, PADB_MINUS, PADB_GUIDE, PADB_MISC, PADB_PADDLE1, PADB_PADDLE2, PADB_PADDLE3, PADB_PADDLE4,
@@ -248,9 +248,21 @@ typedef struct {
     int radial_size;           // [Hunting Aids] ItemRadialSize: its size, percent (50..200); 0 is the default, 100
     int item_bar_hud;          // [Hunting Aids] ItemBarHud: the item bar drawn as Wilds' (0 off, the default; not for a bow or a bowgun)
     int near_leaves;           // [Performance] NearLeaves: the see-through plants right at the camera fade away (nvn/vulkan/exec.c near_fs); 0 default
+    // The comforts of the MT ports (1.0.2.6), off by default (0: nothing in CONFIG_DEFAULT_VALUES) but the end of the wait: ZL+ZR (0) held 1 s
+    int sharpen_cancel;       // [Comforts] SharpenCancel: B ends the sharpening, and rolls (runtime/hle/flexcancel.c)
+    int rewards_no_limit;     // [Comforts] RewardsNoTimeLimit: the rewards screen doesn't count down (runtime/hle/rewards.c)
+    int end_wait;             // [Comforts] EndWait: END_WAIT_* (runtime/hle/questend.c), the buttons held to end the wait after a quest
+    float end_wait_hold;      // [Comforts] EndWaitHold: seconds they are held (END_WAIT_HOLD_MIN..MAX); 1.0 by default (config.c)
+    int lowend_hud;            // [Performance] LowEndHUD: LOWEND_HUD_* (config.c lowend_hud), the HUD's size over the smaller 3D picture; 0 Screen
     int keep_weapon_hud;       // [Hunting Aids] KeepWeaponHud: the game's own sharpness and weapon gauges stay (a mod's weapon HUD shows); off by default
     int map_hud;               // [Hunting Aids] MapHud: the quest's map drawn as Wilds' round minimap, in the game's map place (0 off, the default)
 } Config;
+// [Performance] LowEndHUD: Screen, the HUD at the screen's size up to 720 lines or twice the 3D picture's (as before); 720, at most 720
+// lines; With3D, in the 3D picture itself, as without Low-end mode
+enum { LOWEND_HUD_SCREEN, LOWEND_HUD_720, LOWEND_HUD_3D };
+enum { END_WAIT_ZL_ZR, END_WAIT_L_R, END_WAIT_OFF };
+#define END_WAIT_HOLD_MIN 0.5f
+#define END_WAIT_HOLD_MAX 5.0f
 // The crossplay settings as the network threads read them (config_live_crossplay)
 typedef struct {
     int mode;  // XPLAY_*
@@ -271,6 +283,10 @@ void config_combo_text(uint32_t mask, char *out, size_t size);  // and back
 #define LDN_SERVERS {LDN_DEFAULT_SERVER}
 #define RENDER_SCALE_MIN 10  // [Display] RenderScale's least: any percent from it to 100 (the menu's 3D resolution; config.c
                              // keeps the 3D picture 320x180 at least)
+#define RENDER_SCALE_MAX 200  // ...and its most (1.0.2, S11): above 100 the 3D picture, its HUD in it, is drawn bigger than
+                              // the screen and scaled down to it as it is shown (supersampling), at the player's own risk:
+                              // GPU and memory 4 times 100%'s at 200. Never more than RENDER_SIDE_MAX a side (config.c)
+#define RENDER_SIDE_MAX 8192
 #define LOW_END_SCALE 40  // what the menu's Low-end mode sets: RenderScale, FPS
 #define LOW_END_FPS 30
 // [Performance] FPS: the most a phone takes; a desktop also takes more, up to FPS_UNLIMITED ("Unlimited" in the file
@@ -281,7 +297,7 @@ void config_combo_text(uint32_t mask, char *out, size_t size);  // and back
 #define FPS_PHONE_MAX 240
 #define FPS_UNLIMITED 1000
 #ifdef __ANDROID__
-#define FPS_MAX 120
+#define FPS_MAX FPS_PHONE_MAX
 #else
 #define FPS_MAX FPS_UNLIMITED
 #endif
@@ -421,6 +437,9 @@ int config_live_effects(void);          // [Performance] Effects
 int config_live_reverb(void);           // [Audio] Reverb
 int config_live_send_all_rewards(void); // [Quest Rewards] SendAllRewards (runtime/hle/rewards.c)
 int config_live_gather_all(void);       // [Gathering] GatherAll (runtime/hle/gather.c)
+int config_live_rewards_no_limit(void); // [Comforts] RewardsNoTimeLimit (runtime/hle/rewards.c)
+int config_live_end_wait(void);         // [Comforts] EndWait: END_WAIT_* (runtime/hle/questend.c)
+float config_live_end_wait_hold(void);  // [Comforts] EndWaitHold, seconds (runtime/hle/questend.c)
 int config_live_ps1_filter(void);       // [Graphics] PS1Filter (nvn/vulkan/exec.c, ps1.c, fsr.c)
 int config_live_reshade_hud_protect(void); // [Graphics] ReShadeHUDProtect (nvn/vulkan/exec.c)
 void config_ps1_test(int on);

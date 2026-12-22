@@ -835,6 +835,7 @@ static void *station_thread(void *arg) {
             bool hit_message = hitsync_aux_received(buf, (uint32_t)n);
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
+            questend_aux_received(buf, (uint32_t)n);
             bool chat_relay = chat_aux_received(buf, (uint32_t)n);  // invalid signed chat is not relayed
             bool relay = ((uint8_t *)buf)[0] == 0xE7u ? hit_message : chat_relay;
             if (relay)
@@ -1508,6 +1509,7 @@ static void *uplink_thread(void *arg) {
             hitsync_aux_received(buf, (uint32_t)n);
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
+            questend_aux_received(buf, (uint32_t)n);
             chat_aux_received(buf, (uint32_t)n);
         }
     }

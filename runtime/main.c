@@ -84,6 +84,7 @@ static void boot(const char *root) {
     gather_init();   // ([Gathering] GatherAll: runtime/hle/gather.c)
     flexcancel_init();  // ([Comforts] FlexCancel: moving or another action ends the flex: runtime/hle/flexcancel.c)
     rewards_init();  // ([Quest Rewards] SendAllRewards: every reward to the item box at once: runtime/hle/rewards.c)
+    questend_init();  // ([Comforts] EndWait: the wait after a quest ended with ZL+ZR held: runtime/hle/questend.c)
     lanmode_init();  // (crossplay research, MHGU_NET_LAN: the engine's own LAN driver: runtime/net/lanmode.c)
     xtrace_init();   // (crossplay research, MHGU_XTRACE: runtime/net/xtrace.c)
     xpia_init();     // (crossplay, MHGU_XPLAY: runtime/net/xpia.c)
