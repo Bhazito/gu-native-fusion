@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- Mods (Definitive Edition and other code mods), from morerokk f8d96a16, 9feec747, a08fbae0: a patched function calling another patched one now runs the port's hook on it (Village quests in the Hub went all on the 7-star board); a plugin's hook inside a function plus another at its entry no longer recurses until the stack runs out at startup; room for 2048 hooks and 2048 code ranges (it was 1024: a full table failed silently, now logged as [interp]); the Hub counter no longer adds a Village quest while the quest list is still loading. Not tested with the mod here.
 - From morerokk: tall grass (Marshlands) no longer shades the blades hidden behind the front one in the main pass (the shadow pass already wrote their depth); same picture, less GPU work. Not tested in game.
 - Touch controls: the Rise skin is gone, every control draws its own look (bronze and gold; Hunter: wine and yellow). New "Interface colour" (System > This menu: Default / Blue / Green / Crimson / Violet / Silver) tints the menu and the touch controls.
 - From morerokk: SGSR 2 upscaler (Android, Upscaler row: FSR 3.1 / SGSR 2; works on Vulkan 1.1 such as Mali; needs a restart; falls back to plain scaling if it cannot start) and the game's FXAA written by hand (only when FXAA is on). Not tested in game.
