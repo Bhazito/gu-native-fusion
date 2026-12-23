@@ -6396,6 +6396,42 @@ static uint64_t prog_fs_hash(Prog *p) {
     if (!p->chash[1]) p->chash[1] = code_hash(p->code[1], p->cmax[1], 1);
     return p->chash[1];
 }
+// Tall grass (Marshlands area 8): drawn twice a frame, into the shadow pass and then the main pass, both with depth
+// writes and a cut-out (discard / sample mask). Writing depth with a cut-out keeps the GPU from testing depth before
+// shading, so every blade behind the front one is shaded too. The shadow pass already wrote the same blades' depth, so
+// the main pass's draw of geometry the shadow pass drew this frame, into the same depth target, leaves its depth writes
+// out: hidden blades are dropped before shading (morerokk 5abbcbeb; the picture is the same). Matched per draw.
+#define GRASS_MAIN_FS 0x6451e52f4661b1b0ull
+#define GRASS_SHADOW_FS 0x56d0c2e7b8b9e1f8ull
+static struct { uint64_t key; uint32_t n; } grass_laid[64];
+static int grass_nlaid;
+static uint64_t grass_frame;
+static uint64_t grass_key(const CmdRec *r, bool indexed) {
+    uint64_t k = indexed ? r->x[3] * 0x9E3779B97F4A7C15ull + r->x[4] : r->x[1];
+    k = (k ^ r->x[2]) * 0x9E3779B97F4A7C15ull;
+    k = (k ^ st.vbuf[0].addr) * 0x9E3779B97F4A7C15ull;
+    return k ^ (uint64_t)(uintptr_t)st.rt.depth;
+}
+static int grass_find(uint64_t key) {
+    if (grass_frame != g_present_count) grass_frame = g_present_count, grass_nlaid = 0;
+    int i = 0;
+    while (i < grass_nlaid && grass_laid[i].key != key) i++;
+    return i;
+}
+static void grass_shadow_drawn(const CmdRec *r, bool indexed, uint64_t fs_hash) {
+    if (fs_hash != GRASS_SHADOW_FS) return;
+    uint64_t key = grass_key(r, indexed);
+    int i = grass_find(key);
+    if (i == grass_nlaid && grass_nlaid < 64) { grass_laid[grass_nlaid].key = key; grass_laid[grass_nlaid].n = 0; grass_nlaid++; }
+    if (i < grass_nlaid) grass_laid[i].n++;
+}
+static bool grass_depth_laid(const CmdRec *r, bool indexed, uint64_t fs_hash) {
+    if (fs_hash != GRASS_MAIN_FS) return false;
+    int i = grass_find(grass_key(r, indexed));
+    if (i == grass_nlaid || !grass_laid[i].n) return false;
+    grass_laid[i].n--;
+    return true;
+}
 
 // FXAA 3.11 (FXAAMode = 3_11): the game's FXAA pass draws shaders.c "fxaa.frag" instead, from the same input into the
 // same target. False: not possible, the game's own pass draws.
@@ -8113,6 +8149,7 @@ static void draw(CmdRec *r, bool indexed) {
 
     // ---- pipeline
     PipeKey k = pipe_key(pr, mode, native, topo, vkey.flip_y);
+    if (k.depth_write && grass_depth_laid(r, indexed, prog_fs_hash(pr))) k.depth_write = false;  // (tall grass, above)
     // (3D models drawn over the finished picture, without MSAA: from the next frame on, for as long as they are drawn,
     // the player's anti-aliasing for them: ms_expand, models_fxaa_end)
     if (k.depth_write) {
@@ -8412,6 +8449,7 @@ static void draw(CmdRec *r, bool indexed) {
     text_outline(cb, &k, pr, use_index, count, icount, inst, first, base_vertex, base_inst);
     if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
     else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
+    if (k.depth_write) grass_shadow_drawn(r, indexed, prog_fs_hash(pr));  // (tall grass: its main pass, grass_depth_laid)
 
     /* Keep only a depth-tested colour target that represents the game's full 3D picture.
        A later HUD/presentation state may unbind DEPTH before backend_present(). */

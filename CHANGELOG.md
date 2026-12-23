@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- From morerokk: tall grass (Marshlands) no longer shades the blades hidden behind the front one in the main pass (the shadow pass already wrote their depth); same picture, less GPU work. Not tested in game.
 - Touch controls: the Rise skin is gone, every control draws its own look (bronze and gold; Hunter: wine and yellow). New "Interface colour" (System > This menu: Default / Blue / Green / Crimson / Violet / Silver) tints the menu and the touch controls.
 - From morerokk: SGSR 2 upscaler (Android, Upscaler row: FSR 3.1 / SGSR 2; works on Vulkan 1.1 such as Mali; needs a restart; falls back to plain scaling if it cannot start) and the game's FXAA written by hand (only when FXAA is on). Not tested in game.
 
