@@ -1440,7 +1440,9 @@ uint32_t interp_exec(Cpu *c, uint32_t pc, uint32_t w, int *link) {
 }
 
 // ================================================================ running interpreted functions
-#define MAX_RANGES 1024
+// One per interpreted function at most (dispatch.c MAX_INTERP_FNS, 1024) - neighbours merge - plus the stubs, Forge's
+// stubs, plugins' and subsdks' code and cheats' code caves: a full table is FATAL, so it has room to spare.
+#define MAX_RANGES 2048
 static struct { uint32_t lo, hi; } ranges[MAX_RANGES];
 static volatile int nranges;
 static pthread_mutex_t range_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1506,6 +1508,18 @@ static uint32_t code_word(uint32_t pc) {
         fnhook_entry_word(pc, &w))
         return w;
     return LD32(pc);
+}
+
+// A call, or a jump from outside the function, to a hooked function's entry (fnhook_set) runs the hook as it does from
+// recompiled code: through rt_dispatch, not on in this run, even when the function is interpreted too. Without this a
+// mod's patched function calling another patched one skipped the port's hook on it (#522: Definitive Edition patches
+// both 0x5ba8fc and 0x5bb318, and Village quests at the Hub all went on the 7-star board). from: the branch's own
+// address (0: not known, an indirect jump: a call). A loop back to the function's first instruction is not a call.
+// at: the block that branched (a stub's block ends at its jump, unchained).
+static bool hooked_entry(uint32_t next, int link, uint32_t from, uint32_t at) {
+    if (next >= HLE_BASE || !((g_fnhook[next >> 5] >> ((next >> 2) & 7)) & 1) || !fnhook_diverts(next, at)) return false;
+    uint32_t end;
+    return link || !from || dispatch_function_at(from, &end) != next;
 }
 
 // Calls out of the interpreted code run the callee through rt_dispatch (recompiled code returns by returning, not
@@ -1999,7 +2013,7 @@ static void interp_run_inner(Cpu *c) {
                 continue;
             }
         }
-        if (interp_owns(next)) {
+        if (interp_owns(next) && !hooked_entry(next, link, pc, pc)) {
             pc = next;
             if (b) {  // link b to the block at next (unless finding it dropped the blocks)
                 uint32_t epoch = t_blocks->epoch;
