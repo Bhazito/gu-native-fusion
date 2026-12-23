@@ -691,8 +691,68 @@ void hunt_note_file(const char *path) {
     g_map_file = map, g_map_file_ns = plat_now_ns();
     if (area >= 0) g_map_area_file = area;
 }
+// Where the hunter lies on an area's picture is his place within the area's box. A box only grown by walking puts him in the middle of the picture
+// on arrival and shifts him as it grows, so each area starts from the extent seen in the logs ([mappos]: the entrance to the exit and what lay in
+// between) and from what earlier plays learned (mhgu-mapbox.txt next to the settings file: the boxes, saved when they grow).
+static const struct { int8_t map, area; int16_t x0, x1, z0, z1; } MAP_SEED[] = {  // (the game's units; east, south)
+    {1, 0, 700, 2260, -1520, 800},   {1, 1, -150, 4820, 1820, 3990}, {1, 2, -3460, 4720, -2310, 470},
+    {1, 4, -2950, 180, -3720, 1030}, {9, 0, -740, 1300, -1300, 470}, {9, 1, -1990, 3410, -2100, 4280},
+};
+static float g_box[100][16][4];  // per map and area: min/max of the east and south seen (the game's positions are each area's own)
+static bool g_box_ready, g_box_dirty;
+static uint64_t g_box_saved_ns;
+static float g_box_saved[100][16][4];
+static bool box_file(char *path, size_t n) {
+    char ini[512];
+    config_path(ini, sizeof ini);
+    const char *slash = strrchr(ini, '/');
+    if (!slash) slash = strrchr(ini, '\\');
+    size_t dir = slash ? (size_t)(slash - ini) + 1 : 0;
+    if (dir + 20 >= n) return false;
+    memcpy(path, ini, dir);
+    strcpy(path + dir, "mhgu-mapbox.txt");
+    return true;
+}
+static void box_load(void) {
+    g_box_ready = true;
+    for (size_t i = 0; i < sizeof MAP_SEED / sizeof MAP_SEED[0]; i++) {
+        float *b = g_box[MAP_SEED[i].map][MAP_SEED[i].area];
+        b[0] = MAP_SEED[i].x0, b[1] = MAP_SEED[i].x1, b[2] = MAP_SEED[i].z0, b[3] = MAP_SEED[i].z1;
+    }
+    char path[640];
+    FILE *f = box_file(path, sizeof path) ? fopen(path, "r") : NULL;
+    if (f) {
+        int m, a, n = 0;
+        float x0, x1, z0, z1;
+        while (fscanf(f, "%d %d %f %f %f %f", &m, &a, &x0, &x1, &z0, &z1) == 6) {
+            if (m < 0 || m >= 100 || a < 0 || a >= 16 || !(x1 >= x0 && z1 >= z0) || x1 - x0 > 20000.f || z1 - z0 > 20000.f) continue;
+            float *b = g_box[m][a];  // (the saved one only widens a seed: a box never shrinks)
+            if (b[0] == 0.f && b[1] == 0.f && b[2] == 0.f && b[3] == 0.f) b[0] = x0, b[1] = x1, b[2] = z0, b[3] = z1;
+            else b[0] = fminf(b[0], x0), b[1] = fmaxf(b[1], x1), b[2] = fminf(b[2], z0), b[3] = fmaxf(b[3], z1);
+            n++;
+        }
+        fclose(f);
+        LOG("[mappos] %d saved area boxes read from %s\n", n, path);
+    }
+    memcpy(g_box_saved, g_box, sizeof g_box);
+}
+static void box_save(uint64_t now) {
+    if (!g_box_dirty || now < g_box_saved_ns + 30000000000ull) return;
+    g_box_dirty = false, g_box_saved_ns = now;
+    char path[640];
+    FILE *f = box_file(path, sizeof path) ? fopen(path, "w") : NULL;
+    if (!f) return;
+    for (int m = 0; m < 100; m++)
+        for (int a = 0; a < 16; a++) {
+            const float *b = g_box[m][a];
+            if (b[0] != 0.f || b[1] != 0.f || b[2] != 0.f || b[3] != 0.f) fprintf(f, "%d %d %.0f %.0f %.0f %.0f\n", m, a, b[0], b[1], b[2], b[3]);
+        }
+    fclose(f);
+    memcpy(g_box_saved, g_box, sizeof g_box);
+}
 static void map_update(HuntView *v, uint64_t now) {
-    static float box_[100][16][4];  // per map and area: min/max of the east and south seen (the game's positions are each area's own)
+    if (!g_box_ready) box_load();
+    float(*box_)[16][4] = g_box;
     static float px, pz, dir_x, dir_z, heading;
     static uint64_t log_next, combat_until;
     memset(&v->map, 0, sizeof v->map);
@@ -716,7 +776,10 @@ static void map_update(HuntView *v, uint64_t now) {
     const int ar = cur_area >= 0 && cur_area < 16 ? cur_area : 0;
     float *b = box_[g_map_file][ar];
     if (b[0] == 0.f && b[1] == 0.f && b[2] == 0.f && b[3] == 0.f) b[0] = b[1] = e, b[2] = b[3] = so;
+    float was[4] = {b[0], b[1], b[2], b[3]};
     b[0] = fminf(b[0], e), b[1] = fmaxf(b[1], e), b[2] = fminf(b[2], so), b[3] = fmaxf(b[3], so);
+    if (b[0] < was[0] - 40.f || b[1] > was[1] + 40.f || b[2] < was[2] - 40.f || b[3] > was[3] + 40.f) g_box_dirty = true;  // (grown enough to keep)
+    box_save(now);
     const float dx = e - px, dz = so - pz;
     if (dx * dx + dz * dz > 4.0f) {  // (moved: the direction he walks, smoothed)
         dir_x += (dx - dir_x) * .35f, dir_z += (dz - dir_z) * .35f;
@@ -724,7 +787,7 @@ static void map_update(HuntView *v, uint64_t now) {
         px = e, pz = so;
     }
     float cx = (b[0] + b[1]) * .5f, cz = (b[2] + b[3]) * .5f;
-    float sx = fmaxf(b[1] - b[0], MAP_MIN_SPAN), sz = fmaxf(b[3] - b[2], MAP_MIN_SPAN);
+    float sx = fmaxf((b[1] - b[0]) * 1.08f, MAP_MIN_SPAN), sz = fmaxf((b[3] - b[2]) * 1.08f, MAP_MIN_SPAN);  // (a little margin: not on the picture's edge)
     bool fight = false;
     for (int i = 0; i < v->nbar; i++) fight = fight || (v->bar[i].here && (v->bar[i].state & HUNT_ST_RAGE));
     if (fight || v->nnum) combat_until = now + 8000000000ull;
