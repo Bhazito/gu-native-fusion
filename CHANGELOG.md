@@ -1,5 +1,7 @@
 ## Unreleased (HUD)
 
+- App icon: the paw now has curved ivory claws on its four toes.
+- Hunter HUD clock: put your own picture inside the clock's ring. Save a PNG (8-bit, not interlaced) as mhgu-clock.png next to the settings file (or as nativeNX/image/Picture 1.png in the game's folder); the picture is cropped to a circle, the ring keeps running out and the time shows under it. Own PNG reader (runtime/user_png.h); nothing of anyone's art is in the repository.
 - New app icon: a gold Palico paw in a bronze ring over leather with deep red claw cuts (own artwork, drawn for this project; adaptive and legacy launcher icons).
 - Hunter HUD, health and stamina set to the reference video: three wave strands whose swing breathes and whose wavelength swells and tightens, rising from nothing at the emblem, with a soft fill to the axis; the emblem redrawn (bronze ring, cream spiral, five pips that light with the health, chevron and tick, arc, bracket with diamond, hooked flourish); the stamina mark is five diamonds in a V that light with the stamina, with its own chevron, bracket and flourish. Not tested in game.
 - Item icon colours: a one-time scan of the game's memory for its own colour table (log lines [iconcol]) so the radial and bar can use the game's colours instead of a copy.

@@ -21,6 +21,7 @@ extern "C" volatile float g_radial_cx, g_radial_cy, g_radial_fx, g_radial_fy;
 #include "logwriter.h"
 #include "perfstats.h"
 #include "touch.h"
+#include "user_png.h"
 
 extern "C" uint64_t plat_now_ns(void);
 extern "C" const char *romfs_host_path(const char *rpath);
@@ -971,6 +972,52 @@ void weapon_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float u, 
     }
 }
 
+// The player's own picture for the clock: mhgu-clock.png next to the settings file, else nativeNX/image/Picture 1.png in the game's
+// folder. Read once (the player's file, never part of this repository); null when there is none or it cannot be read.
+static ImTextureData *user_clock_picture() {
+    static bool tried = false;
+    static ImTextureData *tex = nullptr;
+    if (tried) return tex;
+    tried = true;
+    char path[600] = "";
+    FILE *f = nullptr;
+    {
+        char ini[512];
+        config_path(ini, sizeof ini);
+        const char *sl = strrchr(ini, '/');
+        if (!sl) sl = strrchr(ini, '\\');
+        const size_t dir = sl ? (size_t)(sl - ini) + 1 : 0;
+        if (dir + 20 < sizeof path) {
+            memcpy(path, ini, dir);
+            strcpy(path + dir, "mhgu-clock.png");
+            f = fopen(path, "rb");
+        }
+    }
+    if (!f) {
+        const char *host = romfs_host_path("nativeNX/image/Picture 1.png");
+        if (host) f = fopen(host, "rb");
+    }
+    if (!f) return nullptr;
+    std::vector<uint8_t> raw, px;
+    uint8_t buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && raw.size() < (24u << 20)) raw.insert(raw.end(), buf, buf + n);
+    fclose(f);
+    int w = 0, h = 0;
+    if (!userpng::decode(raw.data(), raw.size(), px, w, h)) {
+        rt_logf("[hunt] clock picture: not a PNG this reader handles (8-bit, not interlaced)\n");
+        return nullptr;
+    }
+    ImTextureData *t = IM_NEW(ImTextureData)();
+    t->Create(ImTextureFormat_RGBA32, w, h);
+    t->UseColors = true;
+    memcpy(t->Pixels, px.data(), px.size());
+    ImGui::RegisterUserTexture(t);
+    tex = t;
+    rt_logf("[hunt] clock picture: %dx%d\n", w, h);
+    return tex;
+}
+
 // (x, y): the emblem's middle; len: the health line's length; (kgx, kgy): the top left of the gauges' part (the sharpness's place)
 static void wilds_clock(ImDrawList *dl, float cx, float cy, float r, float left, float total) {
     const float fr = total > 0 ? std::clamp(left / total, 0.f, 1.f) : 1.f;
@@ -983,7 +1030,19 @@ static void wilds_clock(ImDrawList *dl, float cx, float cy, float r, float left,
     dl->PathArcTo(ImVec2(cx, cy), r * .8f, a0, a0 + 6.2832f * fr, 48);
     dl->PathStroke(low ? IM_COL32(255, 110, 80, 230) : IM_COL32(200, 190, 140, 230), 0, r * .12f);
     char t[16]; snprintf(t, sizeof t, "%02d:%02d", mm, ss);
-    ImFont *font = ImGui::GetFont(); const float fs = r * .56f;
+    ImFont *font = ImGui::GetFont();
+    if (ImTextureData *pic = user_clock_picture()) {  // the player's own picture inside the ring, the time under it
+        const float ir = r * .70f, W = (float)pic->Width, H = (float)pic->Height, m = std::min(W, H);
+        const ImVec2 uv0((W - m) / 2 / W, (H - m) / 2 / H), uv1((W + m) / 2 / W, (H + m) / 2 / H);  // (the middle square)
+        dl->AddImageRounded(pic->GetTexRef(), ImVec2(cx - ir, cy - ir), ImVec2(cx + ir, cy + ir), uv0, uv1, IM_COL32(255, 255, 255, 255), ir);
+        const float fs = r * .34f;
+        const ImVec2 ts = font->CalcTextSizeA(fs, 1e9f, 0.f, t);
+        const ImVec2 q(cx - ts.x / 2, cy + r * .62f - ts.y / 2);
+        dl->AddRectFilled(ImVec2(q.x - fs * .3f, q.y - fs * .08f), ImVec2(q.x + ts.x + fs * .3f, q.y + ts.y + fs * .08f), IM_COL32(8, 10, 10, 190), fs * .3f);
+        dl->AddText(font, fs, q, ink, t);
+        return;
+    }
+    const float fs = r * .56f;
     ImVec2 ts = font->CalcTextSizeA(fs, 1e9f, 0.f, t);
     dl->AddText(font, fs, ImVec2(cx - ts.x / 2 + 1, cy - ts.y / 2 + 1), IM_COL32(0, 0, 0, 200), t);
     dl->AddText(font, fs, ImVec2(cx - ts.x / 2, cy - ts.y / 2), ink, t);
