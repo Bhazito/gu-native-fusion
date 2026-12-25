@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- New app icon: a gold Palico paw in a bronze ring over leather with deep red claw cuts (own artwork, drawn for this project; adaptive and legacy launcher icons).
 - Hunter HUD, health and stamina set to the reference video: three wave strands whose swing breathes and whose wavelength swells and tightens, rising from nothing at the emblem, with a soft fill to the axis; the emblem redrawn (bronze ring, cream spiral, five pips that light with the health, chevron and tick, arc, bracket with diamond, hooked flourish); the stamina mark is five diamonds in a V that light with the stamina, with its own chevron, bracket and flourish. Not tested in game.
 - Item icon colours: a one-time scan of the game's memory for its own colour table (log lines [iconcol]) so the radial and bar can use the game's colours instead of a copy.
 - Item bar and radial: the icons' colours now follow the game's own bar (colour 2 orange, 3 lavender read off a recording; the other numbers are estimates) instead of an arbitrary hue ramp.
