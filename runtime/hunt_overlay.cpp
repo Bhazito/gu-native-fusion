@@ -1500,15 +1500,19 @@ bool hud_button(ImDrawList *dl, ImVec2 c, float h, int which, float a) {
 }
 
 // a small picture for an item: the game's own icon when its files are there, else a flask with the icon's colour (a whetstone: a slanted stone)
+// The item's colour number (itemData.itm +17) as the game's own bar tints its icon. 2 and 3 are read off the game's bar in a recording
+// (orange, lavender); the rest are placed in the same family and are corrected the same way when a recording shows them.
+static const uint8_t ITEM_TINT[12][3] = {{240, 240, 240}, {240, 130, 150}, {230, 150, 85}, {150, 180, 245}, {120, 215, 120}, {240, 220, 90},
+                                         {200, 150, 100}, {110, 215, 235}, {100, 140, 240}, {185, 130, 230}, {235, 120, 190}, {170, 170, 175}};
 void item_icon(ImDrawList *dl, ImVec2 c, float r, const HuntBagItem &it, bool whet, float a) {
-    const float hue = std::fmod((float)it.colour * 0.0709f + .02f, 1.f);
-    {
-        float tr, tg, tb;
-        ImGui::ColorConvertHSVtoRGB(hue, .45f, 1.f, tr, tg, tb);
-        if (game_item_picture(dl, c, r, it.icon, rgba((int)(tr * 255), (int)(tg * 255), (int)(tb * 255), a))) return;
-    }
+    const uint8_t *tn = ITEM_TINT[(unsigned)it.colour % 12];
+    if (game_item_picture(dl, c, r, it.icon, rgba(tn[0], tn[1], tn[2], a))) return;
     float cr, cg, cb;
-    ImGui::ColorConvertHSVtoRGB(hue, .62f, .95f, cr, cg, cb);
+    {
+        float hh, ss, vv;
+        ImGui::ColorConvertRGBtoHSV(tn[0] / 255.f, tn[1] / 255.f, tn[2] / 255.f, hh, ss, vv);
+        ImGui::ColorConvertHSVtoRGB(hh, std::min(1.f, ss * 1.2f + .1f), .95f, cr, cg, cb);
+    }
     const int R = (int)(cr * 255), G = (int)(cg * 255), B = (int)(cb * 255);
     if (whet) {
         const ImVec2 q[4] = {ImVec2(c.x - r * .62f, c.y + r * .20f), ImVec2(c.x - r * .30f, c.y - r * .34f), ImVec2(c.x + r * .62f, c.y - r * .12f), ImVec2(c.x + r * .30f, c.y + r * .42f)};
