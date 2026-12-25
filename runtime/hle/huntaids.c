@@ -539,6 +539,85 @@ static float hud_f2(uint32_t u) {
 }
 
 
+// ---- the game's table of item icon colours, found in its own memory: the item's colour number (itemData.itm +17) is an index into a table
+// of colours the game's bar tints the icon with. Entry 2 is orange (about 230,150,85) and entry 3 lavender (150,180,245) in a recording of
+// the bar, so the scan looks for those two next to each other, in a table of bytes (3 or 4 per entry, either order) or of floats, and logs
+// where, with the entries round it ([iconcol]). The pages are copied through a pipe: one that is not mapped is skipped, not a crash.
+static bool icon_near(const uint8_t *e, int ord, int r, int g, int b, int tol) {  // ord 0: e is r,g,b; 1: b,g,r
+    const int x = ord ? e[2] : e[0], y = e[1], z = ord ? e[0] : e[2];
+    return abs(x - r) <= tol && abs(y - g) <= tol && abs(z - b) <= tol;
+}
+static bool icon_nearf(const uint8_t *e, float scale, int r, int g, int b, int tol) {
+    float f[3];
+    memcpy(f, e, 12);
+    for (int i = 0; i < 3; i++)
+        if (!(f[i] >= 0.f && f[i] <= 256.f)) return false;
+    return fabsf(f[0] * scale - r) <= tol && fabsf(f[1] * scale - g) <= tol && fabsf(f[2] * scale - b) <= tol;
+}
+static void iconcol_scan(void) {
+    static bool done;
+    if (done) return;
+    done = true;
+    int fds[2];
+    if (pipe(fds) != 0) return;
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    fcntl(fds[1], F_SETFL, O_NONBLOCK);
+    enum { PAGE = 4096, WIN = 64, LO = 0x00100000, HI = 0x02900000 };
+    static uint8_t buf[WIN * PAGE + 64];
+    int found = 0;
+    for (uint32_t a = LO; a < HI && found < 12; a += WIN * PAGE) {
+        size_t have = 0;
+        bool all = true;
+        for (int pg = 0; pg < WIN; pg++) {
+            uint8_t *dst = buf + (size_t)pg * PAGE;
+            ssize_t w = write(fds[1], G2H(a + (uint32_t)pg * PAGE), PAGE);
+            size_t got = 0;
+            if (w == PAGE)
+                while (got < PAGE) {
+                    ssize_t n = read(fds[0], dst + got, PAGE - got);
+                    if (n <= 0) break;
+                    got += (size_t)n;
+                }
+            if (got != PAGE) memset(dst, 0, PAGE), all = false;
+            else have += PAGE;
+        }
+        (void)all;
+        if (!have) continue;
+        const size_t len = WIN * PAGE - 64;
+        for (size_t o = 0; o < len && found < 12; o += 4) {
+            const uint8_t *e = buf + o;
+            // bytes, 3 and 4 per entry, entry 2 at e+2*s, entry 3 at e+3*s
+            for (int s = 3; s <= 4 && found < 12; s++)
+                for (int ord = 0; ord < 2 && found < 12; ord++)
+                    if (icon_near(e + 2 * s, ord, 230, 150, 85, 16) && icon_near(e + 3 * s, ord, 150, 180, 245, 16)) {
+                        LOG("[iconcol] bytes x%d %s at %08x (entry 0):", s, ord ? "bgr" : "rgb", (unsigned)(a + o));
+                        for (int k = 0; k < 12; k++) LOG(" %02x%02x%02x%02x", e[k * s], e[k * s + 1], e[k * s + 2], s == 4 ? e[k * s + 3] : 0);
+                        LOG("\n");
+                        found++;
+                    }
+            // floats, 3 (12 bytes), 4 (16 bytes) per entry, 0..1 or 0..255
+            if (o + 4 * 16 + 12 < len)
+                for (int s = 12; s <= 16 && found < 12; s += 4)
+                    for (int sc = 0; sc < 2 && found < 12; sc++) {
+                        const float scale = sc ? 1.f : 255.f;
+                        if (icon_nearf(e + 2 * s, scale, 230, 150, 85, 16) && icon_nearf(e + 3 * s, scale, 150, 180, 245, 16)) {
+                            LOG("[iconcol] floats x%d (%s) at %08x (entry 0):", s / 4, sc ? "0..255" : "0..1", (unsigned)(a + o));
+                            for (int k = 0; k < 12; k++) {
+                                float f[3];
+                                memcpy(f, e + k * s, 12);
+                                LOG(" %.3f,%.3f,%.3f", f[0], f[1], f[2]);
+                            }
+                            LOG("\n");
+                            found++;
+                        }
+                    }
+        }
+    }
+    close(fds[0]);
+    close(fds[1]);
+    LOG("[iconcol] scan done, %d table(s) found\n", found);
+}
+
 // ---- the item bag, for the radial menu: the pouch's (id, quantity) u16 pairs at +0x1a of the object that 0x01a584b8 points at (its
 // first word is the vtable 0x0193f5f8; found by the log's [bag] search, checked by [bagnow]); the pair's index is the pouch slot the
 // item bar selects (hunter + 0x3298). itemData.itm (44-byte records) says what is usable (byte 12) and a whetstone (icon 0x2a);
@@ -821,6 +900,7 @@ static void step(uint64_t now) {
        // logged every 10 s to see that it is the same place in any play, and that the quantities follow what the hunter uses)
         static uint64_t next_bag;
         if (now >= next_bag) {
+            iconcol_scan();  // (once; the item bar's colour table, for the radial's tints)
             next_bag = now + 10000000000ull;
             uint32_t o = LD32(0x01a584b8u);
             if (sane(o) && LD32(o) == 0x0193f5f8u) {
