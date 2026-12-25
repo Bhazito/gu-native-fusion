@@ -1070,28 +1070,40 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddLine(ImVec2(xe, y), ImVec2(rx, y), C(0, 0, 0, .55f), 3.2f * u);
         dl->AddLine(ImVec2(xe, y), ImVec2(rx, y), C(226, 52, 46, .95f), std::max(1.2f, 1.6f * u));
     }
-    // ---- the strands (thin, over a dark edge); the waves swell after a hit and settle; low health beats
-    const float amp = 2.5f * u * (1.f + (A.hit_ns ? 2.1f * std::exp(-e / .6f) : 0.f) + .35f * beat);
-    constexpr int N = 120;
-    static ImVec2 s1[N + 1], s2[N + 1];
-    const int n = std::clamp((int)((xe - lx0) / (2.4f * u)), 2, N);
+    // ---- the strands (as the reference's video): three, in a bright pair and a pale one, whose swing breathes about once a second and
+    // whose wavelength swells and tightens over a few seconds; they rise from nothing at the emblem; a soft fill lies between them and the
+    // line's axis; the waves swell after a hit and settle; low health beats
+    const float breath = .62f + .38f * (float)std::sin(sec * 2.3), hitamp = 1.f + (A.hit_ns ? 2.1f * std::exp(-e / .6f) : 0.f) + .35f * beat;
+    const float amp = 4.3f * u * breath * hitamp;
+    constexpr int N = 140;
+    static ImVec2 s1[N + 1], s2[N + 1], s3[N + 1], ax[N + 1];
+    const int n = std::clamp((int)((xe - lx0) / (2.0f * u)), 2, N);
+    const float k1 = 1.f / (26 * u) * (1.f + .55f * (float)std::sin(sec * .55)), k2 = 1.f / (31 * u) * (1.f + .5f * (float)std::sin(sec * .43 + 1.7));
     for (int i = 0; i <= n; i++) {
-        const float t = (float)i / n, xx = lx0 + (xe - lx0) * t, ph = (xx - lx0) / (70 * u) * 3.14159265f + (float)sec * 1.15f;
-        const float edge = std::min(1.f, std::min(t * (xe - lx0) / (16 * u), (1 - t) * (xe - lx0) / (9 * u)));
-        const float w = amp * std::sin(ph) * std::max(.2f, edge), w2 = .55f * amp * std::sin(ph * .5f + 1.1f + (float)sec * .4f) * std::max(.2f, edge);
-        // (a jagged triangle wave, its teeth ~5 px wide, jumping to a new phase a few times a second; both strands in step)
+        const float t = (float)i / n, xx = lx0 + (xe - lx0) * t, d = xx - lx0;
+        const float edge = std::min(std::min(1.f, d / (22 * u)), std::min(1.f, (xe - xx) / (8 * u) + .15f));  // (up from nothing at the emblem, a little less at the end)
+        const float p1 = d * k1 * 6.2831853f - (float)sec * 3.1f, p2 = d * k2 * 6.2831853f - (float)sec * 2.3f + 1.3f;
+        const float w1 = amp * std::sin(p1) * edge, w2 = amp * .85f * std::sin(p2) * edge, w3 = amp * .5f * std::sin(p1 * .5f + p2 * .5f + 2.2f) * edge;
+        // (a jagged triangle wave, its teeth ~5 px wide, jumping to a new phase a few times a second; all the strands in step)
         const float tph = xx / (5.2f * u) + (float)std::floor(sec * 14.0) * .37f, tri = std::abs(tph - std::floor(tph) - .5f) * 4.f - 1.f;
         const float tr = vib * (1.8f + 6.8f * vib + 2.4f * beat) * u * tri * std::max(.25f, edge);
-        s1[i] = ImVec2(xx, y + w + w2 + tr), s2[i] = ImVec2(xx, y - w * .9f + w2 + tr);
+        s1[i] = ImVec2(xx, y + w1 + tr), s2[i] = ImVec2(xx, y + w2 + tr), s3[i] = ImVec2(xx, y + w3 + tr), ax[i] = ImVec2(xx, y);
     }
     if (fr > 0) {
+        for (int i = 0; i + 1 <= n; i++) {  // the fill: the first strand to the axis, translucent
+            const ImVec2 q[4] = {s1[i], s1[i + 1], ax[i + 1], ax[i]};
+            dl->AddConvexPolyFilled(q, 4, C((int)(sr * .45f), (int)(sg * .8f), (int)(sb * .5f), .2f));
+        }
         const float pulse = .1f + .22f * beat + (eh < .8f ? .25f * (1 - eh / .8f) : 0.f);
-        dl->AddPolyline(s1, n + 1, C(sr, sg, sb, pulse), 0, 7.5f * u);
+        dl->AddPolyline(s1, n + 1, C(sr, sg, sb, pulse), 0, 8.5f * u);
+        dl->AddPolyline(s2, n + 1, C(sr, sg, sb, pulse * .8f), 0, 6.5f * u);
+        dl->AddPolyline(s3, n + 1, C(0, 14, 8, .5f), 0, 2.6f * u);
+        dl->AddPolyline(s3, n + 1, C(sr * .8f + 40, sg * .9f + 20, sb * .9f + 40, .75f), 0, 1.1f * u);
         dl->AddPolyline(s2, n + 1, C(0, 14, 8, .62f), 0, 3.9f * u);
-        dl->AddPolyline(s1, n + 1, C(0, 14, 8, .72f), 0, 4.2f * u);
-        dl->AddPolyline(s2, n + 1, C(sr * .55f, sg * .8f, sb * .72f, .95f), 0, 1.5f * u);
-        dl->AddPolyline(s1, n + 1, C(sr, sg, sb, 1.f), 0, 2.1f * u);
-        dl->AddPolyline(s1, n + 1, C(205, 255, 220, .55f), 0, std::max(1.f, .7f * u));
+        dl->AddPolyline(s1, n + 1, C(0, 14, 8, .72f), 0, 4.4f * u);
+        dl->AddPolyline(s2, n + 1, C(sr * .55f, sg * .8f, sb * .72f, .95f), 0, 1.7f * u);
+        dl->AddPolyline(s1, n + 1, C(sr, sg, sb, 1.f), 0, 2.3f * u);
+        dl->AddPolyline(s1, n + 1, C(205, 255, 220, .75f), 0, std::max(1.f, .9f * u));
         // a light that runs along the line now and then; and when health is gained, a quick bright sweep
         auto run = [&](float head, float wd, float amt, int rr, int gg, int bb) {
             RibbonPt rp[7];
@@ -1119,28 +1131,68 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddConvexPolyFilled(fl, 4, C(214, 208, 184, .9f));
     }
     auto Ce = [&](int r, int g, int b, float al) { return rgba(r, g, b, al * in); };
-    // ---- the emblem: a dark disc, a pale ring with points around it, the health's mark in the middle (flashes red when hit)
+    // ---- the emblem, as the reference draws it: a dark disc in a bronze ring, a cream spiral with a stalk to its middle, five beads over the top
+    // (the health's pips: they light with the health), a chevron and a tick above, an arc below, a bracket with a diamond where the line
+    // starts, and a hooked flourish at the left. Flashes red when hit.
     {
         const float fl = A.hit_ns && e < .35f ? 1.f - e / .35f : 0.f;
+        const float lwu = std::max(1.f, .95f * u);
+        auto P = [&](float px, float py) { return ImVec2(x + px * u, y + py * u); };
+        auto cream = [&](const ImVec2 *pts, int n) {  // (a stroke: dark edge, then cream)
+            dl->AddPolyline(pts, n, Ce(8, 10, 10, .9f), 0, lwu * 2.5f);
+            dl->AddPolyline(pts, n, Ce(206, 202, 168, .97f), 0, lwu * 1.35f);
+        };
         glow(dl, ImVec2(x, y), 12 * u, 12 * u, 255, 80, 60, .35f * fl * in);
-        dl->AddCircleFilled(ImVec2(x, y), 6.9f * u, Ce(10, 14, 14, .95f));
-        for (int k = 0; k < 8; k++) {
-            const float a0 = k * .7853982f + .39f, c = std::cos(a0), s = std::sin(a0);
-            dl->AddTriangleFilled(ImVec2(x + c * 8.7f * u, y + s * 8.7f * u), ImVec2(x + std::cos(a0 - .16f) * 6.7f * u, y + std::sin(a0 - .16f) * 6.7f * u),
-                                  ImVec2(x + std::cos(a0 + .16f) * 6.7f * u, y + std::sin(a0 + .16f) * 6.7f * u), Ce(200, 196, 176, .85f));
+        glow(dl, ImVec2(x, y), 11 * u, 11 * u, 150, 40, 40, .12f * in);
+        dl->AddCircleFilled(P(0, 0), 7.0f * u, Ce(34, 26, 18, .96f));
+        dl->AddCircleFilled(P(0, 0), 6.2f * u, Ce(9, 12, 12, .97f));
+        dl->AddCircle(P(0, 0), 6.6f * u, Ce(88, 68, 44, .9f), 0, std::max(1.f, 1.0f * u));
+        {  // the spiral: an open ring (the gap at the lower right) and a stalk from the middle to the gap's end
+            ImVec2 sp[26];
+            for (int k = 0; k < 26; k++) {
+                const float a = (70.f + 305.f * k / 25.f) * 0.0174533f;
+                sp[k] = P(std::cos(a) * 3.5f, std::sin(a) * 3.5f);
+            }
+            cream(sp, 26);
+            const ImVec2 stalk[2] = {P(0, 0), P(std::cos(.7854f) * 3.5f, std::sin(.7854f) * 3.5f)};
+            cream(stalk, 2);
+            dl->AddCircleFilled(P(0, 0), 1.25f * u, Ce(214, 210, 176, 1.f));
+            dl->AddCircleFilled(P(-.35f, -.4f), .45f * u, Ce(255, 255, 240, .8f));
         }
-        dl->AddCircle(ImVec2(x, y), 6.9f * u, Ce(220, 214, 190, .95f), 0, std::max(1.f, 1.2f * u));
-        dl->AddCircle(ImVec2(x, y), 4.3f * u, Ce(sr * .7f, sg * .9f, sb * .8f, .7f), 0, std::max(1.f, .8f * u));
-        dl->AddCircleFilled(ImVec2(x, y), 2.2f * u, Ce(sr, sg, sb, 1.f));
-        for (int k = 0; k < 4; k++) {  // a four-armed mark about the middle
-            const float a0 = k * 1.5707963f + .7853982f;
-            dl->AddLine(ImVec2(x + std::cos(a0) * 3.2f * u, y + std::sin(a0) * 3.2f * u), ImVec2(x + std::cos(a0) * 4.3f * u, y + std::sin(a0) * 4.3f * u), Ce(sr, sg, sb, .8f), std::max(1.f, .8f * u));
+        const int lit = (int)std::ceil(fr0 * 5.f - .001f);
+        for (int k = 0; k < 5; k++) {  // the pips
+            const float a = (-160.f + 35.f * k) * 0.0174533f;
+            const ImVec2 c = P(std::cos(a) * 6.3f, std::sin(a) * 6.3f);
+            const float part = std::clamp(fr0 * 5.f - k, 0.f, 1.f), pulse = k == lit - 1 && vib > 0.f ? .65f + .35f * beat : 1.f;
+            dl->AddCircleFilled(c, 1.95f * u, Ce(6, 12, 8, .85f));
+            if (part > 0.f) {
+                glow(dl, c, 3.2f * u, 3.2f * u, sr, sg, sb, .4f * part * pulse * in);
+                dl->AddCircleFilled(c, 1.5f * u, Ce((int)(sr * .8f), (int)(sg * .9f), (int)(sb * .8f), (.55f + .45f * part) * pulse));
+                dl->AddCircleFilled(P(std::cos(a) * 6.3f - .35f, std::sin(a) * 6.3f - .45f), .55f * u, Ce(235, 255, 238, .8f * part));
+            } else
+                dl->AddCircleFilled(c, 1.35f * u, Ce(40, 52, 44, .8f));
         }
-        dl->AddCircleFilled(ImVec2(x - .7f * u, y - .8f * u), .9f * u, Ce(255, 255, 255, .6f));
-        { const ImVec2 dt[4] = {ImVec2(x, y - 12.6f * u), ImVec2(x + 1.6f * u, y - 10.6f * u), ImVec2(x, y - 8.8f * u), ImVec2(x - 1.6f * u, y - 10.6f * u)};
-          dl->AddConvexPolyFilled(dt, 4, Ce(214, 208, 182, .95f));
-          dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y - 1.6f * u), Ce(180, 176, 156, .8f), std::max(1.f, .8f * u));
-          dl->AddLine(ImVec2(x - 11 * u, y), ImVec2(x - 14 * u, y + 1.6f * u), Ce(180, 176, 156, .8f), std::max(1.f, .8f * u)); }
+        { const ImVec2 ch[3] = {P(-3.8f, -8.5f), P(0, -10.3f), P(3.8f, -8.5f)};
+          cream(ch, 3);
+          const ImVec2 tk[2] = {P(0, -12.2f), P(0, -14.4f)};
+          cream(tk, 2); }
+        if (!H.st_ok) {
+            ImVec2 ab[10];
+            for (int k = 0; k < 10; k++) { const float a = (62.f + 56.f * k / 9.f) * 0.0174533f; ab[k] = P(std::cos(a) * 8.2f, std::sin(a) * 8.2f); }
+            cream(ab, 10);
+        }
+        { ImVec2 b1[4] = {P(9.6f, -7.2f), P(10.3f, -5.4f), P(10.4f, -3.6f), P(10.2f, -2.2f)};
+          ImVec2 b2[4] = {P(10.2f, 2.2f), P(10.4f, 3.6f), P(10.3f, 5.4f), P(9.6f, 7.2f)};
+          cream(b1, 4);
+          cream(b2, 4);
+          const ImVec2 dd[4] = {P(9.1f, -1.1f), P(10.2f, 0), P(9.1f, 1.1f), P(8.0f, 0)};
+          dl->AddConvexPolyFilled(dd, 4, Ce(236, 230, 204, .98f)); }
+        { const ImVec2 hk[6] = {P(-8.3f, -2.5f), P(-10.8f, -.6f), P(-15.7f, 1.2f), P(-19.4f, 0.f), P(-16.4f, -1.4f), P(-15.0f, -.6f)};
+          cream(hk, 6);
+          const ImVec2 h2[2] = {P(-11.4f, 1.9f), P(-7.7f, 2.8f)};
+          cream(h2, 2);
+          const ImVec2 dd[4] = {P(-8.5f, -.7f), P(-7.8f, .1f), P(-8.5f, .9f), P(-9.2f, .1f)};
+          dl->AddConvexPolyFilled(dd, 4, Ce(220, 214, 184, .95f)); }
     }
     // ---- stamina
     if (H.st_ok) {
@@ -1195,17 +1247,50 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
             const ImVec2 fl[4] = {ImVec2(ex + 3 * u, sy - 2.2f * u), ImVec2(ex + 6.2f * u, sy), ImVec2(ex + 3 * u, sy + 2.2f * u), ImVec2(ex + 1.6f * u, sy)};
             dl->AddConvexPolyFilled(fl, 4, C(214, 208, 184, .9f));
         }
-        // the diamond; spent: wings at its sides, and when empty it blinks red
+        // the stamina's mark: five diamonds in a V (they light with the stamina, the last one breathing), a chevron over them, the bracket with its
+        // diamond where the line starts and the same flourish at the left; spent: wings at its sides, and when empty it blinks red
         const float wing = spent ? std::clamp(1.f - sf, 0.f, 1.f) : 0.f;
-        const ImVec2 dm[4] = {ImVec2(x, sy - 6.2f * u), ImVec2(x + 6.2f * u, sy), ImVec2(x, sy + 6.2f * u), ImVec2(x - 6.2f * u, sy)};
-        dl->AddConvexPolyFilled(dm, 4, C(12, 14, 12, .92f));
+        {
+            const float k = .78f;  // (a little smaller than the health's: the rows are 17 apart)
+            auto P = [&](float px, float py) { return ImVec2(x + px * k * u, sy + py * k * u); };
+            const float lwu = std::max(1.f, .9f * u);
+            auto cream = [&](const ImVec2 *pts, int n) {
+                dl->AddPolyline(pts, n, C(8, 10, 10, .9f), 0, lwu * 2.4f);
+                dl->AddPolyline(pts, n, C(206, 202, 168, .97f), 0, lwu * 1.3f);
+            };
+            static const float DX[5] = {0.f, -2.9f, 2.9f, -5.9f, 5.9f}, DY[5] = {-5.7f, -3.4f, -3.4f, -.9f, -.9f};
+            const float step = 1.f / 5.f;
+            for (int d = 0; d < 5; d++) {
+                const float part = std::clamp(sf / step - (float)(4 - d), 0.f, 1.f);  // (the bottom ones empty last... they go out from the top)
+                const ImVec2 c = P(DX[d], DY[d]);
+                const float rd = 1.7f * k * u;
+                const ImVec2 q[4] = {ImVec2(c.x, c.y - rd * 1.25f), ImVec2(c.x + rd * 1.25f, c.y), ImVec2(c.x, c.y + rd * 1.25f), ImVec2(c.x - rd * 1.25f, c.y)};
+                dl->AddConvexPolyFilled(q, 4, C(8, 10, 8, .85f));
+                const float br = part > 0.f ? (.65f + .35f * part) * (d == 0 && spent ? .8f + .2f * (float)std::sin(sec * 5) : 1.f) : 0.f;
+                if (part > 0.f) {
+                    glow(dl, c, 3.4f * u, 3.4f * u, 255, 190, 60, .32f * part * ha);
+                    const ImVec2 q2[4] = {ImVec2(c.x, c.y - rd), ImVec2(c.x + rd, c.y), ImVec2(c.x, c.y + rd), ImVec2(c.x - rd, c.y)};
+                    dl->AddConvexPolyFilled(q2, 4, C((int)(255 - ef * 40), (int)(204 * br + 30 - ef * 120), (int)(84 * br), 1.f));
+                } else {
+                    const ImVec2 q2[4] = {ImVec2(c.x, c.y - rd * .8f), ImVec2(c.x + rd * .8f, c.y), ImVec2(c.x, c.y + rd * .8f), ImVec2(c.x - rd * .8f, c.y)};
+                    dl->AddConvexPolyFilled(q2, 4, C(52, 46, 34, .8f));
+                }
+            }
+            const ImVec2 ch[3] = {P(-4.2f, -8.6f), P(0.f, -10.6f), P(4.2f, -8.6f)};
+            cream(ch, 3);
+            const ImVec2 b1[3] = {P(9.9f, -4.6f), P(10.3f, -2.8f), P(10.2f, -1.6f)}, b2[3] = {P(10.2f, 1.6f), P(10.3f, 2.8f), P(9.9f, 4.6f)};
+            cream(b1, 3);
+            cream(b2, 3);
+            const ImVec2 dd[4] = {P(9.1f, -1.0f), P(10.1f, 0), P(9.1f, 1.0f), P(8.1f, 0)};
+            dl->AddConvexPolyFilled(dd, 4, C(236, 230, 204, .98f));
+            const ImVec2 hk[5] = {P(-10.8f, -1.0f), P(-13.2f, .6f), P(-17.2f, 1.6f), P(-19.4f, .2f), P(-16.6f, -.9f)};
+            cream(hk, 5);
+        }
         if (wing > 0)
             for (int sd = -1; sd <= 1; sd += 2) {
-                const ImVec2 w3[3] = {ImVec2(x + sd * 6.2f * u, sy), ImVec2(x + sd * (6.2f + 7 * wing) * u, sy - 3.2f * u * wing), ImVec2(x + sd * (6.2f + 7 * wing) * u, sy + 3.2f * u * wing)};
+                const ImVec2 w3[3] = {ImVec2(x + sd * 6.8f * u, sy), ImVec2(x + sd * (6.8f + 6 * wing) * u, sy - 2.8f * u * wing), ImVec2(x + sd * (6.8f + 6 * wing) * u, sy + 2.8f * u * wing)};
                 dl->AddConvexPolyFilled(w3, 3, C(214, 204, 170, .8f));
             }
-        dl->AddQuad(dm[0], dm[1], dm[2], dm[3], C(220, 214, 190, .95f), lw);
-        dl->AddCircleFilled(ImVec2(x, sy), 2.2f * u, C(255 - (int)(ef * 20), 200 - (int)(ef * 130), 70 - (int)(ef * 30), spent ? 1.f : .55f));
         A.st = sf;
     }
     // ---- sharpness: a katana-like blade as the reference draws it: a straight back, a square heel, the tip curving up to the
