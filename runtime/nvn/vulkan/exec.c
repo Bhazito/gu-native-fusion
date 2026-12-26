@@ -2005,7 +2005,7 @@ static uint32_t hud_nseen[HUD_SEEN_PARTS];
 typedef struct { float v[HUDW_F]; } HudwPiece;
 static HudwPiece hudw_prev[HUDW_MAX], hudw_cur[HUDW_MAX];
 static int hudw_prev_n, hudw_cur_n;
-static uint64_t hudw_frame, hudw_budget = 8000;
+static uint64_t hudw_frame, hudw_budget = 0;  // (the status layer's change log: off; set it above 0 to write it again)
 static bool hudw_has(const HudwPiece *set, int n, const HudwPiece *p) {
     for (int i = 0; i < n; i++)
         if (!memcmp(&set[i], p, sizeof *p)) return true;
@@ -2039,6 +2039,7 @@ static void hudw_flush(void) {
     hudw_prev_n = hudw_cur_n, hudw_cur_n = 0;
 }
 static void hudw_piece(const HudwPiece *piece, uint64_t frame) {
+    if (hudw_budget <= 0) return;
     if (frame != hudw_frame) hudw_flush(), hudw_frame = frame;
     if (hudw_cur_n < HUDW_MAX) hudw_cur[hudw_cur_n++] = *piece;
 }
