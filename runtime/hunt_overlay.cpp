@@ -1862,11 +1862,36 @@ void map_draw(ImDrawList *dl, ImVec2 c, float R, const decltype(HuntView::map) &
         std::snprintf(rel, sizeof rel, "map/HD_map_%02ddn_BM_NOMIP.tex", m.id);
         g = game_sheet(rel);
     }
+    float cu = std::clamp(m.u, half, 1.f - half), cv = std::clamp(m.v, half, 1.f - half);
     if (g) {
         // a window .42 of the picture wide lies round the hunter, kept inside the picture at its edges
-        const float cu = std::clamp(m.u, half, 1.f - half), cv = std::clamp(m.v, half, 1.f - half);
         const ImVec2 q0(c.x - R * .97f, c.y - R * .97f), q1(c.x + R * .97f, c.y + R * .97f);
         dl->AddImageRounded(g->tex->GetTexRef(), q0, q1, ImVec2(cu - half, cv - half), ImVec2(cu + half, cv + half), rgba(255, 255, 255, .97f), R * .97f);
+    } else {  // no picture of the game's for this map (a mod's own map): parchment, a faint grid that slides with him and the way he came
+        cu = m.u, cv = m.v;
+        static int tid = -1, tarea = -2, tn = 0;
+        static float tr[96][2];
+        if (tid != m.id || tarea != m.area) tid = m.id, tarea = m.area, tn = 0;
+        if (!tn || std::fabs(tr[(tn - 1) % 96][0] - m.u) + std::fabs(tr[(tn - 1) % 96][1] - m.v) > .006f) tr[tn % 96][0] = m.u, tr[tn % 96][1] = m.v, tn++;
+        static const uint8_t AREA_TINT[5][3] = {{226, 214, 150}, {236, 196, 150}, {176, 206, 204}, {224, 170, 158}, {232, 226, 212}};
+        const uint8_t *at = AREA_TINT[(unsigned)std::max(m.area, 0) % 5];
+        const float rr = R * .97f;
+        dl->AddCircleFilled(c, rr, rgba(at[0], at[1], at[2], .94f), 72);
+        const float cell = rr * .5f;  // (one grid square)
+        const float ox = std::fmod(m.u / half * rr, cell), oy = std::fmod(m.v / half * rr, cell);
+        dl->PushClipRect(ImVec2(c.x - rr, c.y - rr), ImVec2(c.x + rr, c.y + rr), true);
+        for (float x = -ox - cell * 3; x < rr * 1.2f; x += cell) dl->AddLine(ImVec2(c.x + x, c.y - rr), ImVec2(c.x + x, c.y + rr), rgba(96, 70, 40, .16f), 1.f * u);
+        for (float y = -oy - cell * 3; y < rr * 1.2f; y += cell) dl->AddLine(ImVec2(c.x - rr, c.y + y), ImVec2(c.x + rr, c.y + y), rgba(96, 70, 40, .16f), 1.f * u);
+        ImVec2 prev;
+        bool have = false;
+        for (int k = std::max(0, tn - 96); k < tn; k++) {
+            const ImVec2 q(c.x + (tr[k % 96][0] - m.u) / half * rr, c.y + (tr[k % 96][1] - m.v) / half * rr);
+            if (have) dl->AddLine(prev, q, rgba(250, 242, 214, .95f), 3.2f * u), dl->AddLine(prev, q, rgba(70, 48, 28, .55f), 1.1f * u);
+            prev = q, have = true;
+        }
+        dl->PopClipRect();
+    }
+    {
         const float px = c.x + (m.u - cu) / half * R * .97f, py = c.y + (m.v - cv) / half * R * .97f;
         const float ca = std::cos(m.heading), sa = std::sin(m.heading);
         auto rot = [&](float x, float y) { return ImVec2(px + (x * ca - y * sa) * u, py + (x * sa + y * ca) * u); };
@@ -1958,7 +1983,7 @@ extern "C" void hunt_overlay_draw(float w, float h) {
         const float u = p.h / 720.f;
         int mask = 0;
         if (part_box(HP_BARS, p, w, h, z)) {
-            const bool gauges = !config_live_keep_weapon_hud() && !hunt_mod_changes_weapon_hud() && v.hunter.sh_ok && part_box(HP_GAUGES, p, w, h, gz) && (v.hunter.wg_ok || v.hunter.weapon == 3 || v.hunter.weapon == 7);
+            const bool gauges = false && !hunt_mod_changes_weapon_hud() && v.hunter.sh_ok && part_box(HP_GAUGES, p, w, h, gz) && (v.hunter.wg_ok || v.hunter.weapon == 3 || v.hunter.weapon == 7);
             if (!gauges) gz[0] = z[0] + 8 * u, gz[1] = z[1] + 28 * u;
             const bool st = v.hunter.st_ok;
             if (st) mask |= 1 << HP_BARS;
