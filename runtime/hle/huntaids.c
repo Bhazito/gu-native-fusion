@@ -289,6 +289,8 @@ static void add_number(uint32_t en, int value, int elem, uint8_t kind, int8_t cr
     n->p[0] = p[0], n->p[1] = p[1], n->p[2] = p[2];
     n->value = value, n->elem = elem, n->id = g_next_id++, n->en = en, n->born = n->last = now;
     n->kind = kind, n->crit = crit, n->element = element, n->hits = 1;
+    static int logged;  // (the first numbers are always logged: what a play's log needs to tell a number made but not drawn from one never made)
+    if (logged++ < 40) LOG("[hunt] number %d on %08x (kind %d, crit %d, elem %d)\n", value, en, kind, crit, elem);
 }
 
 // ---- the hits (1.0.2: the "By hit" colour, small monsters, a party's guest): what the game's damage step worked out

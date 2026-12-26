@@ -1,5 +1,8 @@
 ## Unreleased (HUD)
 
+- Round map: a map with no picture in the game's files (a mod's own map, e.g. Definitive Edition's) shows parchment with a sliding grid and the trail of where the hunter has been, instead of an empty disc.
+- Hunter HUD: the weapons' own gauges stay as the game draws them (the redrawn weapon gauges are off); the health, stamina and clock keep the Wilds look.
+- Damage numbers: the first numbers made are logged ([hunt] number ...) so a log can tell a number made but not drawn from one never made.
 - App icon: the paw now has curved ivory claws on its four toes.
 - Hunter HUD clock: put your own picture inside the clock's ring. Save a PNG (8-bit, not interlaced) as mhgu-clock.png next to the settings file (or as nativeNX/image/Picture 1.png in the game's folder); the picture is cropped to a circle, the ring keeps running out and the time shows under it. Own PNG reader (runtime/user_png.h); nothing of anyone's art is in the repository.
 - New app icon: a gold Palico paw in a bronze ring over leather with deep red claw cuts (own artwork, drawn for this project; adaptive and legacy launcher icons).
