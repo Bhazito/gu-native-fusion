@@ -556,7 +556,7 @@ static bool icon_nearf(const uint8_t *e, float scale, int r, int g, int b, int t
         if (!(f[i] >= 0.f && f[i] <= 256.f)) return false;
     return fabsf(f[0] * scale - r) <= tol && fabsf(f[1] * scale - g) <= tol && fabsf(f[2] * scale - b) <= tol;
 }
-static void iconcol_scan(void) {
+__attribute__((unused)) static void iconcol_scan(void) {
     static bool done;
     if (done) return;
     done = true;
@@ -898,21 +898,6 @@ static void step(uint64_t now) {
         return;
     }
     g_touched = true;
-    {  // (the item bag found by the log: 0x01a584b8 holds a pointer to an object with the vtable 0x0193f5f8, whose u16 (id, quantity) pairs start at +0x1a;
-       // logged every 10 s to see that it is the same place in any play, and that the quantities follow what the hunter uses)
-        static uint64_t next_bag;
-        if (now >= next_bag) {
-            iconcol_scan();  // (once; the item bar's colour table, for the radial's tints)
-            next_bag = now + 10000000000ull;
-            uint32_t o = LD32(0x01a584b8u);
-            if (sane(o) && LD32(o) == 0x0193f5f8u) {
-                LOG("[bagnow] %08x:", o);
-                for (int i = 0; i < 10; i++) LOG(" %u x%u", (unsigned)LD16(o + 0x1a + 4u * (unsigned)i), (unsigned)LD16(o + 0x1c + 4u * (unsigned)i));
-                LOG("\n");
-            } else
-                LOG("[bagnow] 01a584b8 -> %08x: not the bag object\n", o);
-        }
-    }
     if (g_log < 0) g_log = getenv("MHGU_HUNT_LOG") ? atoi(getenv("MHGU_HUNT_LOG")) : 0;
     bool alone = map && hunted_alone();
     int zone = numbers || bars ? hunter_zone() : -1;
@@ -1131,7 +1116,7 @@ static void hud_log(uint64_t now) {
     static int shown = -1;
     int mode = config_live_hud_log();  // ([Hunting Aids] HudLog in the ini, or the environment's MHGU_HUD_LOG)
     if (mode <= 0 && getenv("MHGU_HUD_LOG")) mode = atoi(getenv("MHGU_HUD_LOG"));
-    const bool auto_on = mode <= 0 && config_live_hunter_hud();  // (the Hunter HUD on: the log runs by itself, so one ordinary play leaves what is needed)
+    const bool auto_on = false;  // (the Hunter HUD on: the log runs by itself, so one ordinary play leaves what is needed)
     if (auto_on) mode = 1;
     if (mode + (auto_on ? 10 : 0) != shown) shown = mode + (auto_on ? 10 : 0), LOG("[hud] log mode %d (%s)\n", mode, auto_on ? "automatic with the Hunter HUD: changes in the hunter's block, and a dump every 30 s" : mode ? "on: it writes while in a quest" : "off");
     if (mode <= 0) return;
@@ -1553,7 +1538,20 @@ static void ui_log(uint64_t now) {
     }
 }
 
+// The loading screens' marker: a gap between two frames (the game is not presenting while it loads) and the quest's scene coming and going, each
+// as a "[load]" line at the log's clock, so a log says when a loading screen began and ended and what the game was in
+static void load_log(uint64_t now) {
+    static uint64_t prev;
+    static int scene = -1;
+    if (prev && now - prev > 400000000ull)
+        LOG("[load] a loading screen of about %.1f s ended at t=%.1f (the quest scene %s)\n", (double)(now - prev) / 1e9, (double)now / 1e9, in_quest() ? "on" : "off");
+    prev = now;
+    const int sc = in_quest() ? 1 : 0;
+    if (sc != scene) scene = sc, LOG("[load] t=%.1f the quest scene is %s\n", (double)now / 1e9, sc ? "on" : "off");
+}
+
 void huntaids_frame(void) {
+    load_log(plat_now_ns());
     hud_log(plat_now_ns());
     mon_log(plat_now_ns());
     ui_log(plat_now_ns());
