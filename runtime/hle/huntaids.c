@@ -753,6 +753,10 @@ static volatile uint64_t g_map_file_ns;
 static int two_digits(const char *p) { return p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9' ? (p[0] - '0') * 10 + (p[1] - '0') : -1; }
 void hunt_note_file(const char *path) {
     int map = -1, area = -1;
+    if (strstr(path, "HD_load") || strstr(path, "HD_download")) {  // (the loading screens' pictures: when the game reads them says when a loading screen begins)
+        static int shown;
+        if (shown++ < 60) LOG("[load] t=%.1f the game reads %s\n", (double)plat_now_ns() / 1e9, path);
+    }
     const char *m;
     if ((m = strstr(path, "arc/stage/")) && !strstr(path, "map_com") && !strstr(path, "table/")) {
         m += 10;
@@ -848,12 +852,19 @@ static void map_update(HuntView *v, uint64_t now) {
     // last archive read is where he goes next; he is there when his position jumps (each area has its own coordinates, he appears at its entrance)
     static int cur_area = -1, cur_map = -1;
     static float last_e, last_so;
-    if (cur_map != g_map_file) cur_map = g_map_file, cur_area = g_map_area_file, last_e = e, last_so = so;
-    if ((e - last_e) * (e - last_e) + (so - last_so) * (so - last_so) > 1800.f * 1800.f && g_map_area_file != cur_area) {
+    static uint64_t jump_ns;  // (when his position jumped with no new archive read yet: the read can come a little after the jump)
+    if (cur_map != g_map_file) cur_map = g_map_file, cur_area = g_map_area_file, last_e = e, last_so = so, jump_ns = 0;
+    const bool jumped = (e - last_e) * (e - last_e) + (so - last_so) * (so - last_so) > 1800.f * 1800.f;
+    if (jumped) jump_ns = now;
+    if (jump_ns && g_map_area_file != cur_area) {
         LOG("[mapfile] he changes area: %d -> %d (position %.0f %.0f -> %.0f %.0f)\n", cur_area, g_map_area_file, last_e, last_so, e, so);
-        cur_area = g_map_area_file;
-    }
+        cur_area = g_map_area_file, jump_ns = 0;
+    } else if (jump_ns && now > jump_ns + 12000000000ull) jump_ns = 0;  // (no new area came: a fast move within the area)
     last_e = e, last_so = so;
+    if (jump_ns) {  // (waiting for the new area's archive: nothing is drawn or learned from this place yet)
+        v->map.ok = false;
+        return;
+    }
     const int ar = cur_area >= 0 && cur_area < 16 ? cur_area : 0;
     float *b = box_[g_map_file][ar];
     if (b[0] == 0.f && b[1] == 0.f && b[2] == 0.f && b[3] == 0.f) b[0] = b[1] = e, b[2] = b[3] = so;
@@ -868,7 +879,8 @@ static void map_update(HuntView *v, uint64_t now) {
         px = e, pz = so;
     }
     float cx = (b[0] + b[1]) * .5f, cz = (b[2] + b[3]) * .5f;
-    float sx = fmaxf((b[1] - b[0]) * 1.08f, MAP_MIN_SPAN), sz = fmaxf((b[3] - b[2]) * 1.08f, MAP_MIN_SPAN);  // (a little margin: not on the picture's edge)
+    // (the area's picture is square and keeps the scale of both ways, so one span for both: the longer side of the box)
+    float sx = fmaxf(fmaxf((b[1] - b[0]) * 1.08f, (b[3] - b[2]) * 1.08f), MAP_MIN_SPAN), sz = sx;
     bool fight = false;
     for (int i = 0; i < v->nbar; i++) fight = fight || (v->bar[i].here && (v->bar[i].state & HUNT_ST_RAGE));
     if (fight || v->nnum) combat_until = now + 8000000000ull;
@@ -1397,7 +1409,7 @@ void hunt_mark(int n) {  // (the menu's marks: "[mark]" in the log, at the clock
 }
 
 static void mon_log(uint64_t now) {
-    if (!config_live_hunter_hud() && config_live_hud_log() <= 0) return;
+    if (config_live_hud_log() <= 0) return;  // (only when the log is asked for: the Hunter HUD alone no longer fills the log)
     static uint32_t last_en, prev[0x2000 / 4], prevn[0x800 / 4];
     static uint16_t cnt[0x2000 / 4 + 0x800 / 4];
     static uint64_t sec_start, next_dump;
@@ -1487,7 +1499,7 @@ static void ui_watch(UiWatch *w, const char *tag, uint32_t base, uint32_t lo, ui
 }
 
 static void ui_log(uint64_t now) {
-    if (!config_live_hunter_hud() && config_live_hud_log() <= 0) return;
+    if (config_live_hud_log() <= 0) return;  // (only when the log is asked for: the Hunter HUD alone no longer fills the log)
     static UiWatch hunter, quest, ctrl, slot[8];
     static uint64_t t0, sec_start, next_dump;
     static int budget, dumps;

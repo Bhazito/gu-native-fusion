@@ -1648,8 +1648,173 @@ bool hud_button(ImDrawList *dl, ImVec2 c, float h, int which, float a) {
 // (orange, lavender); the rest are placed in the same family and are corrected the same way when a recording shows them.
 static const uint8_t ITEM_TINT[12][3] = {{240, 240, 240}, {240, 130, 150}, {230, 150, 85}, {150, 180, 245}, {120, 215, 120}, {240, 220, 90},
                                          {200, 150, 100}, {110, 215, 235}, {100, 140, 240}, {185, 130, 230}, {235, 120, 190}, {170, 170, 175}};
+// Item pictures drawn here, one per kind of item the game's data names (its icon number); the colour is the item's own colour number.
+// Own shapes: a bottle, a flask, meat, a herb, a mushroom, a bomb, ...; a kind not drawn here keeps the game's own glyph.
+static bool item_glyph(ImDrawList *dl, ImVec2 c, float r, int icon, int R, int G, int B, float a) {
+    const ImU32 fill = rgba(R, G, B, a), dark = rgba(R * .38f, G * .38f, B * .38f, a), ol = rgba(22, 20, 26, .92f * a), hi = rgba(255, 255, 255, .55f * a);
+    const ImU32 cork = rgba(176, 128, 78, a), steel = rgba(196, 202, 212, a), bone = rgba(236, 228, 208, a);
+    const float lw = std::max(1.f, r * .075f);
+    auto P = [&](float x, float y) { return ImVec2(c.x + x * r, c.y + y * r); };
+    auto poly = [&](std::initializer_list<ImVec2> pts, ImU32 f) {
+        std::vector<ImVec2> v(pts);
+        dl->AddConvexPolyFilled(v.data(), (int)v.size(), f);
+        dl->AddPolyline(v.data(), (int)v.size(), ol, ImDrawFlags_Closed, lw);
+    };
+    auto disc = [&](float x, float y, float rr, ImU32 f) { dl->AddCircleFilled(P(x, y), rr * r, f, 24), dl->AddCircle(P(x, y), rr * r, ol, 24, lw); };
+    auto box = [&](float x0, float y0, float x1, float y1, ImU32 f, float rd) { dl->AddRectFilled(P(x0, y0), P(x1, y1), f, rd * r), dl->AddRect(P(x0, y0), P(x1, y1), ol, rd * r, 0, lw); };
+    auto line = [&](float x0, float y0, float x1, float y1, ImU32 col, float w) { dl->AddLine(P(x0, y0), P(x1, y1), col, w * r); };
+    switch (icon) {
+    case 22: case 33: case 51:  // a bottle (a square one: potions, drinks; an empty vial; oils)
+        box(-.40f, -.12f, .40f, .78f, icon == 33 ? rgba(220, 230, 240, .35f * a) : fill, .16f);
+        if (icon != 33) box(-.40f, .30f, .40f, .78f, dark, .16f), box(-.40f, -.12f, .40f, .40f, fill, .12f);
+        box(-.16f, -.52f, .16f, -.10f, rgba(220, 230, 240, .5f * a), .06f);
+        box(-.22f, -.74f, .22f, -.50f, cork, .08f);
+        line(-.26f, -.02f, -.26f, .42f, hi, .06f);
+        if (icon == 51) disc(.0f, .30f, .13f, rgba(250, 240, 200, a));
+        return true;
+    case 29: case 34:  // a round flask (pills, powders, life powders) / a horn
+        if (icon == 34) {
+            poly({P(-.70f, .5f), P(-.30f, -.50f), P(.20f, -.62f), P(.62f, -.30f), P(.20f, -.30f), P(-.20f, .10f), P(-.28f, .62f)}, bone);
+            poly({P(.20f, -.62f), P(.62f, -.30f), P(.70f, -.50f)}, fill);
+            return true;
+        }
+        line(0, -.50f, 0, -.20f, ol, .30f), box(-.12f, -.68f, .12f, -.20f, rgba(220, 230, 240, .6f * a), .04f), box(-.18f, -.80f, .18f, -.62f, cork, .06f);
+        disc(0, .30f, .52f, fill);
+        dl->PathClear(), dl->PathArcTo(P(0, .30f), r * .52f, .15f, 2.99f, 20), dl->PathLineTo(P(0, .30f)), dl->PathFillConvex(dark);
+        disc(-.18f, .12f, .10f, hi);
+        return true;
+    case 4: {  // meat on the bone
+        dl->AddEllipseFilled(P(-.12f, .02f), ImVec2(r * .62f, r * .46f), fill, -.5f, 24), dl->AddEllipse(P(-.12f, .02f), ImVec2(r * .62f, r * .46f), ol, -.5f, 24, lw);
+        dl->AddEllipseFilled(P(-.22f, -.04f), ImVec2(r * .34f, r * .22f), dark, -.5f, 20);
+        line(.34f, -.34f, .72f, -.72f, ol, .24f), line(.34f, -.34f, .72f, -.72f, bone, .14f);
+        disc(.72f, -.62f, .10f, bone), disc(.60f, -.76f, .10f, bone);
+        return true;
+    }
+    case 3: case 18:  // a herb / a worm
+        if (icon == 18) {
+            dl->PathClear();
+            for (int k = 0; k <= 24; k++) dl->PathLineTo(P(-.72f + k * .06f, .12f * std::sin(k * .75f)));
+            dl->PathStroke(ol, r * .34f);
+            dl->PathClear();
+            for (int k = 0; k <= 24; k++) dl->PathLineTo(P(-.72f + k * .06f, .12f * std::sin(k * .75f)));
+            dl->PathStroke(fill, r * .20f);
+            return true;
+        }
+        line(0, .76f, 0, -.60f, ol, .16f), line(0, .76f, 0, -.60f, dark, .08f);
+        poly({P(0, .1f), P(-.66f, -.14f), P(-.46f, -.56f), P(-.06f, -.30f)}, fill);
+        poly({P(0, .1f), P(.66f, -.14f), P(.46f, -.56f), P(.06f, -.30f)}, fill);
+        poly({P(0, -.30f), P(-.20f, -.62f), P(0, -.84f), P(.20f, -.62f)}, fill);
+        return true;
+    case 1:  // a mushroom
+        box(-.18f, .0f, .18f, .72f, bone, .06f);
+        dl->PathClear(), dl->PathArcTo(P(0, .08f), r * .76f, 3.14159f, 6.28318f, 28), dl->PathFillConvex(fill);
+        dl->PathClear(), dl->PathArcTo(P(0, .08f), r * .76f, 3.14159f, 6.28318f, 28), dl->PathStroke(ol, lw, ImDrawFlags_Closed);
+        disc(-.28f, -.28f, .09f, hi), disc(.20f, -.40f, .07f, hi), disc(.34f, -.12f, .06f, hi);
+        return true;
+    case 2:  // a fish
+        dl->AddEllipseFilled(P(-.08f, 0), ImVec2(r * .66f, r * .36f), fill, 0, 24), dl->AddEllipse(P(-.08f, 0), ImVec2(r * .66f, r * .36f), ol, 0, 24, lw);
+        poly({P(.52f, 0), P(.86f, -.34f), P(.86f, .34f)}, dark);
+        disc(-.40f, -.06f, .07f, ol);
+        line(-.12f, -.22f, -.12f, .22f, dark, .05f), line(.10f, -.20f, .10f, .20f, dark, .05f);
+        return true;
+    case 5:  // honey: a drop in a pot
+        box(-.50f, -.10f, .50f, .72f, rgba(206, 140, 52, a), .22f), box(-.56f, -.34f, .56f, -.08f, fill, .10f);
+        poly({P(0, -.80f), P(.20f, -.50f), P(0, -.30f), P(-.20f, -.50f)}, fill);
+        return true;
+    case 6: case 18 + 100:  // a bug
+        dl->AddEllipseFilled(P(0, .10f), ImVec2(r * .40f, r * .56f), fill, 0, 24), dl->AddEllipse(P(0, .10f), ImVec2(r * .40f, r * .56f), ol, 0, 24, lw);
+        disc(0, -.56f, .22f, dark);
+        for (int k = 0; k < 3; k++) line(-.38f, -.12f + k * .30f, -.78f, -.28f + k * .34f, ol, .09f), line(.38f, -.12f + k * .30f, .78f, -.28f + k * .34f, ol, .09f);
+        line(0, -.40f, 0, .64f, dark, .05f);
+        return true;
+    case 7:  // a web
+        for (int k = 0; k < 8; k++) { const float t = k * .7854f; line(0, 0, std::cos(t) * .8f, std::sin(t) * .8f, ol, .06f); }
+        for (int q = 1; q <= 3; q++) dl->AddCircle(P(0, 0), r * q * .26f, rgba(R, G, B, a), 8, lw * .9f);
+        return true;
+    case 8:  // berries
+        disc(-.28f, .20f, .32f, fill), disc(.30f, .24f, .30f, fill), disc(0, -.26f, .30f, fill);
+        disc(-.34f, .12f, .07f, hi), disc(.20f, .16f, .06f, hi), disc(-.08f, -.34f, .06f, hi);
+        poly({P(-.10f, -.62f), P(.20f, -.84f), P(.30f, -.60f)}, rgba(96, 170, 80, a));
+        return true;
+    case 9: case 45:  // ore / a stone
+        poly({P(-.70f, .30f), P(-.46f, -.34f), P(0, -.70f), P(.52f, -.40f), P(.72f, .24f), P(.30f, .66f), P(-.34f, .62f)}, fill);
+        poly({P(-.46f, -.34f), P(0, -.70f), P(.10f, -.08f), P(-.20f, .06f)}, hi);
+        line(.10f, -.08f, .30f, .66f, dark, .06f), line(-.20f, .06f, -.34f, .62f, dark, .06f);
+        return true;
+    case 10:  // a claw
+        poly({P(-.60f, .70f), P(-.52f, -.10f), P(-.10f, -.62f), P(.50f, -.80f), P(.26f, -.30f), P(.10f, .20f), P(.30f, .70f)}, bone);
+        line(-.30f, .50f, -.22f, -.10f, hi, .06f);
+        box(-.64f, .56f, .34f, .80f, fill, .08f);
+        return true;
+    case 14:  // a bone
+        line(-.56f, .56f, .56f, -.56f, ol, .34f), line(-.56f, .56f, .56f, -.56f, bone, .22f);
+        disc(-.72f, .44f, .15f, bone), disc(-.44f, .72f, .15f, bone), disc(.72f, -.44f, .15f, bone), disc(.44f, -.72f, .15f, bone);
+        return true;
+    case 15:  // an egg
+        dl->AddEllipseFilled(P(0, .06f), ImVec2(r * .54f, r * .70f), fill, 0, 28), dl->AddEllipse(P(0, .06f), ImVec2(r * .54f, r * .70f), ol, 0, 28, lw);
+        line(-.50f, -.10f, .50f, -.10f, dark, .09f), line(-.54f, .20f, .54f, .20f, dark, .09f);
+        disc(-.20f, -.34f, .08f, hi);
+        return true;
+    case 16:  // a dung pile
+        disc(0, .46f, .46f, rgba(R * .8f, G * .7f, B * .6f, a)), disc(0, 0.04f, .34f, rgba(R * .85f, G * .75f, B * .65f, a)), disc(0, -.36f, .22f, rgba(R * .9f, G * .8f, B * .7f, a));
+        disc(-.10f, -.40f, .05f, hi);
+        return true;
+    case 19:  // a net
+        line(.0f, .84f, .0f, .20f, ol, .20f), line(.0f, .84f, .0f, .20f, cork, .11f);
+        dl->AddCircleFilled(P(0, -.30f), r * .52f, rgba(R, G, B, .35f * a), 24), dl->AddCircle(P(0, -.30f), r * .52f, ol, 24, lw * 1.4f);
+        for (int k = -1; k <= 1; k++) line(k * .20f, -.82f, k * .20f, .22f, rgba(R, G, B, a), .04f), line(-.50f, -.30f + k * .22f, .50f, -.30f + k * .22f, rgba(R, G, B, a), .04f);
+        return true;
+    case 21:  // a pickaxe
+        line(0, .80f, 0, -.34f, ol, .24f), line(0, .80f, 0, -.34f, cork, .14f);
+        dl->PathLineTo(P(-.84f, -.06f)), dl->PathBezierCubicCurveTo(P(-.64f, -.62f), P(-.30f, -.80f), P(0, -.74f)), dl->PathBezierCubicCurveTo(P(.30f, -.80f), P(.64f, -.62f), P(.84f, -.06f)), dl->PathLineTo(P(.60f, -.24f)), dl->PathBezierCubicCurveTo(P(.40f, -.50f), P(-.40f, -.50f), P(-.60f, -.24f)), dl->PathFillConvex(steel);
+        return true;
+    case 24: case 23:  // a trap
+        poly({P(-.76f, .46f), P(-.40f, -.20f), P(0, .46f), P(.40f, -.20f), P(.76f, .46f)}, fill);
+        box(-.80f, .44f, .80f, .70f, dark, .06f);
+        return true;
+    case 25: case 26:  // a barrel / a barrel bomb
+        dl->AddEllipseFilled(P(0, .06f), ImVec2(r * .56f, r * .66f), icon == 26 ? rgba(R, G, B, a) : cork, 0, 24), dl->AddEllipse(P(0, .06f), ImVec2(r * .56f, r * .66f), ol, 0, 24, lw);
+        line(-.52f, -.20f, .52f, -.20f, ol, .07f), line(-.52f, .34f, .52f, .34f, ol, .07f);
+        if (icon == 26) { line(0, -.62f, .18f, -.82f, ol, .08f), disc(.22f, -.84f, .09f, rgba(255, 190, 60, a)); }
+        return true;
+    case 27: case 28: case 41: {  // a ball: smoke, a bomb or a paintball
+        disc(0, .16f, .58f, icon == 28 ? rgba(R * .6f, G * .6f, B * .6f, a) : fill);
+        disc(-.2f, -.02f, .13f, hi);
+        line(.18f, -.34f, .40f, -.66f, ol, .10f), disc(.44f, -.70f, .10f, rgba(255, 190, 60, a));
+        return true;
+    }
+    case 35:  // a boomerang
+        dl->PathClear(), dl->PathLineTo(P(-.80f, -.50f)), dl->PathBezierCubicCurveTo(P(-.20f, -.30f), P(.20f, .30f), P(.20f, .78f)), dl->PathLineTo(P(.52f, .70f)), dl->PathBezierCubicCurveTo(P(.50f, .10f), P(0, -.46f), P(-.66f, -.74f)), dl->PathFillConvex(fill);
+        dl->PathClear(), dl->PathLineTo(P(-.80f, -.50f)), dl->PathBezierCubicCurveTo(P(-.20f, -.30f), P(.20f, .30f), P(.20f, .78f)), dl->PathLineTo(P(.52f, .70f)), dl->PathBezierCubicCurveTo(P(.50f, .10f), P(0, -.46f), P(-.66f, -.74f)), dl->PathStroke(ol, lw, ImDrawFlags_Closed);
+        return true;
+    case 37:  // a throwing knife
+        poly({P(-.10f, .10f), P(.62f, -.72f), P(.46f, -.10f), P(.10f, .26f)}, steel);
+        line(-.64f, .62f, .0f, .0f, ol, .22f), line(-.64f, .62f, .0f, .0f, cork, .13f);
+        line(-.14f, .20f, .26f, -.20f, ol, .10f);
+        return true;
+    case 39:  // binoculars
+        box(-.64f, -.28f, -.10f, .50f, rgba(R * .6f, G * .6f, B * .6f, a), .12f), box(.10f, -.28f, .64f, .50f, rgba(R * .6f, G * .6f, B * .6f, a), .12f);
+        box(-.12f, -.06f, .12f, .20f, fill, .04f);
+        disc(-.37f, -.34f, .20f, steel), disc(.37f, -.34f, .20f, steel);
+        disc(-.37f, -.34f, .10f, rgba(40, 60, 90, a)), disc(.37f, -.34f, .10f, rgba(40, 60, 90, a));
+        return true;
+    case 43:  // a book
+        box(-.54f, -.70f, .54f, .72f, fill, .08f), box(-.54f, -.70f, -.38f, .72f, dark, .04f);
+        box(-.24f, -.46f, .36f, -.12f, bone, .04f), line(-.20f, .16f, .34f, .16f, bone, .06f), line(-.20f, .36f, .22f, .36f, bone, .06f);
+        return true;
+    case 0: case 30: case 32:  // ammo: a shell
+        box(-.30f, -.10f, .30f, .70f, icon == 0 ? cork : fill, .06f);
+        dl->PathClear(), dl->PathArcTo(P(0, -.10f), r * .30f, 3.14159f, 6.28318f, 16), dl->PathFillConvex(rgba(214, 170, 70, a));
+        dl->PathClear(), dl->PathArcTo(P(0, -.10f), r * .30f, 3.14159f, 6.28318f, 16), dl->PathStroke(ol, lw, ImDrawFlags_Closed);
+        box(-.34f, .58f, .34f, .76f, rgba(214, 170, 70, a), .04f);
+        return true;
+    default: return false;
+    }
+}
+
 void item_icon(ImDrawList *dl, ImVec2 c, float r, const HuntBagItem &it, bool whet, float a) {
     const uint8_t *tn = ITEM_TINT[(unsigned)it.colour % 12];
+    if (!whet && item_glyph(dl, c, r * .86f, it.icon, tn[0], tn[1], tn[2], a)) return;
     if (game_item_picture(dl, c, r, it.icon, rgba(tn[0], tn[1], tn[2], a))) return;
     float cr, cg, cb;
     {
