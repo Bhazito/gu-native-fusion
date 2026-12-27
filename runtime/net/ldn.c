@@ -106,6 +106,11 @@ enum { DR_NONE, DR_BY_USER, DR_BY_SYSTEM, DR_DESTROYED_BY_USER, DR_DESTROYED_BY_
 // ---- link protocol
 #define PROTO_MAGIC "MHGL"
 #define PROTO_VERSION 2
+// Morerokk's players (MHGURecomp, link protocol 3 to 5) share the frames below; their hub server pools 3, 4 and 5. With
+// their server as the Server setting this port says 3 (the small monster sync of emsync.c follows their rules); with
+// any other it says 2, as before. A host takes 2 to 5 (the frames are the same), a probe is answered in its own number.
+static uint16_t proto_ver(void);
+static bool proto_ok(uint16_t v) { return v == PROTO_VERSION || (v >= 3 && v <= 5); }
 enum { F_HELLO = 1, F_INFO, F_WELCOME, F_REFUSE, F_PACKET, F_DESTROY, F_AUX, F_PING };  // F_AUX: the port's own messages (emsync.c, hle/hpscale.c, hle/questend.c, the chat)
 // A link's life (1.0.2.7): each end sends F_PING (empty) every LINK_PING_NS on the TCP link, and an end that brings
 // nothing - no frame, no datagram - for LINK_SILENT_NS is gone: the host takes that player out of the network (the game
@@ -567,7 +572,7 @@ static bool udp_send(hsock s, const struct sockaddr_in *to, const Link *l, uint8
 static Hello make_hello(bool scan_only, const uint8_t *user_name) {
     Hello h = {0};
     memcpy(h.magic, PROTO_MAGIC, 4);
-    h.version = PROTO_VERSION;
+    h.version = proto_ver();
     h.scan_only = scan_only;
     h.lcv = L.lcv;
     memcpy(h.mac, L.mac, 6);
@@ -742,7 +747,7 @@ static void *station_thread(void *arg) {
     Hello h;
     if (n < (int)sizeof h || type != F_HELLO) { hclose(acc.s); return NULL; }
     memcpy(&h, buf, sizeof h);
-    if (memcmp(h.magic, PROTO_MAGIC, 4) || h.version != PROTO_VERSION) {
+    if (memcmp(h.magic, PROTO_MAGIC, 4) || !proto_ok(h.version)) {
         uint32_t r = R_CONNECT_REJECTED;
         frame_send(acc.s, F_REFUSE, &r, 4, NULL, 0);
         hclose(acc.s);
@@ -922,10 +927,10 @@ static void *host_thread(void *arg) {
                 }
                 continue;
             }
-            if (n >= 6 && !memcmp(probe, PROTO_MAGIC, 4) && rd16(probe + 4) == PROTO_VERSION) {
+            if (n >= 6 && !memcmp(probe, PROTO_MAGIC, 4) && proto_ok(rd16(probe + 4))) {
                 uint8_t reply[8 + NETINFO_SIZE];
                 memcpy(reply, PROTO_MAGIC, 4);
-                wr16(reply + 4, PROTO_VERSION);
+                wr16(reply + 4, rd16(probe + 4));
                 wr16(reply + 6, (uint16_t)g_config.ldn_port);
                 pthread_mutex_lock(&L.mu);
                 memcpy(reply + 8, L.info, NETINFO_SIZE);
@@ -954,6 +959,15 @@ static bool lobby_server(char *out) {
     config_live_ldn(s, sizeof s, NULL, 0);
     return lobby_server_of(s, out);
 }
+static uint16_t proto_ver(void) {
+    char s[LOBBY_NAME];
+    config_live_ldn(s, sizeof s, NULL, 0);
+    for (char *c = s; *c; c++) *c = (char)((*c >= 'A' && *c <= 'Z') ? *c + 32 : *c);
+    return strstr(s, "morerokk") ? 3 : PROTO_VERSION;
+}
+// True while this port speaks morerokk's link protocol (their hub server is the Server setting): what the two ports do
+// differently in the game (the small monster sync) stays off, so only what both do the same is shared.
+bool ldn_morerokk_link(void) { return proto_ver() != PROTO_VERSION; }
 // Playing online for the first time: the menu's card says which server the game connects to, and that the server sees
 // the player's IP address (settings_panel.cpp). Until it is closed ([Multiplayer] OnlineNoticeShown) no hub server is
 // asked. A search waits for it (up to wait_ms: the game searches on a thread of its own, and shows its searching while
@@ -976,7 +990,7 @@ static bool lobby_header(uint8_t *h, const char *key) {
     if (!key) config_live_ldn(NULL, 0, live, sizeof live), key = live;
     memcpy(h, "MHGS", 4);
     wr16(h + 4, LOBBY_PROTO);
-    wr16(h + 6, PROTO_VERSION);
+    wr16(h + 6, proto_ver());
     memset(h + 8, 0, 16);
     const char *k = key;
     while (*k == ' ') k++;
@@ -1736,7 +1750,7 @@ static int discover(uint8_t (*infos)[NETINFO_SIZE], struct sockaddr_in *addrs, i
     setsockopt(u, SOL_SOCKET, SO_BROADCAST, (const char *)&one, sizeof one);
     uint8_t probe[8];
     memcpy(probe, PROTO_MAGIC, 4);
-    wr16(probe + 4, PROTO_VERSION);
+    wr16(probe + 4, proto_ver());
     wr16(probe + 6, 0);
     struct sockaddr_in to = {0};
     to.sin_family = AF_INET;
@@ -1764,7 +1778,7 @@ static int discover(uint8_t (*infos)[NETINFO_SIZE], struct sockaddr_in *addrs, i
         struct sockaddr_in from;
         socklen_t fl = sizeof from;
         int k = recvfrom(u, (char *)buf, MAX_FRAME, 0, (struct sockaddr *)&from, &fl);
-        if (k < 8 + NETINFO_SIZE || memcmp(buf, PROTO_MAGIC, 4) || rd16(buf + 4) != PROTO_VERSION) continue;
+        if (k < 8 + NETINFO_SIZE || memcmp(buf, PROTO_MAGIC, 4) || !proto_ok(rd16(buf + 4))) continue;
         bool dup = false;
         for (int i = 0; i < n; i++) dup |= !memcmp(infos[i] + NI_BSSID, buf + 8 + NI_BSSID, 6);
         if (dup) continue;
