@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- The weapon gauges of the Hunter HUD are no longer drawn at all (the Bow's and the one of weapon 10 were still): the game's own stay. The damage numbers log where each of the first 40 was put on the screen ([hunt] number ... -> screen x y), to tell a wrong place from a number never drawn.
 - Fix (morerokk cca88bf7): the pipeline table grows instead of stopping at 8192 entries; with it full, draws needing another pipeline were skipped (scenery and models missing), also after a restart from the saved cache. Not built here (Vulkan).
 - Speed (morerokk 2108b849, 2668dbe4, ff9c689e): the NEON groups (two registers misc, three registers of different lengths, same length, by scalar, shift by immediate) run from runtime/neon.c, one shared implementation instead of the interpreter's slower per-lane code. Not run in game from here.
 - Multiplayer with morerokk's players: with Server set to morerokk-mhgurecomp-ldnserver.duckdns.org (Multiplayer > Server > Custom) the link says protocol 3, which their hub server pools with 4 and 5, so your hubs show in their search and theirs in yours; a host takes hellos and LAN probes of 2 to 5. Any other server keeps protocol 2 as before. In that mode the small monster sync (different rules in the two ports) stays off. Not tested against their server from here.
