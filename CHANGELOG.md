@@ -1,5 +1,8 @@
 ## Unreleased (HUD)
 
+- Round map: the area's picture is square, so the hunter's place now uses one scale for both ways (before, a long area was stretched); a move to another area whose archive is read a little after the jump no longer fills the old area's box (nothing is drawn for those seconds).
+- Items: the radial and the item bar draw their own pictures per kind of item (bottle, flask, meat, herb, mushroom, fish, bug, web, berries, ore, claw, bone, egg, dung, net, pickaxe, trap, barrel, bomb, boomerang, knife, binoculars, book, ammo...), in the item's colour; a kind not drawn keeps the game's own glyph.
+- Logs: the monster and Hunter HUD dumps ([mon], [ui]) only run when HudLog is above 0, not with the Hunter HUD on. What the log keeps by itself now is what the HUD still lacks: [place], [load] (when the loading screens' pictures are read and when a pause ends), [mapfile]/[mappos] and the first damage numbers.
 - App icon: the mantis picture the project's author made, cut to the launcher's shapes (rounded square for old Android, a picture inside the safe area for adaptive).
 - Logs: the weapon and bag logs are gone ([hud] hunter block dumps, [hudw] status layer changes, [bagnow], the item-colour scan); a [load] marker says when a loading screen ended (a gap between frames) and when the quest scene comes and goes.
 - Round map: a map with no picture in the game's files (a mod's own map, e.g. Definitive Edition's) shows parchment with a sliding grid and the trail of where the hunter has been, instead of an empty disc.
