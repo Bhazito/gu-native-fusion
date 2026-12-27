@@ -43,6 +43,7 @@ void ldn_send(const VPacket *p, const void *data, uint32_t len);  // from a loca
 void ldn_send_aux(const void *data, uint32_t len);  // the port's own message to every other game (reliable)
 // runtime/chat_port.cpp: an F_AUX message, if it is a line of the port's hub chat ("MHPC", signed): shown, and true if it
 // may go on to the other games (the host passes on only lines whose signature holds); any other message: true
+bool ldn_morerokk_link(void);  // the link speaks morerokk's protocol (3): the small monster sync stays off
 bool chat_aux_received(const void *data, uint32_t len);
 bool hitsync_aux_received(const void *data, uint32_t len);  // validated 0xE7 lag-compensation message
 // The hub server (internet hubs) for the settings menu: its last known state for these settings (ini Server, Key),

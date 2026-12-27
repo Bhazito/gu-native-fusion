@@ -196,7 +196,7 @@ void emsync_tick(void) {
     last = now;
     static int was = -1;  // last logged state
     // (crossplay: as the original game, small monsters stay each game's own: net.h)
-    if (!g_config.sync_small_monsters || !ldn_net_up() || ldn_crossplay_vanilla()) {
+    if (!g_config.sync_small_monsters || !ldn_net_up() || ldn_crossplay_vanilla() || ldn_morerokk_link()) {
         if (g_marked_n || was > 0) sync_off(!g_config.sync_small_monsters ? "the sync off" : "no network");
         g_area = -1, g_claiming = false, was = -1, sent_area = -2, sent_claim = -1;
         return;
