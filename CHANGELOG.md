@@ -1,6 +1,6 @@
 ## Unreleased (HUD)
 
-- App icon: the gold paw with ivory claws is now a 3D render (own ray-marched model, lit and shaded) over the red claw cuts.
+- App icon: the mantis picture the project's author made, cut to the launcher's shapes (rounded square for old Android, a picture inside the safe area for adaptive).
 - Logs: the weapon and bag logs are gone ([hud] hunter block dumps, [hudw] status layer changes, [bagnow], the item-colour scan); a [load] marker says when a loading screen ended (a gap between frames) and when the quest scene comes and goes.
 - Round map: a map with no picture in the game's files (a mod's own map, e.g. Definitive Edition's) shows parchment with a sliding grid and the trail of where the hunter has been, instead of an empty disc.
 - Hunter HUD: the weapons' own gauges stay as the game draws them (the redrawn weapon gauges are off); the health, stamina and clock keep the Wilds look.
