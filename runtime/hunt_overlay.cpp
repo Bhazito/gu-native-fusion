@@ -741,6 +741,10 @@ struct HudAnim {
     uint64_t first_ns = 0, hit_ns = 0, heal_ns = 0, sh_ns = 0, wg_ns = 0, last_ns = 0, act_ns = 0;
     float sopen = 0;      // the stamina line alone: out under 35% so you know when to stop running
     float open = 0;       // how far the lines are out of the emblem (0 drawn back, 1 out)
+    // (the reactive touches) a hard hit that leaves the hunter low: the alarm's start; a heal to full in one jump: the ring's;
+    // the stamina's last refill: the gold flash's; the stamina of the last frame
+    uint64_t alarm_ns = 0, rapid_ns = 0, stfull_ns = 0;
+    float st_prev = -1;
 };
 HudAnim g_hud;
 
@@ -1072,6 +1076,15 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         const bool low_st = H.st_ok && H.st < H.st_max * .35f;
         A.sopen = std::clamp(A.sopen + (low_st ? dt / .45f : -dt / .8f), 0.f, 1.f);
     }
+    if (A.hp >= 0 && H.hp_max > 0) {  // (what the reactive touches wait for: a hard hit that leaves the hunter low; a heal to full at once)
+        if (A.hp - H.hp > 3 && H.hp > 0 && (float)H.hp < .25f * (float)H.hp_max) A.alarm_ns = now;
+        if (H.hp - A.hp >= .40f * (float)H.hp_max && H.hp >= H.hp_max) A.rapid_ns = now, A.alarm_ns = 0;
+        if (H.hp >= H.hp_max * .5f) A.alarm_ns = 0;
+    }
+    if (H.st_ok) {  // (the stamina refilled to its end)
+        if (A.st_prev >= 0 && A.st_prev < H.st_max * .98f && H.st >= H.st_max * .995f) A.stfull_ns = now;
+        A.st_prev = (float)H.st;
+    }
     A.hp = H.hp, A.last_ns = now;
     const float e = A.hit_ns ? (float)((double)(now - A.hit_ns) / 1e9) : 9.f, eh = A.heal_ns ? (float)((double)(now - A.heal_ns) / 1e9) : 9.f;
     const float in = ease_out((float)((double)(now - A.first_ns) / 1e9) / .55f);  // (slides in and fades in)
@@ -1190,6 +1203,31 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddConvexPolyFilled(fl, 4, C(214, 208, 184, .9f));
     }
     auto Ce = [&](int r, int g, int b, float al) { return rgba(r, g, b, al * in); };
+    // ---- the reactive touches: after a hard hit that leaves him low, a red wave runs over the empty part of the line (and a
+    // halo breathes at the emblem); a heal to full in one jump sends a green ring out of the emblem
+    float alarm_halo = 0.f;
+    if (A.alarm_ns) {
+        const float age = (float)((double)(now - A.alarm_ns) / 1e9) - .49f;  // (the hit is told apart from the alarm: it waits)
+        if (age >= 0.f && age < 1.3f) {
+            const float t = age / 1.3f, env = std::sin(t * 3.1416f);
+            alarm_halo = env;
+            const float wx = xe + (lx1 - xe) * ease_out(t), wd = std::max(18.f * u, (lx1 - xe) * .22f);
+            if (lx1 - xe > 4.f * u) {
+                glow(dl, ImVec2(wx, y), wd, 7.f * u, 255, 48, 36, .5f * env * ha);
+                dl->AddLine(ImVec2(std::max(xe, wx - wd * .5f), y), ImVec2(std::min(lx1, wx + wd * .15f), y), C(255, 70, 54, .9f * env), std::max(1.5f, 2.2f * u));
+            }
+        }
+    }
+    if (A.rapid_ns) {
+        const float age = (float)((double)(now - A.rapid_ns) / 1e9) - .25f;  // (the line fills first; the ring follows)
+        if (age >= 0.f && age < 1.12f) {
+            const float t = age / 1.12f, rr = lerpf(7.f, 34.f, ease_out(t)) * u, al = (1.f - t) * (1.f - t * .4f);
+            glow(dl, ImVec2(x, y), rr * 1.15f, rr * 1.15f, 90, 255, 150, .18f * al * in);
+            dl->AddCircle(ImVec2(x, y), rr, rgba(10, 60, 30, .55f * al * in), 48, std::max(2.f, 3.4f * u));
+            dl->AddCircle(ImVec2(x, y), rr, rgba(150, 255, 190, .9f * al * in), 48, std::max(1.f, 1.4f * u));
+            dl->AddCircle(ImVec2(x, y), rr * .82f, rgba(90, 240, 140, .5f * al * in), 48, std::max(1.f, 1.f * u));
+        }
+    }
     // ---- the emblem, as the reference draws it: a dark disc in a bronze ring, a cream spiral with a stalk to its middle, five beads over the top
     // (the health's pips: they light with the health), a chevron and a tick above, an arc below, a bracket with a diamond where the line
     // starts, and a hooked flourish at the left. Flashes red when hit.
@@ -1219,10 +1257,14 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
             dl->AddCircleFilled(P(-.35f, -.4f), .45f * u, Ce(255, 255, 240, .8f));
         }
         const int lit = (int)std::ceil(fr0 * 5.f - .001f);
+        // the five lights change together, once every 1.01 s when his health is low: up in 0.16 s, held to 0.44 s, down by the next
+        const float ph = (float)std::fmod(sec, 1.01), up = smooth01(ph / .16f), dn = 1.f - smooth01((ph - .44f) / (1.01f - .44f));
+        const float all = vib > 0.f ? up * dn : 0.f;
+        glow(dl, ImVec2(x, y), 11 * u, 11 * u, 255, 60, 50, .33f * alarm_halo * in);
         for (int k = 0; k < 5; k++) {  // the pips
             const float a = (-160.f + 35.f * k) * 0.0174533f;
             const ImVec2 c = P(std::cos(a) * 6.3f, std::sin(a) * 6.3f);
-            const float part = std::clamp(fr0 * 5.f - k, 0.f, 1.f), pulse = k == lit - 1 && vib > 0.f ? .65f + .35f * beat : 1.f;
+            const float part = std::clamp(fr0 * 5.f - k, 0.f, 1.f), pulse = vib > 0.f ? .55f + .45f * all : 1.f;
             dl->AddCircleFilled(c, 1.95f * u, Ce(6, 12, 8, .85f));
             if (part > 0.f) {
                 glow(dl, c, 3.2f * u, 3.2f * u, sr, sg, sb, .4f * part * pulse * in);
@@ -1264,6 +1306,13 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         const float ef = empty ? (float)std::sin(sec * 9) * .5f + .5f : 0.f;
         dl->AddLine(ImVec2(se, sy), ImVec2(sm, sy), C(0, 8, 6, .45f), 2.6f * u);
         dl->AddLine(ImVec2(se, sy), ImVec2(sm, sy), C(60, 54, 40, .5f), 1.1f * u);
+        if (A.stfull_ns) {  // the refill done: a gold flash at the line's end
+            const float p = (float)((double)(now - A.stfull_ns) / 1e9) / .46f;
+            if (p >= 0.f && p < 1.f) {
+                glow(dl, ImVec2(se, sy), (7.f + 12.f * p) * u, (5.f + 6.f * p) * u, 255, 214, 80, .7f * (1.f - p) * ha);
+                dl->AddLine(ImVec2(se - 10 * u * p, sy), ImVec2(se, sy), C(255, 244, 190, .9f * (1.f - p)), std::max(1.5f, 2.4f * u));
+            }
+        }
         for (float dx = sm + 2.5f * u; dx < sx1 - 1.5f * u; dx += 6.f * u)  // (what a stamina boost would add)
             dl->AddLine(ImVec2(dx, sy), ImVec2(std::min(dx + 3.4f * u, sx1), sy), C(150, 164, 154, .34f), std::max(1.f, 1.1f * u));
         if (!spent) {
@@ -1646,7 +1695,7 @@ bool hud_button(ImDrawList *dl, ImVec2 c, float h, int which, float a) {
 // a small picture for an item: the game's own icon when its files are there, else a flask with the icon's colour (a whetstone: a slanted stone)
 // The item's colour number (itemData.itm +17) as the game's own bar tints its icon. 2 and 3 are read off the game's bar in a recording
 // (orange, lavender); the rest are placed in the same family and are corrected the same way when a recording shows them.
-static const uint8_t ITEM_TINT[12][3] = {{240, 240, 240}, {240, 130, 150}, {230, 150, 85}, {150, 180, 245}, {120, 215, 120}, {240, 220, 90},
+static const uint8_t ITEM_TINT[12][3] = {{240, 240, 240}, {240, 130, 150}, {230, 150, 85}, {105, 150, 240}, {120, 215, 120}, {240, 220, 90},
                                          {200, 150, 100}, {110, 215, 235}, {100, 140, 240}, {185, 130, 230}, {235, 120, 190}, {170, 170, 175}};
 // Item pictures drawn here, one per kind of item the game's data names (its icon number); the colour is the item's own colour number.
 // Own shapes: a bottle, a flask, meat, a herb, a mushroom, a bomb, ...; a kind not drawn here keeps the game's own glyph.
@@ -1814,8 +1863,8 @@ static bool item_glyph(ImDrawList *dl, ImVec2 c, float r, int icon, int R, int G
 
 void item_icon(ImDrawList *dl, ImVec2 c, float r, const HuntBagItem &it, bool whet, float a) {
     const uint8_t *tn = ITEM_TINT[(unsigned)it.colour % 12];
+    if (!whet && game_item_picture(dl, c, r, it.icon, rgba(tn[0], tn[1], tn[2], a))) return;
     if (!whet && item_glyph(dl, c, r * .86f, it.icon, tn[0], tn[1], tn[2], a)) return;
-    if (game_item_picture(dl, c, r, it.icon, rgba(tn[0], tn[1], tn[2], a))) return;
     float cr, cg, cb;
     {
         float hh, ss, vv;
