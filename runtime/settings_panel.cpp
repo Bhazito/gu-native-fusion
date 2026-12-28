@@ -963,6 +963,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(bloom);
     SAME(grass);
     SAME(near_leaves);
+    SAME(foveated);
     SAME(effects);
     SAME(reverb);
     SAME(adreno_fix);
@@ -4410,6 +4411,16 @@ void rows_graphics_55(std::vector<Row> &r) {
 }
 void reset_graphics_55() { s.draft.near_leaves = config_defaults().near_leaves; }
 MENU_ENTRY("graphics", 55, rows_graphics_55, reset_graphics_55);
+// [Performance] Foveated: the 3D scene shaded coarser towards the edges (a start-up setting: nvn/vulkan/exec.c fdm_*)
+void rows_graphics_56(std::vector<Row> &r) {
+    add_choice(r, "foveated", en_es("Foveated shading (restart)", "Sombreado foveal (reiniciar)"), std::clamp(s.draft.foveated, 0, 3),
+               {tr("Off"), tr("Low"), tr("Medium"), tr("High")}, [](int v) { s.draft.foveated = v; }, ini("Foveated"));
+    r.back().help = en_es(
+        "Shades the 3D scene in full at the middle of the picture and coarser towards the edges, on a GPU that supports it (Mali G57 and newer, Adreno 6xx and newer). That frees GPU time, so a higher RenderScale or upscaler quality holds 30 FPS. The edges look softer, most with High. It applies the next time the game starts. Off by default.",
+        "Dibuja la escena 3D completa en el centro de la imagen y más gruesa hacia los bordes, en una GPU que lo soporte (Mali G57 y posteriores, Adreno 6xx y posteriores). Libera tiempo de GPU para que una escala de render o calidad del reescalador mayor mantenga 30 FPS. Los bordes se ven más suaves, más con Alto. Se aplica al volver a abrir el juego. Apagado por defecto.");
+}
+void reset_graphics_56() { s.draft.foveated = config_defaults().foveated; }
+MENU_ENTRY("graphics", 56, rows_graphics_56, reset_graphics_56);
 void rows_graphics_60(std::vector<Row> &r) {
     number(r, "volume", "Volume", &s.draft.volume, (int)lo("Volume"), (int)hi("Volume"), 1, ini("Volume"));
     r.back().value = std::to_string(s.draft.volume) + "%";

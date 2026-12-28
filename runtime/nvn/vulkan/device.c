@@ -876,6 +876,28 @@ static void create_device(void) {
     if (g_vk.divisor) ext[n_ext++] = VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
     g_vk.stencil_export = has_ext(ep, ne, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);  // (MSAA stencil resolve)
     if (g_vk.stencil_export) ext[n_ext++] = VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
+    // [Performance] Foveated: the density map, only when asked for (Off leaves the device as it was) and when the GPU has
+    // the feature (asked once, on its own, before the device is made)
+    g_vk.fdm = false;
+    if (g_config.foveated > 0 && has_ext(ep, ne, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME) &&
+        !getenv("MHGU_VK_NO_FDM")) {
+        VkPhysicalDeviceFragmentDensityMapFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &ff};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &f2);
+        VkPhysicalDeviceFragmentDensityMapPropertiesEXT fp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &fp};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+        if (ff.fragmentDensityMap && fp.minFragmentDensityTexelSize.width && fp.minFragmentDensityTexelSize.height &&
+            fp.minFragmentDensityTexelSize.width <= 64 && fp.minFragmentDensityTexelSize.height <= 64) {
+            g_vk.fdm = true;
+            g_vk.fdm_min[0] = fp.minFragmentDensityTexelSize.width, g_vk.fdm_min[1] = fp.minFragmentDensityTexelSize.height;
+            ext[n_ext++] = VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME;
+            LOG("[vk] foveated shading %d: the density map's texel %ux%u (at most %ux%u)\n", g_config.foveated, g_vk.fdm_min[0],
+                g_vk.fdm_min[1], fp.maxFragmentDensityTexelSize.width, fp.maxFragmentDensityTexelSize.height);
+        } else
+            LOG("[vk] foveated shading asked for: the GPU's density map feature is not there\n");
+    } else if (g_config.foveated > 0)
+        LOG("[vk] foveated shading asked for: this GPU has no VK_EXT_fragment_density_map\n");
     // (only a structure a pipeline build fills in: whether the driver's pipeline cache had it, for the log's line when the
     // start's builds are done, exec.c. MHGU_VK_NO_FEEDBACK=1: not asked for)
     g_vk.creation_feedback = has_ext(ep, ne, VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME) && !getenv("MHGU_VK_NO_FEEDBACK");
@@ -957,6 +979,13 @@ static void create_device(void) {
                                             .storageBuffer16BitAccess = f11_have.storageBuffer16BitAccess, .pNext = &f12};
     VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                    .pNext = g_vk.api12 ? (void *)&f11 : g_vk.custom_border ? (void *)&cbc : g_vk.divisor ? (void *)&div : NULL};
+    VkPhysicalDeviceFragmentDensityMapFeaturesEXT fdm_on = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT,
+                                                           .fragmentDensityMap = VK_TRUE};
+    if (g_vk.fdm) {  // (at the end of the chain, whatever it holds)
+        VkBaseOutStructure *tail = (VkBaseOutStructure *)&f;
+        while (tail->pNext) tail = tail->pNext;
+        tail->pNext = (VkBaseOutStructure *)&fdm_on;
+    }
     VkPhysicalDeviceFeatures *b = &f.features, *h = &have.features;
     b->independentBlend = h->independentBlend;
     b->dualSrcBlend = h->dualSrcBlend;

@@ -1851,6 +1851,9 @@ static pthread_mutex_t rp_lock = PTHREAD_MUTEX_INITIALIZER;  // (pipeline worker
 // layout there DEPTH_STENCIL_READ_ONLY_OPTIMAL, from and back to GENERAL around it (layouts don't change compatibility
 // either), loaded, never cleared as the pass begins.
 #define RP_RO_DEPTH (1u << 9)
+// RP_FDM in noload: the pass also has a fragment density map attachment, last (exec.c fdm_map_view; a variant like the
+// others, which pipelines made with the plain pass are used with)
+#define RP_FDM (1u << 10)
 static VkRenderPass render_pass(const VkFormat *color, uint32_t ncolor, VkFormat depth, uint32_t samples, uint32_t noload) {
     static struct { VkFormat c[8], d; uint32_t n, s, nl; VkRenderPass rp; } tab[512];
     static int ntab;
@@ -1862,7 +1865,7 @@ static VkRenderPass render_pass(const VkFormat *color, uint32_t ncolor, VkFormat
             pthread_mutex_unlock(&rp_lock);
             return rp;
         }
-    VkAttachmentDescription a[9];
+    VkAttachmentDescription a[10];
     VkAttachmentReference cref[8], dref;
     uint32_t na = 0;
     // (MSAA: the multisampled images stay in their attachment layouts: textures.c vk_tex_ms)
@@ -1886,6 +1889,16 @@ static VkRenderPass render_pass(const VkFormat *color, uint32_t ncolor, VkFormat
                                           .initialLayout = dl, .finalLayout = dl};
         dref = (VkAttachmentReference){na++, ro ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : dl};
     }
+    VkRenderPassFragmentDensityMapCreateInfoEXT fdmci = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_FRAGMENT_DENSITY_MAP_CREATE_INFO_EXT};
+    bool with_fdm = (noload & RP_FDM) && g_vk.fdm && na < 10;
+    if (with_fdm) {  // the density map: read as the pass begins, never written (loaded, not stored)
+        a[na] = (VkAttachmentDescription){.format = VK_FORMAT_R8G8_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                          .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                                          .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                                          .initialLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT,
+                                          .finalLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT};
+        fdmci.fragmentDensityMapAttachment = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT};
+    }
     VkSubpassDescription sp = {.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = ncolor,
                                .pColorAttachments = cref, .pDepthStencilAttachment = depth != VK_FORMAT_UNDEFINED ? &dref : NULL};
     // (the full barriers around passes order them; these keep the implicit external dependencies broad)
@@ -1895,7 +1908,8 @@ static VkRenderPass render_pass(const VkFormat *color, uint32_t ncolor, VkFormat
         {0, VK_SUBPASS_EXTERNAL, VK_STAGES_ALL & ~(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT), VK_STAGES_ALL,
          VK_ACCESS_ALL_WRITES, VK_ACCESS_ALL, 0}};
     VkRenderPassCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = na, .pAttachments = a,
-                                 .subpassCount = 1, .pSubpasses = &sp, .dependencyCount = 2, .pDependencies = dep};
+                                 .subpassCount = 1, .pSubpasses = &sp, .dependencyCount = 2, .pDependencies = dep,
+                                 .pNext = with_fdm ? (const void *)&fdmci : NULL};
     VkRenderPass rp;
     VK_CHECK(vkCreateRenderPass(g_vk.dev, &ci, NULL, &rp));
     if (ntab < 512) {
@@ -2992,6 +3006,85 @@ static uint32_t noload_clears(uint32_t w, uint32_t h, bool stencil, VkClearValue
 
 static NvnTexture *reshade_force_load_target;
 
+// ---- [Performance] Foveated (VK_EXT_fragment_density_map): the 3D scene's passes read a small image that says how
+// coarse to shade where: 1 at the middle of the picture, 1/2 and 1/4 (a fragment per 2x2 or 4x4 pixels, as far as the
+// GPU can) towards the edges and corners, by the level (1 Low .. 3 High). Made when the picture's size or the level
+// changes, filled by a copy recorded before the pass begins. The picture the pass draws is not "subsampled": the GPU
+// shades coarser and fills the pixels from those fragments. A failure turns it off for the run.
+static struct { VkImage img; VmaAllocation mem; VkImageView view; uint32_t fw, fh, level; bool dead; } fdm_map;
+static VkImageView fdm_map_view(VkCommandBuffer cb, uint32_t fw, uint32_t fh) {
+    const uint32_t level = (uint32_t)g_config.foveated;
+    if (fdm_map.dead) return VK_NULL_HANDLE;
+    if (fdm_map.view && fdm_map.fw == fw && fdm_map.fh == fh && fdm_map.level == level) return fdm_map.view;
+    if (fdm_map.view) {  // (another size or level: the old one goes when the GPU is done with it)
+        vk_defer_view(fdm_map.view);
+        vk_defer_image(fdm_map.img, fdm_map.mem);
+        fdm_map.view = VK_NULL_HANDLE, fdm_map.img = VK_NULL_HANDLE, fdm_map.mem = NULL;
+    }
+    const uint32_t tx = g_vk.fdm_min[0], ty = g_vk.fdm_min[1];
+    const uint32_t dw = (fw + tx - 1) / tx, dh = (fh + ty - 1) / ty;
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8_UNORM,
+                            .extent = {dw, dh, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkImage img = VK_NULL_HANDLE;
+    VmaAllocation mem = NULL;
+    if (vmaCreateImage(g_vk.vma, &ci, &ai, &img, &mem, NULL) != VK_SUCCESS) goto fail;
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = img, .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                .format = VK_FORMAT_R8G8_UNORM,
+                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkImageView view = VK_NULL_HANDLE;
+    if (vkCreateImageView(g_vk.dev, &vi, NULL, &view) != VK_SUCCESS) {
+        vmaDestroyImage(g_vk.vma, img, mem);
+        goto fail;
+    }
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)dw * dh * 2,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    VmaAllocationCreateInfo bai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    VkBuffer buf = VK_NULL_HANDLE;
+    VmaAllocation bmem = NULL;
+    VmaAllocationInfo binfo;
+    if (vmaCreateBuffer(g_vk.vma, &bi, &bai, &buf, &bmem, &binfo) != VK_SUCCESS || !binfo.pMappedData) {
+        if (buf) vmaDestroyBuffer(g_vk.vma, buf, bmem);
+        vkDestroyImageView(g_vk.dev, view, NULL);
+        vmaDestroyImage(g_vk.vma, img, mem);
+        goto fail;
+    }
+    // (the density: the distance from the middle, the picture's edges at 1; each level's rings)
+    static const float RING[4][2] = {{9.f, 9.f}, {1.0f, 9.f}, {0.8f, 1.2f}, {0.6f, 0.9f}};
+    const float r1 = RING[level > 3 ? 3 : level][0], r2 = RING[level > 3 ? 3 : level][1];
+    uint8_t *px = (uint8_t *)binfo.pMappedData;
+    for (uint32_t y = 0; y < dh; y++)
+        for (uint32_t x = 0; x < dw; x++) {
+            float nx = ((float)x + .5f) * (float)tx / (float)fw * 2.f - 1.f, ny = ((float)y + .5f) * (float)ty / (float)fh * 2.f - 1.f;
+            float r = sqrtf(nx * nx + ny * ny);
+            uint8_t d = r > r2 ? 64 : r > r1 ? 128 : 255;  // (1, 1/2, 1/4 of the density, in both directions)
+            px[(y * dw + x) * 2] = d, px[(y * dw + x) * 2 + 1] = d;
+        }
+    VkImageMemoryBarrier ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0,
+                               .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                               .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                               .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img,
+                               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
+    VkBufferImageCopy cp = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {dw, dh, 1}};
+    vkCmdCopyBufferToImage(cb, buf, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, ib.dstAccessMask = VK_ACCESS_FRAGMENT_DENSITY_MAP_READ_BIT_EXT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ib.newLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT_EXT, 0, 0, NULL, 0, NULL, 1, &ib);
+    vk_defer_buffer(buf, bmem);  // (the copy is recorded: it goes when the GPU has run it)
+    fdm_map.img = img, fdm_map.mem = mem, fdm_map.view = view, fdm_map.fw = fw, fdm_map.fh = fh, fdm_map.level = level;
+    LOG("[vk] foveated shading %u: a %ux%u density map for the %ux%u scene (texel %ux%u)\n", level, dw, dh, fw, fh, tx, ty);
+    return view;
+fail:
+    fdm_map.dead = true;
+    LOG("[vk] foveated shading: the density map could not be made: off for this run\n");
+    return VK_NULL_HANDLE;
+}
+
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
@@ -3186,7 +3279,21 @@ static void begin_pass(void) {
     }
     pass_ro_depth = ro;
     uint32_t rp_bits = pass_noload | (ro ? RP_RO_DEPTH : 0);
+    // [Performance] Foveated: the 3D scene's own passes (the render size, a depth target, no MSAA, no menu's models)
+    // read the density map
+    VkImageView fdm_v = VK_NULL_HANDLE;
+    if (g_vk.fdm && g_config.foveated > 0 && !fdm_map.dead && !pass_msaa && pass_samples == 1 && pass_depth != VK_FORMAT_UNDEFINED &&
+        pass_ncolor > 0 && nviews >= 2 && nviews <= 5 && minw == g_render_size[0] && minh == g_render_size[1] && !ui_menu_open &&
+        !pass_models && !g_shadow_scissor_mode && !preview_mapped())
+        fdm_v = fdm_map_view(cb, minw, minh);
+    if (fdm_v) rp_bits |= RP_FDM;
     VkRenderPass begin_rp = rp_bits ? render_pass(pass_color, pass_ncolor, pass_depth, pass_samples, rp_bits) : pass_rp;
+    if (fdm_v) {  // (the framebuffer of that pass: the same views and the density map after them)
+        VkImageView fv[10];
+        memcpy(fv, views, nviews * sizeof *views);
+        fv[nviews] = fdm_v;
+        fb = vk_framebuffer(begin_rp, fv, nviews + 1, minw, minh);
+    }
     if (pass_noload) stat_noload++;
     gp_mark("  (between passes)");
     VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = begin_rp, .framebuffer = fb,
