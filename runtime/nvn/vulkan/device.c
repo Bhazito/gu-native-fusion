@@ -917,7 +917,10 @@ static void create_device(void) {
     // [Performance] Foveated: the density map, only when asked for (Off leaves the device as it was) and when the GPU has
     // the feature (asked once, on its own, before the device is made)
     g_vk.fdm = false;
-    if (g_config.foveated > 0 && fdm_blocked()) {
+    if (g_config.foveated > 0 && g_vk.props.vendorID == 0x13B5 && !getenv("MHGU_VK_FORCE_FDM")) {
+        // (Mali-G57, driver r40p0: the driver itself crashed (SIGSEGV in libGLES_mali) a moment after the first density map pass)
+        LOG("[vk] foveated shading asked for: left off on this Mali driver (it crashed in the driver's own code)\n");
+    } else if (g_config.foveated > 0 && fdm_blocked()) {
         LOG("[vk] foveated shading: the last run closed while using it: off in this build (a new build tries again)\n");
     } else if (g_config.foveated > 0 && has_ext(ep, ne, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME) &&
         !getenv("MHGU_VK_NO_FDM")) {
