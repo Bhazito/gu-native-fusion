@@ -343,13 +343,22 @@ void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t 
         if (by_hit && style == HUNT_STYLE_WILDS) ink = WILDS_INK[std::min<int>(n.kind, 4)];
         if (by_hit && style == HUNT_STYLE_RISE) ink = RISE_INK[std::min<int>(n.kind, 4)];
         const bool crit = n.crit != 0;  // (the critical effects with any colour setting: they were only drawn with "By hit")
-        const float cx = p.x0 + n.x * p.w + jitter;
+        const float cx = p.x0 + std::clamp(n.x, .04f, .96f) * p.w + jitter;
+        {  // (the first draws: where on the display, how big, with which font; off the picture's top it is brought in)
+            static int drawn;
+            if (drawn < 30) {
+                drawn++;
+                rt_logf("[hunt] number %d drawn: x %.0f y %.0f of %.0fx%.0f (picture at %.0f %.0f), size %.1f, style %d, age %.2f s, font %s\n", value,
+                    (double)cx, (double)(p.y0 + n.y * p.h), (double)p.w, (double)p.h, (double)p.x0, (double)p.y0, (double)base, style,
+                    (double)secs, digits ? "ok" : "none");
+            }
+        }
 
         if (style == HUNT_STYLE_CLASSIC) {
             // (as the port had them: rising and fading, a dark outline)
             const float age = std::min(t, 1.f), rise = RISE * h * (1 - (1 - age) * (1 - age));
             const ImVec2 sz = classic_font->CalcTextSizeA(base, 1e9f, 0, text);
-            const ImVec2 at(cx - sz.x * .5f, p.y0 + n.y * p.h - rise - sz.y * .5f);
+            const ImVec2 at(cx - sz.x * .5f, p.y0 + std::clamp(n.y, .06f, .94f) * p.h - rise - sz.y * .5f);
             const int a = (int)(255 * std::clamp(t < FADE ? 1 : 1 - (t - FADE) / (1 - FADE), 0.f, 1.f));
             const float o = std::max(1.f, base * .07f);
             outlined(dl, classic_font, base, at, ink, a, text, o);
@@ -397,7 +406,7 @@ void numbers(ImDrawList *dl, const HuntView &v, const Pic &p, float h, uint64_t 
         }
         const float widen = style == HUNT_STYLE_RISE ? 1.08f : 1.f;
         const ImVec2 sz = digits->CalcTextSizeA(base, 1e9f, 0, text);
-        const ImVec2 mid(cx, p.y0 + n.y * p.h - lift);  // (the figures' middle)
+        const ImVec2 mid(cx, p.y0 + std::clamp(n.y, .06f, .94f) * p.h - lift);  // (the figures' middle)
         const ImVec2 at(mid.x - sz.x * .5f, mid.y - sz.y * .5f);
         const float baseline = mid.y + px * .38f;
         if (crit && style != HUNT_STYLE_WILDS) rise_slash(dl, mid, px * pop, fscale, alpha, n.crit < 0);  // (Rise's slash goes under the figures)

@@ -3286,7 +3286,13 @@ static void begin_pass(void) {
         pass_ncolor > 0 && nviews >= 2 && nviews <= 5 && minw == g_render_size[0] && minh == g_render_size[1] && !ui_menu_open &&
         !pass_models && !g_shadow_scissor_mode && !preview_mapped())
         fdm_v = fdm_map_view(cb, minw, minh);
-    if (fdm_v) rp_bits |= RP_FDM;
+    if (fdm_v) {
+        static unsigned engaged;
+        if (engaged == 0) vk_fdm_mark("trying");
+        else if (engaged == 4000) vk_fdm_mark("ok");
+        engaged++;
+        rp_bits |= RP_FDM;
+    }
     VkRenderPass begin_rp = rp_bits ? render_pass(pass_color, pass_ncolor, pass_depth, pass_samples, rp_bits) : pass_rp;
     if (fdm_v) {  // (the framebuffer of that pass: the same views and the density map after them)
         VkImageView fv[10];
