@@ -1,5 +1,7 @@
 ## Unreleased (HUD)
 
+- Foveated shading: left off on ARM Mali GPUs. A Mali-G57 (driver r40p0) crashed inside the driver right after the first density-map pass (log of 2026-12-28); the guard file remains for other GPUs.
+
 - Foveated shading: crash guard. If the last run closed while using it, it stays off in that build (fdm_state.txt in the player's folder); a new build tries again.
 
 - Damage numbers: kept inside the picture (a hit above the top edge was drawn off screen); the first draws are logged (`[hunt] number … drawn`).
