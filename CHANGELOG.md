@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- New: Foveated shading ([Performance] Foveated = Off / Low / Medium / High, Graphics menu, needs a restart): the 3D scene's passes use VK_EXT_fragment_density_map (Mali G57 has it, Adreno 6xx too) and are shaded in full at the middle and 1/2 and 1/4 towards the edges, so a higher RenderScale or upscaler quality holds 30 FPS. Off by default; nothing changes in the device or the passes while it is Off. Written without a GPU to run it on: the log's [vk] foveated lines say what happened.
 - The weapon gauges of the Hunter HUD are no longer drawn at all (the Bow's and the one of weapon 10 were still): the game's own stay. The damage numbers log where each of the first 40 was put on the screen ([hunt] number ... -> screen x y), to tell a wrong place from a number never drawn.
 - Fix (morerokk cca88bf7): the pipeline table grows instead of stopping at 8192 entries; with it full, draws needing another pipeline were skipped (scenery and models missing), also after a restart from the saved cache. Not built here (Vulkan).
 - Speed (morerokk 2108b849, 2668dbe4, ff9c689e): the NEON groups (two registers misc, three registers of different lengths, same length, by scalar, shift by immediate) run from runtime/neon.c, one shared implementation instead of the interpreter's slower per-lane code. Not run in game from here.

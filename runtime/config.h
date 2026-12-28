@@ -257,6 +257,7 @@ typedef struct {
     int lowend_hud;            // [Performance] LowEndHUD: LOWEND_HUD_* (config.c lowend_hud), the HUD's size over the smaller 3D picture; 0 Screen
     int keep_weapon_hud;       // [Hunting Aids] KeepWeaponHud: the game's own sharpness and weapon gauges stay (a mod's weapon HUD shows); off by default
     int map_hud;               // [Hunting Aids] MapHud: the quest's map drawn as Wilds' round minimap, in the game's map place (0 off, the default)
+    int foveated;              // [Performance] Foveated: 0 Off (default), 1 Low, 2 Medium, 3 High: the 3D scene shaded coarser towards the edges (a start-up setting: VK_EXT_fragment_density_map, nvn/vulkan/exec.c fdm_*)
 } Config;
 // [Performance] LowEndHUD: Screen, the HUD at the screen's size up to 720 lines or twice the 3D picture's (as before); 720, at most 720
 // lines; With3D, in the 3D picture itself, as without Low-end mode

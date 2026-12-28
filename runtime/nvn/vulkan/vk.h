@@ -46,6 +46,8 @@ typedef struct {
     bool fsr_fp16, fsr_storage_wo_format;  // FSR (fsr.c): shaderFloat16 / shaderStorageImageWriteWithoutFormat enabled
     bool shader_storage_image_extended_formats; // typed storage-image formats for ReShade compute
     bool creation_feedback;    // VK_EXT_pipeline_creation_feedback: a pipeline build says whether the driver's cache had it
+    bool fdm;                  // VK_EXT_fragment_density_map is enabled (only when [Performance] Foveated asks: exec.c fdm_*)
+    uint32_t fdm_min[2];       // its smallest density map texel (the map's resolution is the picture's over this)
     // window
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;

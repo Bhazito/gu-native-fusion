@@ -338,6 +338,12 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "NearLeaves = Off\n"
     "\n"
+    "; The 3D scene shaded coarser towards the edges of the picture and in full at the middle, on a GPU with\n"
+    "; VK_EXT_fragment_density_map (Mali Valhall such as the G57, Adreno 6xx and newer): less to shade, so a higher RenderScale\n"
+    "; or upscaler quality holds the frame rate. Off, Low, Medium or High (the larger the coarser area). Needs a restart\n"
+    "; Default: Off\n"
+    "Foveated = Off\n"
+    "\n"
     "; The game's particle effects: hits, sparks, fire, breath, dust, rain. Off: faster on a weak GPU, but the effects\n"
     "; that warn of a monster's attack go too\n"
     "; Default: On\n"
@@ -1120,6 +1126,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Performance", "Effects", effects, false),
     ON_OFF("Performance", "Bloom", bloom, false),
     {"Performance", "AdrenoFix", SET_CHOICE, F(adreno_fix), 0, 0, 0, "Auto,Off", NULL, true, ERR_MISC},
+    {"Performance", "Foveated", SET_CHOICE, F(foveated), 0, 0, 0, "Off|false|no|0,Low|1,Medium|2,High|3", NULL, true, ERR_MISC},
 #ifdef __ANDROID__
     ON_OFF("Performance", "ShowStats", show_stats, false),
 #else  // (a desktop: On is the menu's Basic, as an older file has it; Full adds the GPU's and the CPU's lines)
