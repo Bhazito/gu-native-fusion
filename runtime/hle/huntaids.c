@@ -1099,6 +1099,13 @@ static void step(uint64_t now) {
         for (int i = 0; i < g_nnum; i++) {
             HuntNumber *n = &v->num[v->nnum++];
             n->shown = project(view, proj, g_num[i].p, &n->x, &n->y);
+            {  // (the first looks at a number's place: where it was put on the screen, or why not)
+                static int seen;
+                if (seen < 40 && now - g_num[i].born < 100000000ull) {
+                    seen++;
+                    LOG("[hunt] number %d at world %.1f %.1f %.1f -> screen %.3f %.3f, %s\n", g_num[i].value, g_num[i].p[0], g_num[i].p[1], g_num[i].p[2], (double)n->x, (double)n->y, n->shown ? "in front of the camera" : "NOT shown (behind the camera or not a number)");
+                }
+            }
             n->value = g_num[i].value, n->id = g_num[i].id, n->born_ns = g_num[i].born, n->last_ns = g_num[i].last;
             n->kind = g_num[i].kind, n->crit = g_num[i].crit, n->element = g_num[i].element, n->elem = g_num[i].elem;
             n->hits = g_num[i].hits;

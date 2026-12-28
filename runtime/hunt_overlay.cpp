@@ -1424,7 +1424,7 @@ void hunter_hud(ImDrawList *dl, const HuntHunter &H, float x, float y, float len
         dl->AddCircle(ImVec2(gl - 15.5f * u, ky + kh * .5f), 2.7f * u, C(214, 220, 214, 1.f), 0, std::max(1.f, 1.1f * u));
     }
     // ---- the weapon's own gauge (each weapon has its own design)
-    if (H.wg_ok || H.weapon == 8 || H.weapon == 10) weapon_hud(dl, H, kgx + 20 * u, kgy + 30 * u, u, now, ha);
+    if (false && (H.wg_ok || H.weapon == 8 || H.weapon == 10)) weapon_hud(dl, H, kgx + 20 * u, kgy + 30 * u, u, now, ha);
 }
 
 // The bars (MH4U's hunt_bars_layout and hunt_bars_draw): at their own place, from the top, the right end left of the
