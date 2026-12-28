@@ -1,5 +1,7 @@
 ## Unreleased (HUD)
 
+- Item icons: the bar now draws the game's own icon cell (same one as the pouch wheel) tinted by its colour; the hand-drawn shapes are only a fallback.
+
 - Hunter HUD, reactive touches (the behaviours described in the "Pulso" notes a friend shared, a modified version of ZaxParra22's bars module for another engine; written here from the description, none of its code is in this repo): the five lights of the emblem change together on a 1.01 s cycle when health is low; after a hard hit that leaves him under 25% a red wave runs over the empty part of the line after 0.49 s, with a halo at the emblem; a heal to full in one jump (40% or more) sends a green ring out of the emblem; the stamina's refill done flashes gold at the line's end. Not seen in game from here.
 - New: Foveated shading ([Performance] Foveated = Off / Low / Medium / High, Graphics menu, needs a restart): the 3D scene's passes use VK_EXT_fragment_density_map (Mali G57 has it, Adreno 6xx too) and are shaded in full at the middle and 1/2 and 1/4 towards the edges, so a higher RenderScale or upscaler quality holds 30 FPS. Off by default; nothing changes in the device or the passes while it is Off. Written without a GPU to run it on: the log's [vk] foveated lines say what happened.
 - The weapon gauges of the Hunter HUD are no longer drawn at all (the Bow's and the one of weapon 10 were still): the game's own stay. The damage numbers log where each of the first 40 was put on the screen ([hunt] number ... -> screen x y), to tell a wrong place from a number never drawn.

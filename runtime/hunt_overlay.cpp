@@ -1695,7 +1695,7 @@ bool hud_button(ImDrawList *dl, ImVec2 c, float h, int which, float a) {
 // a small picture for an item: the game's own icon when its files are there, else a flask with the icon's colour (a whetstone: a slanted stone)
 // The item's colour number (itemData.itm +17) as the game's own bar tints its icon. 2 and 3 are read off the game's bar in a recording
 // (orange, lavender); the rest are placed in the same family and are corrected the same way when a recording shows them.
-static const uint8_t ITEM_TINT[12][3] = {{240, 240, 240}, {240, 130, 150}, {230, 150, 85}, {150, 180, 245}, {120, 215, 120}, {240, 220, 90},
+static const uint8_t ITEM_TINT[12][3] = {{240, 240, 240}, {240, 130, 150}, {230, 150, 85}, {105, 150, 240}, {120, 215, 120}, {240, 220, 90},
                                          {200, 150, 100}, {110, 215, 235}, {100, 140, 240}, {185, 130, 230}, {235, 120, 190}, {170, 170, 175}};
 // Item pictures drawn here, one per kind of item the game's data names (its icon number); the colour is the item's own colour number.
 // Own shapes: a bottle, a flask, meat, a herb, a mushroom, a bomb, ...; a kind not drawn here keeps the game's own glyph.
@@ -1863,8 +1863,8 @@ static bool item_glyph(ImDrawList *dl, ImVec2 c, float r, int icon, int R, int G
 
 void item_icon(ImDrawList *dl, ImVec2 c, float r, const HuntBagItem &it, bool whet, float a) {
     const uint8_t *tn = ITEM_TINT[(unsigned)it.colour % 12];
+    if (!whet && game_item_picture(dl, c, r, it.icon, rgba(tn[0], tn[1], tn[2], a))) return;
     if (!whet && item_glyph(dl, c, r * .86f, it.icon, tn[0], tn[1], tn[2], a)) return;
-    if (game_item_picture(dl, c, r, it.icon, rgba(tn[0], tn[1], tn[2], a))) return;
     float cr, cg, cb;
     {
         float hh, ss, vv;
