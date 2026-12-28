@@ -42,6 +42,7 @@
 // So it goes by what the frames need: on after EASY_RUNS seconds or so of frames using under half the target, off at once
 // when they near it (MHGU_ADPF_EFFICIENT=0: never).
 #define _GNU_SOURCE
+#include <sys/syscall.h>
 #include <android/api-level.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -123,6 +124,53 @@ static __thread unsigned t_roles;  // the roles this thread has given already
 static __thread int t_slot = -1;   // its entry in thr (-1: none, the table was full)
 static void role_name(unsigned roles, char *buf, size_t size);
 
+// Two big cores and six little ones (Unisoc T606, Helio G80/G85 ...): Android's scheduler keeps putting the game's thread on a little
+// core, and that thread is the one that sets the frame rate. The game thread and the translating thread are kept to the big ones
+// (MHGU_PERF_BIGCORES=0 turns it off). Found by the cores' part number in /proc/cpuinfo, once.
+static uint64_t big_mask(void) {
+    static uint64_t mask;
+    static int done;
+    if (done) return mask;
+    done = 1;
+    const char *e = getenv("MHGU_PERF_BIGCORES");
+    if (e && *e == '0') return 0;
+    unsigned part[64];
+    int n = 0;
+    FILE *f = fopen("/proc/cpuinfo", "re");
+    if (!f) return 0;
+    char line[256];
+    int cpu = -1;
+    while (fgets(line, sizeof line, f)) {
+        int c;
+        unsigned v;
+        if (sscanf(line, "processor : %d", &c) == 1) cpu = c;
+        else if (cpu >= 0 && cpu < 64 && sscanf(line, "CPU part : %x", &v) == 1) {
+            part[cpu] = v;
+            if (cpu + 1 > n) n = cpu + 1;
+        }
+    }
+    fclose(f);
+    if (n != 8) return 0;
+    unsigned top = 0;
+    for (int i = 0; i < n; i++) if (part[i] > top) top = part[i];
+    uint64_t m = 0;
+    int big = 0;
+    for (int i = 0; i < n; i++) if (part[i] == top) m |= 1ull << i, big++;
+    if (big != 2) return 0;  // (only the 2 + 6 phones: elsewhere the scheduler already does well)
+    mask = m;
+    LOG("[perf] big cores: the game and translating threads kept to cores mask 0x%llx\n", (unsigned long long)m);
+    return mask;
+}
+
+static void pin_big(int role) {
+    if (role == PERF_RENDER) return;
+    uint64_t m = big_mask();
+    if (!m) return;
+    long r = syscall(__NR_sched_setaffinity, gettid(), sizeof m, &m);
+    static int logged;
+    if (r != 0 && !logged++) LOG("[perf] big cores: the system refused the affinity (errno %d)\n", errno);
+}
+
 void perf_hint_thread(int role) {
     unsigned bit = 1u << role;
     if (t_roles & bit) {  // (every frame after the first: a thread-local load; a translating thread notes the frame)
@@ -132,6 +180,7 @@ void perf_hint_thread(int role) {
         return;
     }
     t_roles |= bit;
+    if (role == PERF_GAME || role == PERF_SUBMIT) pin_big(role);
     pid_t tid = gettid();
     uint32_t f = atomic_load_explicit(&presents, memory_order_relaxed);
     pthread_mutex_lock(&lock);

@@ -1,5 +1,9 @@
 ## Unreleased (HUD)
 
+- Performance: the generator now emits the shared NEON functions for the two-register, three-different-length, scalar and shift groups (morerokk 2108b849, 2668dbe4, ff9c689e), so compiled game code takes the fast path too. This changes the game code's id: the app asks to build it again once.
+
+- Performance: on phones with two big and six little cores (Unisoc T606, Helio G80/G85...) the game thread and the translating thread are kept to the big cores (`[perf] big cores` in the log; MHGU_PERF_BIGCORES=0 turns it off).
+
 - Foveated shading: left off on ARM Mali GPUs. A Mali-G57 (driver r40p0) crashed inside the driver right after the first density-map pass (log of 2026-12-28); the guard file remains for other GPUs.
 
 - Foveated shading: crash guard. If the last run closed while using it, it stays off in that build (fdm_state.txt in the player's folder); a new build tries again.
