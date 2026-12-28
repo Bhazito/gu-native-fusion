@@ -1,5 +1,9 @@
 ## Unreleased (HUD)
 
+- Foveated shading: crash guard. If the last run closed while using it, it stays off in that build (fdm_state.txt in the player's folder); a new build tries again.
+
+- Damage numbers: kept inside the picture (a hit above the top edge was drawn off screen); the first draws are logged (`[hunt] number … drawn`).
+
 - Item icons: the bar now draws the game's own icon cell (same one as the pouch wheel) tinted by its colour; the hand-drawn shapes are only a fallback.
 
 - Hunter HUD, reactive touches (the behaviours described in the "Pulso" notes a friend shared, a modified version of ZaxParra22's bars module for another engine; written here from the description, none of its code is in this repo): the five lights of the emblem change together on a 1.01 s cycle when health is low; after a hard hit that leaves him under 25% a red wave runs over the empty part of the line after 0.49 s, with a halo at the emblem; a heal to full in one jump (40% or more) sends a green ring out of the emblem; the stamina's refill done flashes gold at the line's end. Not seen in game from here.

@@ -34,6 +34,44 @@
 #include "../../hle/mousemenu.h"
 #endif
 #include "../../settings_locale.h"
+#include "../../platform.h"
+#include <stdio.h>
+
+// Foveated shading's crash guard: a file in the player's folder says whether the last run that used it got through. "trying" at
+// the next start means that run died with it on (a driver that took the density map badly): it stays off for this build.
+static bool fdm_path(char *out, size_t n) {
+    char d[900];
+    if (!plat_user_dir(d, sizeof d)) return false;
+    size_t l = strlen(d);
+    snprintf(out, n, "%s%sfdm_state.txt", d, l && d[l - 1] != '/' && d[l - 1] != '\\' ? "/" : "");
+    return true;
+}
+static const char FDM_BUILD[] = __DATE__ " " __TIME__;
+void vk_fdm_mark(const char *state) {
+    char p[1000];
+    if (!fdm_path(p, sizeof p)) return;
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    fprintf(f, "%s|%s\n", FDM_BUILD, state);
+    fclose(f);
+}
+static bool fdm_blocked(void) {
+    char p[1000], b[200] = {0};
+    if (!fdm_path(p, sizeof p)) return false;
+    FILE *f = fopen(p, "rb");
+    if (!f) return false;
+    size_t r = fread(b, 1, sizeof b - 1, f);
+    fclose(f);
+    b[r] = 0;
+    char *bar = strchr(b, '|');
+    if (!bar) return false;
+    *bar = 0;
+    if (strcmp(b, FDM_BUILD) != 0) return false;  // (another build: another try)
+    if (strncmp(bar + 1, "ok", 2) == 0) return false;
+    if (strncmp(bar + 1, "trying", 6) == 0) vk_fdm_mark("crashed");
+    return true;
+}
+
 void vk_wait_site(int site);  // (exec.c: the next GPU wait's site, for MHGU_VK_STATS)
 
 VkG g_vk;
@@ -879,7 +917,9 @@ static void create_device(void) {
     // [Performance] Foveated: the density map, only when asked for (Off leaves the device as it was) and when the GPU has
     // the feature (asked once, on its own, before the device is made)
     g_vk.fdm = false;
-    if (g_config.foveated > 0 && has_ext(ep, ne, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME) &&
+    if (g_config.foveated > 0 && fdm_blocked()) {
+        LOG("[vk] foveated shading: the last run closed while using it: off in this build (a new build tries again)\n");
+    } else if (g_config.foveated > 0 && has_ext(ep, ne, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME) &&
         !getenv("MHGU_VK_NO_FDM")) {
         VkPhysicalDeviceFragmentDensityMapFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT};
         VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &ff};

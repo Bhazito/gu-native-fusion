@@ -48,6 +48,7 @@ typedef struct {
     bool creation_feedback;    // VK_EXT_pipeline_creation_feedback: a pipeline build says whether the driver's cache had it
     bool fdm;                  // VK_EXT_fragment_density_map is enabled (only when [Performance] Foveated asks: exec.c fdm_*)
     uint32_t fdm_min[2];       // its smallest density map texel (the map's resolution is the picture's over this)
+    // (foveated shading's crash guard: device.c fdm_state / fdm_mark)
     // window
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;
@@ -253,3 +254,5 @@ void vk_pacing_follow(int vsyncs);     // (frame generation) the next present th
 // thread); false: no device yet, or its driver gives none
 bool vk_device_luid(uint8_t luid[8]);
 #endif
+
+void vk_fdm_mark(const char *state);  // foveated shading: "trying" at its first pass, "ok" after a while (device.c)
