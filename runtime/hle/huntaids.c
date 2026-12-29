@@ -370,6 +370,20 @@ static void hit_part(Cpu *c) {
     int p = -1;
     for (int i = 0; i < (int)(sizeof PATHS / sizeof PATHS[0]); i++)
         if (PATHS[i].lr == lr) p = i;
+    if (p < 0 && total > 0 && g_cur.on && en == g_cur.en) {
+        // A call from a place this has no path for (a weapon's mod puts its own step in: the Definitive Edition's came in at 02d5cfec):
+        // taken as a hunter's weapon step (0x376ad0's frame) when it looks like one: the raw damage in s16 is the total, the hit zone's
+        // factor is at the frame's +0x54
+        float raw = c->v.f[16], zf = LDF(c->r[13] + 0x54);
+        if (isfinite(raw) && raw > 0 && fabsf(raw - (float)total) <= fmaxf(2.0f, 0.25f * (float)total) && isfinite(zf) && zf > 0 && zf < 4.0f) {
+            for (int i = 0; i < (int)(sizeof PATHS / sizeof PATHS[0]); i++)
+                if (PATHS[i].lr == 0x377780u) p = i;
+            static int shaped;
+            if (p >= 0 && shaped++ < 20)
+                LOG("[hunt] hit of %d from %08x read as a weapon's step (raw %.1f, zone %.2f, critical slot %g)\n", total, lr, (double)raw, (double)zf,
+                    (double)LDF(c->r[13] + 0x4c));
+        }
+    }
     if (p < 0 && total > 0) {  // (a call of 0x29d6f8 from a place this has no path for: a weapon's mod, say; its numbers show plain)
         static int unknown;
         if (unknown++ < 40) {
@@ -393,7 +407,8 @@ static void hit_part(Cpu *c) {
         h->en = en, h->path = lr, h->total = total;
         h->elem = (int)lrintf((float)total * elem / (raw + elem));
         h->zone = zone >= 0 && zone < 400 ? (int)lrintf(zone) : -1;
-        h->crit = crit > 1.01f ? 1 : crit > 0 && crit < 0.99f ? -1 : 0;
+        if (!(crit >= 0.5f && crit <= 1.5f)) crit = 1;  // (not a multiplier: the frame is not the one read)
+        h->crit = crit >= 1.2f && crit <= 1.6f ? 1 : crit >= 0.6f && crit <= 0.8f ? -1 : 0;  // (1.25 a critical, 0.75 a negative affinity's; other values are not either)
         h->element = h->elem > 0 ? element_of(g_cur.elements) : 0;
         h->kind = PATHS[p].hunter && !(g_cur.flags & (AT_ZONED | AT_SHELL)) ? HUNT_HIT_FIXED
                   : PATHS[p].hunter && (g_cur.flags & AT_SHELL)               ? HUNT_HIT_FIXED
