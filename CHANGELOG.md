@@ -1,5 +1,7 @@
 ## Unreleased (HUD)
 
+- Diagnostics: with Application.DetailedLog on, the game thread's CPU time is sampled every millisecond and the top places are logged every 10 s (`[prof]`): the guest function of the recompiled code, or the runtime's own function.
+
 - Damage numbers with weapon mods: a hit that reaches the damage step from a place this had no path for (the Definitive Edition's own step, 02d5cfec) is read as a weapon's step when its frame looks like one, so its hit zone (weak/hard colour) and critical multiplier are read and the critical effects can show. The critical is only a 1.2-1.6 (or 0.6-0.8) multiplier.
 
 - Performance: the generator now emits the shared NEON functions for the two-register, three-different-length, scalar and shift groups (morerokk 2108b849, 2668dbe4, ff9c689e), so compiled game code takes the fast path too. This changes the game code's id: the app asks to build it again once.

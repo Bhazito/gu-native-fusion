@@ -36,7 +36,7 @@ if(WIN32)
   # (win_stats.c: the performance readout's PC figures; gdi32 and pdh.dll are looked up at run time, nothing to link)
   list(APPEND RT_SRC ${S}/runtime/platform/windows.c ${S}/runtime/platform/win_stats.c)
 else()
-  list(APPEND RT_SRC ${S}/runtime/platform/android.c ${S}/runtime/platform/android_gpu.c ${S}/runtime/platform/android_perf.c)
+  list(APPEND RT_SRC ${S}/runtime/platform/android.c ${S}/runtime/platform/android_gpu.c ${S}/runtime/platform/android_perf.c ${S}/runtime/platform/android_prof.c)
 endif()
 
 set(IMGUI ${S}/third_party/cimgui)

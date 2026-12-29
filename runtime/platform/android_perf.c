@@ -60,6 +60,7 @@
 #include <unistd.h>
 
 #include "../config.h"
+#include "../diag.h"
 #include "../platform.h"
 
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
@@ -127,6 +128,7 @@ static void role_name(unsigned roles, char *buf, size_t size);
 // Two big cores and six little ones (Unisoc T606, Helio G80/G85 ...): Android's scheduler keeps putting the game's thread on a little
 // core, and that thread is the one that sets the frame rate. The game thread and the translating thread are kept to the big ones
 // (MHGU_PERF_BIGCORES=0 turns it off). Found by the cores' part number in /proc/cpuinfo, once.
+void prof_start_game_thread(void);  // (android_prof.c)
 static uint64_t big_mask(void) {
     static uint64_t mask;
     static int done;
@@ -181,6 +183,7 @@ void perf_hint_thread(int role) {
     }
     t_roles |= bit;
     if (role == PERF_GAME || role == PERF_SUBMIT) pin_big(role);
+    if (role == PERF_GAME && diag_detailed_log_enabled()) prof_start_game_thread();
     pid_t tid = gettid();
     uint32_t f = atomic_load_explicit(&presents, memory_order_relaxed);
     pthread_mutex_lock(&lock);
