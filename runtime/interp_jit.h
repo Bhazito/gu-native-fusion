@@ -57,7 +57,7 @@ _Static_assert(offsetof(Cpu, _pad) == 128 && JO_RET >= offsetof(Cpu, _pad) + 16 
 #define JF(c, o) (*(uint32_t *)((uint8_t *)(c) + (o)))
 
 #define JIT_ARENA (32u << 20)  // per guest thread; larger arena reduces block-cache resets
-#define JIT_SLOTS 8192
+#define JIT_SLOTS 131072  // (was 8192: with more interpreted blocks than that the direct-mapped slots kept evicting each other, and the same blocks were built again and again: 150000 a 10 s in a hunt)
 #define JIT_MAX 48
 #define JIT_GUARD (64u << 10)  // room a block may need (code and its ops), at most
 

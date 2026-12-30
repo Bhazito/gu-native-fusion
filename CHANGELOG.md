@@ -1,5 +1,7 @@
 ## Unreleased (HUD)
 
+- Performance: the JIT's block table per thread goes from 8192 to 131072 slots. In a hunt with the Definitive Edition mod the log showed 150000 blocks built every 10 s (a measured 15% of the game thread in JIT code and 27% in the runtime): the interpreted code's blocks evicted each other from the small table and were built again.
+
 - Diagnostics: with Application.DetailedLog on, the game thread's CPU time is sampled every millisecond and the top places are logged every 10 s (`[prof]`): the guest function of the recompiled code, or the runtime's own function.
 
 - Damage numbers with weapon mods: a hit that reaches the damage step from a place this had no path for (the Definitive Edition's own step, 02d5cfec) is read as a weapon's step when its frame looks like one, so its hit zone (weak/hard colour) and critical multiplier are read and the critical effects can show. The critical is only a 1.2-1.6 (or 0.6-0.8) multiplier.
