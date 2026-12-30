@@ -70,7 +70,7 @@ static void *report(void *arg) {
         uint32_t first = now - n;
         last = now;
         int nb = 0;
-        uint32_t guest = 0, total = n;
+        uint32_t guest = 0, total = n, c_main = 0, c_libc = 0, c_kern = 0, c_anon = 0, c_other = 0;
         for (uint32_t k = 0; k < n; k++) {
             uintptr_t pc = ring[(first + k) & (RING - 1)];
             uint64_t key;
@@ -91,9 +91,16 @@ static void *report(void *arg) {
                 const char *f = di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
                 snprintf(name, sizeof name, "%s %s", f ? f + 1 : "?", di.dli_sname);
             } else {
-                key = (uint64_t)(pc >> 8);
+                key = (uint64_t)(pc >> 9);
                 const char *f = ok && di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
                 snprintf(name, sizeof name, "%s+%lx", f ? f + 1 : "?", ok ? (unsigned long)(pc - (uintptr_t)di.dli_fbase) : (unsigned long)pc);
+            }
+            if (!(key >> 62)) {
+                if (!strncmp(name, "libmain.so", 10)) c_main++;
+                else if (!strncmp(name, "libc.so", 7)) c_libc++;
+                else if (!strncmp(name, "? ", 2)) c_kern++;
+                else if (!strncmp(name, "?+", 2)) c_anon++;
+                else c_other++;
             }
             int b = 0;
             while (b < nb && bins[b].key != key) b++;
@@ -106,8 +113,8 @@ static void *report(void *arg) {
             bins[b].n++;
         }
         if (!total) continue;
-        LOG("[prof] 10 s: %u samples of the game thread's CPU (%.0f%% in the game's recompiled code)\n", total, 100.0 * guest / total);
-        for (int t = 0; t < 14; t++) {
+        LOG("[prof] 10 s: %u samples of the game thread's CPU: game code %.0f%%, libmain %.0f%%, libc %.0f%%, kernel/clock %.0f%%, other %.0f%%, unmapped %.0f%%\n", total, 100.0 * guest / total, 100.0 * c_main / total, 100.0 * c_libc / total, 100.0 * c_kern / total, 100.0 * c_other / total, 100.0 * c_anon / total);
+        for (int t = 0; t < 30; t++) {
             int best = -1;
             for (int b = 0; b < nb; b++) if (bins[b].n && (best < 0 || bins[b].n > bins[best].n)) best = b;
             if (best < 0) break;
