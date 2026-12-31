@@ -77,6 +77,10 @@ static __thread JitTls *t_jit;
 static __thread int t_jit_failed;
 static int jit_mode = -1;  // 0 off, 1 on
 static uint64_t jit_diag_next, jit_diag_blocks, jit_diag_insns, jit_diag_bytes, jit_diag_flushes, jit_diag_fallbacks;
+// (detailed log) why blocks are built again: "stale" (its guest words changed under it) and "shorter" (a run's return
+// address fell inside it); a few of the stale addresses name the code that is being rewritten
+static uint64_t jit_diag_stale, jit_diag_short;
+static uint32_t jit_diag_stale_pc[8];
 static void jit_diag_summary(void) {
     if (!diag_detailed_log_enabled()) return;
     uint64_t now = plat_now_ns(), due = __atomic_load_n(&jit_diag_next, __ATOMIC_RELAXED);
@@ -94,6 +98,12 @@ static void jit_diag_summary(void) {
                     (unsigned long long)__atomic_exchange_n(&jit_diag_bytes, 0, __ATOMIC_RELAXED),
                     (unsigned long long)__atomic_exchange_n(&jit_diag_flushes, 0, __ATOMIC_RELAXED),
                     (unsigned long long)__atomic_exchange_n(&jit_diag_fallbacks, 0, __ATOMIC_RELAXED));
+    uint32_t a[8];
+    for (int i = 0; i < 8; i++) a[i] = __atomic_exchange_n(&jit_diag_stale_pc[i], 0, __ATOMIC_RELAXED);
+    diag_log_detail("[jit] 10 s: rebuilt as stale %llu, as shorter %llu; stale at %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                    (unsigned long long)__atomic_exchange_n(&jit_diag_stale, 0, __ATOMIC_RELAXED),
+                    (unsigned long long)__atomic_exchange_n(&jit_diag_short, 0, __ATOMIC_RELAXED),
+                    a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
 }
 // (debug) MHGU_JIT_DUMP=<file>: every block made, as {u64 host address, u32 guest pc, u32 instructions, u32 bytes,
 // the code} records, for a disassembler (with a sampling profile: where JIT code spends its time)
@@ -244,6 +254,7 @@ static uint8_t *jit_get(JitTls *t, uint32_t pc, uint32_t ret) {
         uint8_t *old = t->slot[k].code;
         uint32_t ep = t->epoch;
         uint8_t *nb = jit_build(t, pc, ret, 0, 0);  // (shorter: it stops at ret)
+        if (diag_detailed_log_enabled()) __atomic_fetch_add(&jit_diag_short, 1, __ATOMIC_RELAXED);
         if (nb && t->epoch == ep) jit_redirect(old, nb);
         return nb;
     }
@@ -292,6 +303,10 @@ static void jit_run(Cpu *c, JitTls *t) {
             n += *(uint64_t *)((uint8_t *)c + JO_INSNS) - i0;
             if (JF(c, JO_EXIT)) {  // the block's code changed: a new one, and the old one's callers sent to it
                 uint8_t *old = t->base + JF(c, JO_SITE);
+                if (diag_detailed_log_enabled()) {
+                    uint64_t i = __atomic_fetch_add(&jit_diag_stale, 1, __ATOMIC_RELAXED);
+                    __atomic_store_n(&jit_diag_stale_pc[i & 7], next, __ATOMIC_RELAXED);
+                }
                 uint32_t k = (next >> 2) & (JIT_SLOTS - 1);
                 if (t->slot[k].code == old) t->slot[k].code = NULL;
                 uint8_t *nb = jit_get(t, next, ret);
