@@ -292,6 +292,10 @@ int dispatch_interpret(uint32_t entry, uint32_t end) {
     return ok;
 }
 
+int dispatch_interpreted_count(void) {
+    return __atomic_load_n(&n_interp_fns, __ATOMIC_ACQUIRE);
+}
+
 bool dispatch_interpret_inside(uint32_t pc) {
     const Module *m = NULL;
     for (int i = 0; i < 2 && i < g_nmodules; i++)

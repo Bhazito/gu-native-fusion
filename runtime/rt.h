@@ -100,6 +100,7 @@ uint32_t dispatch_function_at(uint32_t addr, uint32_t *next);
 // see. Calls that are already running finish in the recompiled code. 1: done, 0: it already was, -1: no function
 // there, or too many.
 int dispatch_interpret(uint32_t entry, uint32_t end);
+int dispatch_interpreted_count(void);  // functions running in the interpreter
 // A jump to pc, inside a function of the game's code but not at its entry (a mod's or a cheat's code jumping back into
 // code it did not change, a jump table it changed): that function runs in the interpreter from now on (dispatch_interpret),
 // which can start anywhere in it. true: pc is interpreted code now; false: it is in none of the game's functions.

@@ -70,8 +70,8 @@ _Static_assert(BIND_COMBO15 - BIND_COMBO1 + 1 == TOUCH_COMBOS, "a keybind for ea
 // no hub server or matchmaking key remembered yet; the gyro's aim off, at its usual sensitivity; the effects drawn. The fields
 // after it are zero by default, with no value here: crossplay off, the rewards sent one at a time, as the game does, no
 // smoothing of a drag's turn and no camera shake)
-Config g_config = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag_compensation = 1, .end_wait_hold = 1.0f};
-Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag_compensation = 1, .end_wait_hold = 1.0f}; return c; }
+Config g_config = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag_compensation = 1, .end_wait_hold = 1.0f, .fix_walk_cycle = 1};
+Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES, .jit = 1, .lag_compensation = 1, .end_wait_hold = 1.0f, .fix_walk_cycle = 1}; return c; }
 uint32_t g_render_size[2] = {1920, 1080};
 float g_render_aspect = 16.0f / 9.0f;
 float g_fov_scale = 1.0f;
@@ -236,6 +236,10 @@ static const char DEFAULT_INI[] =
     "; restart\n"
     "; Default: Off\n"
     "FullTextures = Off\n"
+    "\n"
+    "; Remove the lurch once every stride when walking in the village. Needs a restart\n"
+    "; Default: On\n"
+    "FixWalkCycle = On\n"
     "\n"
     "; PS1 filter: the look of the 3D games of the late 90s, style only (no other setting changes): the 3D world's\n"
     "; textures in sharp blocks, the 3D picture at about 240 lines with a TV of then's stronger colours, in 15-bit colour\n"
@@ -1096,6 +1100,7 @@ const ConfigSetting g_settings[] = {
     {"Graphics", "DrawDistance", SET_FLOAT, F(draw_distance), 0, 0.0f, 10.0f, NULL, NULL, false, ERR_DRAW},
     ON_OFF("Graphics", "SmoothGradients", smooth_gradients, false),
     ON_OFF("Graphics", "FrameGen", frame_gen, false),
+    ON_OFF("Graphics", "FixWalkCycle", fix_walk_cycle, true),
     ON_OFF("Graphics", "FullTextures", full_textures, true),
     ON_OFF("Graphics", "PS1Filter", ps1_filter, false),
     ON_OFF("Graphics", "ReShadeHUDProtect", reshade_hud_protect, false),

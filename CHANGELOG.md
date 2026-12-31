@@ -1,5 +1,7 @@
 ## Unreleased (HUD)
 
+- From gu-native 1.2: two mods changing the same entry of an ARC archive are listed on the Mods page, and you choose which one is used; trimmed (partial) archives are merged over the game's, without the Partial Archives plugin.
+- From gu-native 1.2: "Fix village walking animation" (Graphics, Advanced; on by default) removes the lurch once every stride in the village.
 - From gu-native 1.2: ASTC textures decode on up to three worker threads, straight into the final image; BC and tightly packed textures skip a copy. Fewer stalls while textures load.
 - Detailed log: the JIT says how many blocks it rebuilt because their code changed, and where.
 - Performance: the JIT's block table per thread goes from 8192 to 131072 slots. In a hunt with the Definitive Edition mod the log showed 150000 blocks built every 10 s (a measured 15% of the game thread in JIT code and 27% in the runtime): the interpreted code's blocks evicted each other from the small table and were built again.

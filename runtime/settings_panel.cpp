@@ -20,6 +20,7 @@
 #include "padmap.h"
 #include "keymap.h"
 #include "modorder.h"
+#include "arcmerge.h"
 #include "net/net.h"
 #include "platform.h"
 #include "logwriter.h"
@@ -965,6 +966,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(near_leaves);
     SAME(foveated);
     SAME(effects);
+    SAME(fix_walk_cycle);
     SAME(reverb);
     SAME(adreno_fix);
     SAME(fps);
@@ -2123,41 +2125,124 @@ std::vector<ModEntry> suggested_mods() {
         snprintf(order[slots[k]].name, sizeof order[slots[k]].name, "%s", involved[k].c_str());
     return order;
 }
-// One row per pair of mods that are on and change the same file or archive entry; selecting it picks the one used
+// ARC conflicts are shown once per archive entry, with all active source mods offered together.
 void conflict_rows(std::vector<Row> &r) {
     auto result = mods.scan;
     if (!result || !result->done)
         return;
+
+    struct ArcRow {
+        std::string archive, entry;
+        uint32_t type = 0;
+        int kind = MOD_CONFLICT_DATA_DIFFERENT;
+        std::vector<std::string> mods;
+    };
+    std::vector<ArcRow> arc_rows;
+
     for (int k = 0; k < result->scan.nconflicts; ++k) {
         const ModConflict &c = result->scan.conflicts[k];
-        if (!c.replaced)  // (archives whose changes are combined are not a problem)
-            continue;
         int ia = mod_index(result->names[c.a]), ib = mod_index(result->names[c.b]);
         if (ia < 0 || ib < 0 || !mods.draft[ia].on || !mods.draft[ib].on)
             continue;
-        if (ia > ib)
-            std::swap(ia, ib);
-        const char *first = mods.draft[ia].name, *second = mods.draft[ib].name;
-        std::string text = fmt("%s and %s both change %d file(s); %s is used", first, second, c.replaced, second);
-        std::string a = first, b = second;
-        action(r, "mods.conflict." + std::to_string(k), text, []() {});
-        {  // select it to choose which of the two is used: that one moves below the other
-            Row &row = r.back();
-            Row copy = row;
-            copy.title = tr("Which mod is used?");
-            row.menu = true;
-            row.activate = [copy, a, b]() {
-                choices(copy, {fmt("Use %s", a.c_str()), fmt("Use %s", b.c_str())}, 1, [a, b](int v) {
-                    int ia = mod_index(a), ib = mod_index(b), win = v ? ib : ia, lose = v ? ia : ib;
-                    if (ia < 0 || ib < 0 || win > lose)
-                        return;
-                    ModEntry moved = mods.draft[win];
-                    mods.draft.erase(mods.draft.begin() + win);
-                    mods.draft.insert(mods.draft.begin() + lose, moved);  // (the loser is now one place earlier)
-                    s.saved_notice = false;
-                });
-            };
+        const std::string a = mods.draft[ia].name, b = mods.draft[ib].name;
+        for (int eidx = 0; eidx < c.nentries; ++eidx) {
+            const ModConflictEntry &e = c.entries[eidx];
+            // Identical ARC data has no meaningful source choice, so keep it out of the review list.
+            if (e.kind == MOD_CONFLICT_IDENTICAL) continue;
+            if (e.kind == MOD_CONFLICT_FILE) {
+                int first_index = ia, second_index = ib;
+                if (first_index > second_index) std::swap(first_index, second_index);
+                std::string first = mods.draft[first_index].name, second = mods.draft[second_index].name;
+                std::string path = e.archive;
+                std::string short_path = path;
+                size_t slash = short_path.find_last_of("/\\");
+                if (slash != std::string::npos) short_path.erase(0, slash + 1);
+                std::string text = fmt("File: %s", short_path.c_str());
+                std::string id = "mods.conflict.file." + std::to_string(k) + "." + std::to_string(eidx);
+                action(r, id, text, []() {});
+                Row &row = r.back();
+                row.value = fmt("%s wins", second.c_str());
+                row.help = fmt("%s and %s both change this file:\n%s\nCurrent winner: %s (load order).",
+                               first.c_str(), second.c_str(), path.c_str(), second.c_str());
+                Row copy = row;
+                copy.title = tr("Which mod is used?");
+                row.menu = true;
+                row.activate = [copy, first, second]() {
+                    choices(copy, {fmt("Use %s", first.c_str()), fmt("Use %s", second.c_str())}, 1,
+                            [first, second](int v) {
+                        int ia = mod_index(first), ib = mod_index(second);
+                        int win = v ? ib : ia, lose = v ? ia : ib;
+                        if (ia < 0 || ib < 0 || win < 0 || lose < 0 || win > lose) return;
+                        ModEntry moved = mods.draft[win];
+                        mods.draft.erase(mods.draft.begin() + win);
+                        mods.draft.insert(mods.draft.begin() + lose, moved);
+                        s.saved_notice = false;
+                    });
+                };
+                continue;
+            }
+
+            auto at = std::find_if(arc_rows.begin(), arc_rows.end(), [&](const ArcRow &item) {
+                return item.archive == e.archive && item.entry == e.entry && item.type == e.type;
+            });
+            if (at == arc_rows.end()) {
+                arc_rows.push_back({e.archive, e.entry, e.type, e.kind, {}});
+                at = arc_rows.end() - 1;
+            }
+            if (std::find(at->mods.begin(), at->mods.end(), a) == at->mods.end()) at->mods.push_back(a);
+            if (std::find(at->mods.begin(), at->mods.end(), b) == at->mods.end()) at->mods.push_back(b);
+            if (e.kind == MOD_CONFLICT_DATA_DIFFERENT) at->kind = MOD_CONFLICT_DATA_DIFFERENT;
         }
+    }
+
+    for (size_t index = 0; index < arc_rows.size(); ++index) {
+        ArcRow &item = arc_rows[index];
+        std::stable_sort(item.mods.begin(), item.mods.end(), [](const std::string &a, const std::string &b) {
+            return mod_index(a) < mod_index(b);
+        });
+        if (item.mods.size() < 2) continue;
+        char saved[256] = {};
+        bool has_saved = arc_resolution_get(item.archive.c_str(), item.entry.c_str(), item.type, saved, sizeof saved);
+        int saved_index = -1;
+        for (int i = 0; i < (int)item.mods.size(); ++i)
+            if (item.mods[i] == saved) saved_index = i;
+        bool saved_active = has_saved && saved_index >= 0;
+        const std::string &load_order_winner = item.mods.back();
+        const std::string &current_winner = saved_active ? item.mods[saved_index] : load_order_winner;
+        std::string status = saved_active ? "saved choice" : "load order";
+        std::string involved;
+        for (const auto &name : item.mods) {
+            if (!involved.empty()) involved += ", ";
+            involved += name;
+        }
+        std::string short_archive = item.archive;
+        size_t slash = short_archive.find_last_of("/\\");
+        if (slash != std::string::npos) short_archive.erase(0, slash + 1);
+        std::string label = fmt("%s / %s", short_archive.c_str(), item.entry.c_str());
+        action(r, "mods.conflict.arc." + std::to_string(index), label, []() {});
+        Row &row = r.back();
+        row.value = current_winner;
+        row.help = fmt("Archive: %s\nChanged by: %s\nCurrent source: %s (%s).",
+                       item.archive.c_str(), involved.c_str(), current_winner.c_str(), status.c_str());
+        Row copy = row;
+        copy.title = tr("Choose the source for this ARC entry");
+        row.menu = true;
+        std::vector<std::string> candidates = item.mods;
+        std::string archive = item.archive, entry = item.entry;
+        uint32_t type = item.type;
+        row.activate = [copy, candidates, archive, entry, type, saved_active, saved_index]() {
+            std::vector<std::string> options;
+            for (const auto &name : candidates) options.push_back(fmt("Use %s", name.c_str()));
+            options.push_back(tr("Follow load order"));
+            int selected = saved_active ? saved_index : (int)candidates.size();
+            choices(copy, std::move(options), selected, [candidates, archive, entry, type](int choice) {
+                bool ok = choice >= (int)candidates.size()
+                              ? arc_resolution_clear(archive.c_str(), entry.c_str(), type)
+                              : arc_resolution_set(archive.c_str(), entry.c_str(), type, candidates[choice].c_str());
+                if (ok) s.saved_notice = false;
+                else s.error = tr("Could not save the ARC entry source choice.");
+            });
+        };
     }
 }
 #ifndef __ANDROID__
@@ -2477,9 +2562,10 @@ void mods_rows(std::vector<Row> &r) {
         if (found.empty())
             action(r, "mods.clear", tr("No conflicts found"), []() {});
         else {
-            action(r, "mods.conflicts", fmt("Mods change the same files (%d): select to review", (int)found.size()),
+            action(r, "mods.conflicts", fmt("Conflicts: %d — review", (int)found.size()),
                    []() { push(View::Conflicts, ""); });
             r.back().value = "!";
+            r.back().help = tr("Only files with different contents and ARC entries with different data are listed. Identical ARC duplicates are hidden.");
         }
     }
     auto order = suggested_mods();
@@ -3769,6 +3855,16 @@ void user_shader_rows(std::vector<Row> &r) {
     }
 }
 MENU_ENTRY("shader", 10, user_shader_rows);
+
+// [Graphics] FixWalkCycle (runtime/hle/walkcycle.c), from gu-native 1.2
+void walkcycle_row(std::vector<Row> &r) {
+    add_bool(r, "walkcycle", en_es("Fix village walking animation", "Arreglar caminata en la aldea"), &s.draft.fix_walk_cycle,
+             ini("FixWalkCycle"));
+    r.back().help = en_es("Removes the lurch once every stride when walking in the village. Takes effect after restarting the game.",
+                          "Quita el tirón de cada zancada al caminar en la aldea. Se aplica al reiniciar el juego.");
+}
+void reset_walkcycle_row() { s.draft.fix_walk_cycle = config_defaults().fix_walk_cycle; }
+MENU_ENTRY("graphics/advanced", 60, walkcycle_row, reset_walkcycle_row);
 
 // [Performance] Effects (runtime/hle/effects.c): the game's particle effects, drawn or not, at once
 void effects_row(std::vector<Row> &r) {

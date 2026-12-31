@@ -1519,6 +1519,14 @@ static void app_run(Cpu *c) {
             continue;
         }
         (void)patch;
+        // Trimmed (partial) archives are merged by romfs.c. The Partial Archives plugin must not merge them again.
+        // MHGU_FORGE_PARTIAL=1 runs it anyway.
+        const char *partial_env = getenv("MHGU_FORGE_PARTIAL");
+        if (!strcmp(gstr(p->param + 6), "Partial Archives") && !(partial_env && *partial_env == '1')) {
+            LOG("[forge] plugin %s (Partial Archives) not started: archive merging is built into the port\n", p->name);
+            p->active = false;
+            continue;
+        }
         if (p->on_init) {
             flog(0, "Initializing plugin app:/nativeNX/plugins/%s", p->name);
             gcall(c, p->on_init, 0, 0, 0, 0);

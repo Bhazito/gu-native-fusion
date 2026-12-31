@@ -1,12 +1,15 @@
 // Mod folders (mods.h).
 #include "mods.h"
 #include "modorder.h"
+#include "forge.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include "interp.h"
@@ -33,6 +36,8 @@ static void list_mods(void) {
     int n = mods_installed(all, MODS_MAX);
     for (int i = 0; i < n; i++)
         if (all[i].on) g_names[g_nmods++] = strdup(all[i].name);
+    if (!g_nmods) LOG("[mods] enabled: none\n");
+    else for (int i = 0; i < g_nmods; i++) LOG("[mods] enabled: %s\n", g_names[i]);
     char path[1100];
     snprintf(path, sizeof path, "%s/load_order.txt", mods_dir());
     struct stat st;
@@ -45,6 +50,13 @@ bool mods_loaded(const char *name) {  // (the list made at the start, fixed from
     for (int i = 0; i < g_nmods; i++)
         if (!strcmp(g_names[i], name)) return true;
     return false;
+}
+
+int mods_load_order_index(const char *name) {
+    if (!name) return -1;
+    for (int i = 0; i < g_nmods; i++)
+        if (!strcmp(g_names[i], name)) return i;
+    return -1;
 }
 
 int mods_romfs_layers(const char **out, int max) {
@@ -163,7 +175,7 @@ static int retarget(uint32_t a, uint32_t *w) {
 // and every function they touch runs in the interpreter from now on (dispatch_interpret, as a cheat's changes do),
 // which reads them there.
 void mods_patch_code(void) {
-    int words = 0, fns = 0, moved = 0, failed = 0;
+    int words = 0, fns = 0, moved = 0, failed = 0, refused = 0;
     for (int i = 0; i < npending; i++) {
         Pending *p = &pending[i];
         const Module *m = p->m;
@@ -189,6 +201,7 @@ void mods_patch_code(void) {
             last = entry;
             int r = dispatch_interpret(entry, next ? next : m->base + m->text_off + m->text_size);
             fns += r > 0;
+            refused += r < 0;
             if (r < 0) LOG("[mods] %s: %s: the function at %s+%x can't run in the interpreter: the patch at %s+%x has no effect\n",
                            p->mod, p->file, m->name, entry - m->base, m->name, a - m->base);
         }
@@ -198,10 +211,13 @@ void mods_patch_code(void) {
         LOG("[mods] %s: %s: %d word(s) of code patched, %d function(s) run in the interpreter now", p->mod, p->file,
             words, fns);
         if (moved || failed) LOG(", %d jump(s) / offset(s) into a moved subsdk retargeted%s", moved, failed ? " (some failed)" : "");
+        if (refused)
+            LOG(", %d function(s) refused: the interpreter is full (%d run in it), their patches have no effect",
+                refused, dispatch_interpreted_count());
         LOG("\n");
         diag_log_detail("[mods] code patch %s/%s: %d words, %d functions interpreted, %d jumps retargeted, %d failed retargets\n",
                         p->mod, p->file, words, fns, moved, failed);
-        words = fns = moved = failed = 0;
+        words = fns = moved = failed = refused = 0;
     }
     free(pending);
     pending = NULL, npending = pending_cap = 0;
