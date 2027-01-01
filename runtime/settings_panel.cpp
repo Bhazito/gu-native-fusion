@@ -967,6 +967,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(foveated);
     SAME(effects);
     SAME(fix_walk_cycle);
+    SAME(compat_mode);
     SAME(reverb);
     SAME(adreno_fix);
     SAME(fps);
@@ -3865,6 +3866,19 @@ void walkcycle_row(std::vector<Row> &r) {
 }
 void reset_walkcycle_row() { s.draft.fix_walk_cycle = config_defaults().fix_walk_cycle; }
 MENU_ENTRY("graphics/advanced", 60, walkcycle_row, reset_walkcycle_row);
+
+// [Graphics] CompatibilityMode (nvn/vulkan/device.c), from gu-native 1.2
+void compat_mode_row(std::vector<Row> &r) {
+    add_bool(r, "compat", en_es("Vulkan compatibility mode", "Modo de compatibilidad Vulkan"), &s.draft.compat_mode,
+             ini("CompatibilityMode"));
+    r.back().help = en_es(
+        "Only if the game closes or draws wrongly because of the graphics driver. It avoids some Vulkan features and "
+        "decodes textures on the CPU: more memory, slower loading, maybe fewer frames. Takes effect after restarting the app.",
+        "Solo si el juego se cierra o dibuja mal por culpa del driver gráfico. Evita algunas funciones de Vulkan y "
+        "descomprime las texturas con la CPU: más memoria, cargas más lentas y quizá menos FPS. Se aplica al reiniciar la app.");
+}
+void reset_compat_mode_row() { s.draft.compat_mode = config_defaults().compat_mode; }
+MENU_ENTRY("graphics/advanced", 75, compat_mode_row, reset_compat_mode_row);
 
 // [Performance] Effects (runtime/hle/effects.c): the game's particle effects, drawn or not, at once
 void effects_row(std::vector<Row> &r) {

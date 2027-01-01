@@ -208,6 +208,7 @@ typedef struct {
     int frame_gen;            // [Graphics] FrameGen: a made-up picture between each two of the game's, at half the display's
                               // rate or less (nvn/vulkan/framegen.c); off by default (0: nothing in CONFIG_DEFAULT_VALUES)
     int fix_walk_cycle;       // [Graphics] FixWalkCycle: the village walk's root motion evened out as it loads (hle/walkcycle.c)
+    int compat_mode;          // [Graphics] CompatibilityMode: Vulkan fallbacks for drivers that need them (nvn/vulkan/device.c)
     int full_textures;        // [Graphics] FullTextures (1.0.2, GU#259): the 3D textures keep their largest levels on a
                               // device with little memory (nvn/vulkan/textures.c low_memory_textures); Low-end mode still
                               // leaves its own out. Off by default (0), at the player's own risk; a start-up setting

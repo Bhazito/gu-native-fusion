@@ -241,6 +241,12 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "FixWalkCycle = On\n"
     "\n"
+    "; Uses fallback paths for ASTC textures, custom border colours, timeline semaphores and shader 64-bit math, and\n"
+    "; asks for Vulkan robustness2 protection. Only for a Vulkan driver that crashes or draws wrongly: it costs memory\n"
+    "; and performance. Needs a restart\n"
+    "; Default: Off\n"
+    "CompatibilityMode = Off\n"
+    "\n"
     "; PS1 filter: the look of the 3D games of the late 90s, style only (no other setting changes): the 3D world's\n"
     "; textures in sharp blocks, the 3D picture at about 240 lines with a TV of then's stronger colours, in 15-bit colour\n"
     "; with a pattern of dots, wobbly polygons, and scanlines that flicker as on an old TV. The HUD stays readable and this\n"
@@ -1101,6 +1107,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Graphics", "SmoothGradients", smooth_gradients, false),
     ON_OFF("Graphics", "FrameGen", frame_gen, false),
     ON_OFF("Graphics", "FixWalkCycle", fix_walk_cycle, true),
+    ON_OFF("Graphics", "CompatibilityMode", compat_mode, true),
     ON_OFF("Graphics", "FullTextures", full_textures, true),
     ON_OFF("Graphics", "PS1Filter", ps1_filter, false),
     ON_OFF("Graphics", "ReShadeHUDProtect", reshade_hud_protect, false),
