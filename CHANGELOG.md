@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- Village quests in the Hub (from MHGUXX-Relink): L / R no longer leaves the old list loaded, which with Definitive Edition could end in hunters without a body or black areas; L / R is ignored while the Target panel is open.
 - Forge overlays (from MHGUXX-Relink): they no longer vanish after hours of play, once the table of ImGui objects filled up.
 - Hunters and Palicos no longer stay dark after an area change (from MHGUXX-Relink).
 - Forge (from gu-native 1.2): hooks from plugins outside the old address window go through a thunk inside it, so plugins that chain another plugin's hook accept them.

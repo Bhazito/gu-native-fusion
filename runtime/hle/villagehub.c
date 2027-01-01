@@ -43,6 +43,7 @@
 #define FN_QUEST_UNLOCKED 0x74af8cu   // (quest number, 0xff, 0) -> unlocked in this save (the counters' check)
 #define G_RESOURCES       0x2326a64u  // the resource manager * (vtable +0x30: getResource(dti, path, mode))
 #define DTI_QUESTDATA     0x1a8ab98u  // rQuestData
+#define FN_RES_RELEASE    0xa87660u   // (resource): drops a reference
 #define SEL_LIST          0x24u       // sQuestSelector: rQuestData *[LIST_MAX], +0x28 their number
 #define SEL_COUNT         0x28u
 #define LIST_MAX          0x360u
@@ -50,6 +51,7 @@
 #define G_SELECTOR        0x1a8ae38u  // sQuestSelector *
 #define GC_AREA_TYPE      0x4cu
 #define UI_STATE          0x3cu       // uUIQuestCounter: 1 rank menu, 2 star menu, 5 quest list
+#define UI_TARGET         0x2438u     // uUIQuestCounter: the Target panel is open
 #define UI_RANK_MENU      1
 #define UI_STAR_MENU      2
 #define AREA_HUB          0
@@ -166,10 +168,21 @@ static void quest_lookup(Cpu *c) {
     fnhook_call_original(c, FN_QUEST_LOOKUP);
 }
 
+// (from MHGUXX-Relink) Lets the counter's list go, as the game does when an area is left. The list job frees only the
+// array: the quests in it stayed loaded, 8 files each, at every L / R switch. A few switches with Definitive Edition's
+// quests filled the game's table of loaded files (15360), and then hunters had no body and areas no map.
+static void release_list(Cpu *c, uint32_t sel) {
+    uint32_t list = LD32(sel + SEL_LIST), n = LD32(sel + SEL_COUNT);
+    if (!list || n > LIST_MAX) return;
+    ST32(sel + SEL_COUNT, 0);
+    for (uint32_t i = 0; i < n; i++) call1(c, FN_RES_RELEASE, LD32(list + 4 * i));
+}
+
 static void reload_list(Cpu *c) {
     uint32_t sel = LD32(G_SELECTOR);
     if (!sel) return;
     uint64_t t0 = plat_now_ns();
+    if (call1(c, FN_LIST_DONE, sel)) release_list(c, sel);  // (a job still running is using it)
     call1(c, FN_LIST_LOAD, sel);
     while (!call1(c, FN_LIST_DONE, sel) && plat_now_ns() - t0 < 5000000000ull)
         plat_sleep_until_ns(plat_now_ns() + 1000000);
@@ -194,7 +207,8 @@ static void ui_update(Cpu *c) {
     uint8_t st = LD8(ui + UI_STATE);
     // (crossplay: the emulators' games have no Village quests in the Hub, net.h; a list shown is put back to the Hub's)
     bool crossplay = ldn_crossplay_vanilla();
-    if (a && hub_area(LD8(a)) && (st == UI_RANK_MENU || st == UI_STAR_MENU) &&
+    // (not under the Target panel: switching there left the counter locked up)
+    if (a && hub_area(LD8(a)) && (st == UI_RANK_MENU || st == UI_STAR_MENU) && !LD8(ui + UI_TARGET) &&
         ((!crossplay && (pressed & ((1ull << BTN_L) | (1ull << BTN_R)))) || (crossplay && g_village))) {
         g_village = !g_village;
         reload_list(c);
