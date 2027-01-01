@@ -1,5 +1,7 @@
 ## Unreleased (HUD)
 
+- From gu-native 1.2: the layout editor sets each button's opacity (Opacity - / +; Reset puts it back).
+- From gu-native 1.2: "Right stick by holding R3" (Touch controls; off by default): hold R3 and drag the same thumb to turn with the right stick; a tap still clicks R3.
 - From gu-native 1.2: two mods changing the same entry of an ARC archive are listed on the Mods page, and you choose which one is used; trimmed (partial) archives are merged over the game's, without the Partial Archives plugin.
 - From gu-native 1.2: "Fix village walking animation" (Graphics, Advanced; on by default) removes the lurch once every stride in the village.
 - From gu-native 1.2: ASTC textures decode on up to three worker threads, straight into the final image; BC and tightly packed textures skip a copy. Fewer stalls while textures load.

@@ -241,7 +241,7 @@ bool touch_screen() {
 bool touch_rows() { return touch_screen() || s.saved.touch_controls == TOUCH_ON; }
 // The touch settings of the TB_ list with a row of their own elsewhere (MENU.md: the floating stick on Touch controls, the
 // Hunter Arts' taps with a controller on Controller), not in Buttons on the screen nor in its count
-bool tb_elsewhere(int i) { return i == TB_FLOAT_STICK || i == TB_ARTS_PAD || i == TB_HOLD_HIDE || i == TB_CAM_RIGHT; }
+bool tb_elsewhere(int i) { return i == TB_FLOAT_STICK || i == TB_ARTS_PAD || i == TB_HOLD_HIDE || i == TB_CAM_RIGHT || i == TB_R3_STICK; }
 struct Row;
 void control_profile_row(std::vector<Row> &r);  // (the Controls page's link to the control profiles: further down)
 void button_images_row(std::vector<Row> &r);    // (...and to the buttons' pictures)
@@ -5775,20 +5775,20 @@ const char *const TB_TITLES[TB_COUNT] = {"Attacks (A / X)", "Evade (B)", "Guard 
                                          "Menu pad", "Run with the stick", "Keep guarding while sliding", "Lock-on button", "Floating stick",
                                          "L and R in menus", "D-pad in menus", "Hunter Arts with a controller",
                                          "Long press hides the controls", "Slide between buttons: both pressed", "Map button: show / hide minimap",
-                                         "Camera on the right half only"};
+                                         "Camera on the right half only", "Right stick by holding R3"};
 const char *const TB_KEYS[TB_COUNT] = {"ShowAttacks", "ShowDodge", "ShowGuard", "ShowSheathe", "ShowPlus", "ShowMinus", "ShowDpad",
                                        "ShowL", "ShowZL", "ShowZR", "ShowL3", "ShowR3", "ShowStick", "ShowRanged", "ShowFire",
                                        "ShowSecond", "ShowAim", "ShowRangedSpecial", "ShowAmmo", "ShowItemArrows", "ShowMenuZL",
                                        "ShowMenuZR", "ShowMenuPad", "StickRun", "GuardSlide", "ShowLockOn", "FloatingStick",
-                                       "ShowMenuLR", "DpadInMenus", "ArtsWithController", "HoldToHide", "SlideBoth", "ShowMapButton", "CameraRightHalf"};
+                                       "ShowMenuLR", "DpadInMenus", "ArtsWithController", "HoldToHide", "SlideBoth", "ShowMapButton", "CameraRightHalf", "R3Stick"};
 // (their rows' order: each way of a button by it - keeping the guard by Guard, the run and the floating stick by the stick,
 // the D-pad in menus by the D-pad -, the menu pad before the tabs that go with it; the Hunter Arts' taps with a controller
 // last, a controller's way. The floating stick and the Arts' taps have rows of their own elsewhere: tb_elsewhere)
 const int TB_ORDER[TB_COUNT] = {TB_ATTACKS, TB_DODGE, TB_GUARD, TB_GUARD_SLIDE, TB_SLIDE_BOTH, TB_SHEATHE, TB_PLUS, TB_MINUS, TB_DPAD,
                                 TB_DPAD_MENUS, TB_L, TB_ZL, TB_LOCKON, TB_ZR, TB_L3, TB_R3, TB_STICK, TB_FLOAT_STICK, TB_STICK_RUN,
                                 TB_RANGED, TB_FIRE, TB_SECOND, TB_AIM, TB_RSPECIAL, TB_AMMO, TB_ITEM_ARROWS, TB_MENU_PAD, TB_MENU_LR,
-                                TB_MENU_ZL, TB_MENU_ZR, TB_ARTS_PAD, TB_HOLD_HIDE, TB_MAP_BUTTON, TB_CAM_RIGHT};
-static_assert(TB_COUNT == 34, "TB_ORDER: a place for each of the touch settings");
+                                TB_MENU_ZL, TB_MENU_ZR, TB_ARTS_PAD, TB_HOLD_HIDE, TB_MAP_BUTTON, TB_CAM_RIGHT, TB_R3_STICK};
+static_assert(TB_COUNT == 35, "TB_ORDER: a place for each of the touch settings");
 int s_combo;  // the combined button being edited
 void touch_button_rows(std::vector<Row> &r) {
     Config &c = s.draft;
@@ -5957,6 +5957,13 @@ void rows_controls_touch_66(std::vector<Row> &r) {
 }
 void reset_controls_touch_66() { s.draft.touch_show[TB_CAM_RIGHT] = config_defaults().touch_show[TB_CAM_RIGHT]; }
 MENU_ENTRY("controls/touch", 66, rows_controls_touch_66, reset_controls_touch_66);
+// (from gu-native 1.2) R3 held turns into a right stick under the same thumb
+void rows_r3_stick(std::vector<Row> &r) {
+    add_bool(r, "touch.r3stick", "Right stick by holding R3", &s.draft.touch_show[TB_R3_STICK], ini("R3Stick"));
+    r.back().help = tr("On: holding the R3 button turns it into a right stick for the same thumb; a short tap still clicks R3, as you lift. Show R3 in Buttons on the screen.");
+}
+void reset_r3_stick() { s.draft.touch_show[TB_R3_STICK] = config_defaults().touch_show[TB_R3_STICK]; }
+MENU_ENTRY("controls/touch", 67, rows_r3_stick, reset_r3_stick);
 MENU_ENTRY("controls/touch", 70, button_images_row);
 // The input group's (S08): the Hunter Arts' taps with a controller on Controls > Controller (MENU.md 3.1); the menu pad's
 // L and R and the D-pad in menus stay in Buttons on the screen
