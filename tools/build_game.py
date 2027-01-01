@@ -39,7 +39,7 @@ NDK_REVISION = '27.0.12077973'
 API = 29
 BUILD_ID = bytes.fromhex('FB08F1D20FD1204F')  # version 1.4.0's main
 ID_FILES = ['tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py', 'tools/gamelib_entry.c',
-            'runtime/hle/hle_symbols.txt', 'runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/gamelib.h']
+            'runtime/hle/hle_symbols.txt', 'runtime/hle/restable.inc', 'runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/gamelib.h']
 ID_FLAGS = 'android-arm64-v8a -O2 -nossp -fno-strict-aliasing -ffp-contract=off -fno-math-errno'
 # (exactly native/CMakeLists.txt's for this library, with the NDK's own)
 CFLAGS = ['-DANDROID', '-fdata-sections', '-ffunction-sections', '-funwind-tables', '-no-canonical-prefixes', '-DNDEBUG',

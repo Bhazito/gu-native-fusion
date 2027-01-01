@@ -37,6 +37,8 @@ void villagehub_init(void);  // Village quests at the Hub / Pub counter (runtime
 void gather_init(void);   // [Gathering] GatherAll: a gathering point's every item at once (runtime/hle/gather.c)
 void rewards_init(void);  // [Quest Rewards] SendAllRewards: every quest reward to the item box at once (runtime/hle/rewards.c)
 void questend_init(void);  // [Comforts] EndWait: the wait after a quest ended with buttons held (runtime/hle/questend.c)
+void restable_init(void);  // room for more loaded files than the game has (runtime/hle/restable.c)
+void charlight_init(void);  // the hunter's lights linked to the area again (runtime/hle/charlight.c)
 void walkcycle_init(void);  // [Graphics] FixWalkCycle (runtime/hle/walkcycle.c)
 void supplybox_init(void);  // the Supply Box without the wait between items (runtime/hle/supplybox.c)
 void mashrate_init(void);  // mashing out of a stun at the Switch's rate at high frame rates (runtime/hle/mashrate.c)

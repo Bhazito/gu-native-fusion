@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- Room for four times as many loaded files (from MHGUXX-Relink): large mod sets such as Definitive Edition no longer run out (hunters without a body, black areas). The game code library must be built again.
 - Bigger subsdk mods (from MHGUXX-Relink): up to about 7.9 MB instead of 2.7 MB, so newer versions of large mods such as Definitive Edition fit.
 - Village quests in the Hub (from MHGUXX-Relink): L / R no longer leaves the old list loaded, which with Definitive Edition could end in hunters without a body or black areas; L / R is ignored while the Target panel is open.
 - Forge overlays (from MHGUXX-Relink): they no longer vanish after hours of play, once the table of ImGui objects filled up.

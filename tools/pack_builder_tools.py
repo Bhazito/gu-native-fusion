@@ -21,6 +21,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 ASSETS = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'assets')
 FILES = ['runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/gamelib.h', 'runtime/hle/hle_symbols.txt',
+         'runtime/hle/restable.inc',
          'tools/gamelib_entry.c']
 
 
