@@ -1,5 +1,6 @@
 ## Unreleased (HUD)
 
+- From gu-native 1.2: the renderer reuses the last shader program and the stand-in vertex data instead of finding and copying them on every draw.
 - From gu-native 1.2: the layout editor sets each button's opacity (Opacity - / +; Reset puts it back).
 - From gu-native 1.2: "Right stick by holding R3" (Touch controls; off by default): hold R3 and drag the same thumb to turn with the right stick; a tap still clicks R3.
 - From gu-native 1.2: two mods changing the same entry of an ARC archive are listed on the Mods page, and you choose which one is used; trimmed (partial) archives are merged over the game's, without the Partial Archives plugin.
