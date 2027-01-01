@@ -24,6 +24,7 @@
 #define SDK_BASE      0x02400000u   // (main's image ends at 0x02347000)
 #define HLE_BASE      0x03000000u   // fake addresses of host-implemented functions (16 bytes each)
 #define HLE_SIZE      0x00100000u
+#define SUBSDK2_BASE  0x03600000u   // a mod's subsdk that doesn't fit below HLE_BASE (loader_load): the plugins then end before it
 #define TLS_BASE      0x03100000u   // thread local regions, 0x200 bytes per thread
 #define TLS_SIZE      0x00100000u
 #define PLUGIN_BASE   0x03200000u   // Forge's primary plugin region (runtime/forge.c)
@@ -76,6 +77,8 @@ extern int g_nmodules;
 extern uint8_t g_main_build_id[32];  // main's build id, from its NSO header (loader.c)
 extern int g_nexefs;  // the code modules of exefs/: main, sdk, then the mods' subsdks (g_modules[0..g_nexefs)); then Forge's
 void loader_load(const char *exefs_dir);
+// Where the plugins' first region ends: PLUGIN_END, or the first subsdk at SUBSDK2_BASE
+extern uint32_t g_plugin_end;
 // A mod's subsdk not where the game's layout puts it: is addr within slack bytes of the range it expects (an address
 // the mod's patches use for it)? *shift: where it is minus where it is expected. false: no such module.
 bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift);

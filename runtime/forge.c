@@ -1847,7 +1847,7 @@ void forge_init(void) {
         if (read_ok && len >= 0x3C) memcpy(&bss, data + 0x38, 4);
         // Try the original 12 MiB region first; only plugins that do not fit spill into the
         // separate 128 MiB region above the guest stacks. Keep 64 KiB between plugin images.
-        bool room = read_ok && (uint64_t)at + len + bss + 0x10000 <= PLUGIN_END;
+        bool room = read_ok && (uint64_t)at + len + bss + 0x10000 <= g_plugin_end;
         bool high = false;
         if (read_ok && !room && (uint64_t)at2 + len + bss + 0x10000 <= PLUGIN2_END)
             room = high = true;
