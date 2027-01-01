@@ -1,5 +1,7 @@
 ## Unreleased (HUD)
 
+- Forge overlays (from MHGUXX-Relink): they no longer vanish after hours of play, once the table of ImGui objects filled up.
+- Hunters and Palicos no longer stay dark after an area change (from MHGUXX-Relink).
 - Forge (from gu-native 1.2): hooks from plugins outside the old address window go through a thunk inside it, so plugins that chain another plugin's hook accept them.
 - Vulkan compatibility mode (from gu-native 1.2), Graphics > Advanced, off by default: for drivers that crash or draw wrongly; costs memory and performance.
 - From gu-native 1.2: the renderer reuses the last shader program and the stand-in vertex data instead of finding and copying them on every draw.
