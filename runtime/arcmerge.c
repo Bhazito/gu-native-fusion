@@ -6,6 +6,7 @@
 // compressed data. An entry is told as changed from the game's by its bytes as stored, so nothing is decompressed.
 #include "arcmerge.h"
 
+#include <dirent.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -871,6 +872,92 @@ static uint64_t fnv_file(uint64_t h, const char *path) {
 // mods_loaded() is the enabled-mod set for the current game start.
 extern int mods_load_order_index(const char *name);
 
+// ------------------------------------------------------------------ old merges (idea from MHGUXX-Relink)
+// cache/arcmerge/used.txt: the merged archives the last start used, one name a line. A merge neither that list nor this
+// start has is removed, so a mod turned off and on again between two starts isn't merged anew.
+#define USED_FILE "cache/arcmerge/used.txt"
+#define USED_NAME 20  // "<16 hex>.arc"
+typedef struct { char s[USED_NAME + 1]; } UsedName;
+static UsedName *g_used;
+static size_t g_nused, g_used_cap;
+static bool g_used_lost;  // (out of memory: not every merge noted, so nothing is removed)
+static pthread_mutex_t g_used_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void used_note(const char *out) {
+    const char *name = strrchr(out, '/');
+    name = name ? name + 1 : out;
+    if (strlen(name) != USED_NAME) return;
+    pthread_mutex_lock(&g_used_lock);
+    if (g_nused == g_used_cap) {
+        size_t cap = g_used_cap ? g_used_cap * 2 : 1024;
+        UsedName *u = realloc(g_used, cap * sizeof *u);
+        if (u) g_used = u, g_used_cap = cap;
+        else g_used_lost = true;
+    }
+    if (g_nused < g_used_cap) memcpy(g_used[g_nused++].s, name, USED_NAME + 1);
+    pthread_mutex_unlock(&g_used_lock);
+}
+
+static int used_cmp(const void *a, const void *b) { return strncmp(a, b, USED_NAME); }
+
+static void *cleanup_thread(void *arg) {
+    (void)arg;
+    UsedName *prev = NULL;
+    size_t nprev = 0, cap = 0;
+    bool complete = true;
+    FILE *f = fopen(USED_FILE, "r");
+    const bool have_prev = f != NULL;
+    if (f) {
+        char line[64];
+        while (fgets(line, sizeof line, f)) {
+            if (strcspn(line, "\r\n") != USED_NAME) continue;
+            if (nprev == cap) {
+                UsedName *p = realloc(prev, (cap = cap ? cap * 2 : 1024) * sizeof *p);
+                if (!p) { complete = false; break; }
+                prev = p;
+            }
+            memcpy(prev[nprev].s, line, USED_NAME);
+            prev[nprev++].s[USED_NAME] = 0;
+        }
+        fclose(f);
+    }
+    qsort(prev, nprev, sizeof *prev, used_cmp);
+    qsort(g_used, g_nused, sizeof *g_used, used_cmp);
+    size_t gone = 0;
+    uint64_t bytes = 0;
+    DIR *d = have_prev && complete ? opendir("cache/arcmerge") : NULL;
+    for (struct dirent *e; d && (e = readdir(d));) {
+        const char *n = e->d_name;
+        if (strlen(n) < USED_NAME || strncmp(n + USED_NAME - 4, ".arc", 4)) continue;  // (x.arc, .owners, .tmp)
+        if ((g_nused && bsearch(n, g_used, g_nused, sizeof *g_used, used_cmp)) ||
+            (nprev && bsearch(n, prev, nprev, sizeof *prev, used_cmp))) continue;
+        char path[400];
+        struct stat st;
+        snprintf(path, sizeof path, "cache/arcmerge/%s", n);
+        uint64_t size = stat(path, &st) ? 0 : (uint64_t)st.st_size;
+        if (!remove(path)) gone++, bytes += size;
+    }
+    if (d) closedir(d);
+    free(prev);
+    f = fopen(USED_FILE ".tmp", "w");
+    if (f) {
+        bool ok = true;
+        for (size_t i = 0; i < g_nused; i++)
+            if (!i || used_cmp(&g_used[i], &g_used[i - 1])) ok &= fprintf(f, "%s\n", g_used[i].s) > 0;
+        ok &= fclose(f) == 0;
+        if (!ok || rename(USED_FILE ".tmp", USED_FILE)) remove(USED_FILE ".tmp");
+    }
+    if (gone) LOG("[mods] removed %zu old merged archive file(s), %.1f MB\n", gone, bytes / 1048576.0);
+    return NULL;
+}
+
+void arc_merge_cleanup(void) {
+    struct stat st;
+    if (g_used_lost || (!g_nused && stat(USED_FILE, &st))) return;
+    pthread_t t;
+    if (!pthread_create(&t, NULL, cleanup_thread, NULL)) pthread_detach(t);
+}
+
 bool arc_merge(const char *orig, const char *prev, const char *mod, const char *archive_rel,
                const char *mod_name, const char *prev_mod, char *out, size_t outsz) {
     uint64_t h = 14695981039346656037ull;
@@ -885,7 +972,10 @@ bool arc_merge(const char *orig, const char *prev, const char *mod, const char *
     char side[1300]; snprintf(side, sizeof side, "%s.owners", out);
     struct stat st, owner_st;
     bool cached = !stat(out, &st) && st.st_size > 0 && !stat(side, &owner_st) && owner_st.st_size >= 12;
-    if (cached) return true;
+    if (cached) {
+        used_note(out);
+        return true;
+    }
 
     Arc o = {0}, p = {0}, m = {0}, merged_arc = {0};
     bool ok = false;
@@ -1018,6 +1108,7 @@ bool arc_merge(const char *orig, const char *prev, const char *mod, const char *
     }
     ok = true;
 done:
+    if (ok) used_note(out);
     if (!ok) diag_log_detail("[romfs] ARC merge failed: %s; orig=%s prev=%s mod=%s\n", failure, orig, prev, mod);
     if (owners) for (size_t i = 0; i < capacity; i++) free(owners[i]);
     free(owners); free(res); free(img);

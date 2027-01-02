@@ -46,6 +46,7 @@ typedef struct {
     Dir *parent;
     char *rpath;        // path inside the RomFS
     int8_t partial;     // 3: ArcBarber archive from nativeNX/partial; merge over game file, never replace it
+    bool counted;       // (a mod's file) in the loading count already (merge_ahead)
     _Atomic uint64_t asset_reads, asset_bytes, asset_read_ns, asset_open_ns, asset_max_read_ns;
 } File;
 struct Dir {
@@ -408,11 +409,97 @@ static void check_ahead(Dir *dst, Dir *src, ArcMergeStats *stats) {
     free(checks.items);
 }
 
+// One mod's merges are each over another file, so they are made ahead on a few threads (idea from MHGUXX-Relink):
+// merge() then finds each one in arc_merge's cache. Mods still go one after another, a later one over what the earlier
+// ones made. Only the first start with a mod (or a changed one) has work here. A merge holds its archives in memory: no
+// new one starts beside others while those under way would pass MERGE_BYTES.
+#define MERGE_THREADS 6
+#define MERGE_BYTES (192ull << 20)
+typedef struct { File *d, *f; char *rel; } Merge;
+typedef struct {
+    Merge *items;
+    int n, cap, next, busy;
+    uint64_t bytes;
+    const char *mod_name;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+} Merges;
+
+static void find_merges(Dir *dst, Dir *src, const char *rel_dir, Merges *ms) {
+    for (int i = 0; i < src->nfiles; i++) {
+        File *f = src->files[i];
+        if (!arc_name(f->name)) continue;
+        int k = 0, again = 0;
+        while (k < dst->nfiles && strcasecmp(dst->files[k]->name, f->name)) k++;
+        if (k == dst->nfiles) continue;
+        File *d = dst->files[k];
+        // (the mod has two spellings of one name: the second goes over the first's merge, in merge())
+        for (int j = 0; j < i && !again; j++) again = !strcasecmp(src->files[j]->name, f->name);
+        if (again || !(f->partial == 1 || f->partial == 3 || (d->orig && f->partial >= 0))) continue;
+        if (ms->n == ms->cap) {
+            int cap = ms->cap ? ms->cap * 2 : 256;
+            Merge *m = realloc(ms->items, (size_t)cap * sizeof *m);
+            if (!m) return;
+            ms->items = m, ms->cap = cap;
+        }
+        char rel[1500];
+        snprintf(rel, sizeof rel, "%s%s%s", rel_dir, *rel_dir ? "/" : "", f->name);
+        for (char *p = rel; *p; p++)
+            if (*p >= 'A' && *p <= 'Z') *p = (char)(*p + ('a' - 'A'));
+        ms->items[ms->n++] = (Merge){d, f, strdup(rel)};
+    }
+    for (int i = 0; i < src->ndirs; i++)
+        for (int k = 0; k < dst->ndirs; k++)
+            if (!strcasecmp(dst->dirs[k]->name, src->dirs[i]->name)) {
+                char rel[1500];
+                snprintf(rel, sizeof rel, "%s%s%s", rel_dir, *rel_dir ? "/" : "", src->dirs[i]->name);
+                find_merges(dst->dirs[k], src->dirs[i], rel, ms);
+                break;
+            }
+}
+
+static void *merge_worker(void *arg) {
+    Merges *ms = arg;
+    pthread_mutex_lock(&ms->lock);
+    while (ms->next < ms->n) {
+        Merge *m = &ms->items[ms->next];
+        uint64_t need = 2 * (m->d->size + m->f->size);
+        if (ms->busy && ms->bytes + need > MERGE_BYTES) {
+            pthread_cond_wait(&ms->cond, &ms->lock);
+            continue;
+        }
+        ms->next++, ms->busy++, ms->bytes += need;
+        pthread_mutex_unlock(&ms->lock);
+        char out[1200];
+        arc_merge(m->d->orig ? m->d->orig : m->d->path, m->d->path, m->f->path, m->rel, ms->mod_name, m->d->source_mod,
+                  out, sizeof out);
+        if (!m->f->partial) atomic_fetch_add(&g_mods_done, 1), m->f->counted = true;
+        pthread_mutex_lock(&ms->lock);
+        ms->busy--, ms->bytes -= need;
+        pthread_cond_broadcast(&ms->cond);
+    }
+    pthread_mutex_unlock(&ms->lock);
+    return NULL;
+}
+
+static void merge_ahead(Dir *dst, Dir *src, const char *mod_name) {
+    Merges ms = {.mod_name = mod_name, .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+    find_merges(dst, src, "", &ms);
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    int want = cores > 0 && cores < MERGE_THREADS ? (int)cores : MERGE_THREADS, nt = 0;
+    pthread_t th[MERGE_THREADS - 1];
+    for (; nt < want - 1 && nt < ms.n - 1 && pthread_create(&th[nt], NULL, merge_worker, &ms) == 0; nt++) {}
+    merge_worker(&ms);  // (this thread too, and alone when no thread could start)
+    for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+    for (int i = 0; i < ms.n; i++) free(ms.items[i].rel);
+    free(ms.items);
+}
+
 static int merge(Dir *dst, Dir *src, ArcMergeStats *stats, const char *mod_name, const char *rel_dir) {
     int changed = 0;
     for (int i = 0; i < src->nfiles; i++) {
         File *f = src->files[i];
-        if (!f->partial) atomic_fetch_add(&g_mods_done, 1);
+        if (!f->partial && !f->counted) atomic_fetch_add(&g_mods_done, 1);
         int k = 0;
         while (k < dst->nfiles && strcasecmp(dst->files[k]->name, f->name)) k++;
         if (k < dst->nfiles) {
@@ -851,6 +938,7 @@ static bool build(RomfsImage *im, const char *base_dir, const char *const *overl
         char mod_name[128];
         overlay_mod_name(overlays[i], mod_name, sizeof mod_name);
         check_ahead(root, o, &arc_stats);
+        merge_ahead(root, o, mod_name);
         int n = merge(root, o, &arc_stats, mod_name, "");
         if (partial) n += apply_partial(root, partial, overlays[i], mod_name, &arc_stats);
         atomic_store(&g_mods_phase, MODS_IDLE);
@@ -865,6 +953,7 @@ static bool build(RomfsImage *im, const char *base_dir, const char *const *overl
     atomic_store(&g_mods_phase, MODS_IDLE);
     arc_partial_cache_save();  // keep the existing fallback cache for non-prechecked paths
     arc_check_save();
+    if (game) arc_merge_cleanup();
     sort_tree(root);
     Lists l = {0};
     l.dirs = malloc(sizeof *l.dirs * (l.cd = 64));

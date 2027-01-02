@@ -14,6 +14,10 @@ extern "C" {
 bool arc_merge(const char *orig, const char *prev, const char *mod, const char *archive_rel,
                const char *mod_name, const char *prev_mod, char *out, size_t outsz);
 
+// Removes, on a thread of its own, the merged archives that neither this start nor the one before asked arc_merge for
+// (a mod updated or removed leaves its merges behind). Call once, after the last arc_merge of the start.
+void arc_merge_cleanup(void);
+
 // True when mod is a partial copy of orig (it has at least one shared entry and omits at least one game entry).
 // Reads only the ARC header and entry tables; it does not load compressed entry data.
 // Returns 1 for partial, 0 for full/unrelated or incompatible-version archives, and -1 if inspection failed.
